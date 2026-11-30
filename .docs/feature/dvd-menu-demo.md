@@ -967,3 +967,5 @@ other filter commands still block it. A menu filter choice retains `menuInstance
 through the command task and HTTP request: selection/timing revisions do not
 invalidate it, while replacement menus do. Regression cases cover picker access,
 navigation exclusion, revision changes, and menu replacement.
+
+The selected-library response uses numeric `schemaVersion: 1`, independent of the plugin release version. The client requires this numeric version; catalog, disc, and session schema identifiers remain unchanged.
