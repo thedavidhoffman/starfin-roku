@@ -224,7 +224,9 @@ DvdSessionTask owns start, status polling, command retries, heartbeats, timed st
 completion, final-position stop before DELETE, and cleanup after a cancelled/lost start request.
 DvdPlayer's Resume helper owns startup choice and resume-unavailable fallback.
 Lifecycle owns final-position capture, exit/restart/failure teardown, and detaching
-the session worker before releasing media. A shared resource-release path leaves
+the session worker before releasing media. The session task classifies a missing
+established session; DvdPlayer owns one automatic reopen from an expired menu,
+clearing old commands and using a new session identity. A shared resource-release path leaves
 the worker running to complete stop/DELETE and its cleanup-completion signal. Resume/DvdResumeDialog reuses the DVD catalog list content with
 two rows through OverlayHost. MainScene only routes these overlay events.
 DvdLibraryPage owns correlated bookmark refresh and pending selection by group key.

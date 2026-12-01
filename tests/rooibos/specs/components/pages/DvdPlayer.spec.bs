@@ -13,6 +13,7 @@ namespace tests
             m.node.resume.prompting = false
             m.node.loading.failed = false
             m.node.native.navigating = false
+            m.node.native.recovering = false
             m.node.native.state = ""
             m.node.native.snapshot = invalid
             m.node.native.revision = -1
@@ -139,6 +140,199 @@ namespace tests
             m.assertTrue(m.node.loading.failed)
             m.assertInvalid(m.node.native.task)
             m.assertTrue(task.cancelRequested)
+        end function
+
+        @describe("expired menu session recovery")
+
+        function expiredMenuEvent() as object
+            m.node.session.demo = { id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", manifestPath: "Starfin/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Manifest" }
+            task = m.top.createChild("DvdSessionTask")
+            m.node.native.task = task
+            m.node.native.requestId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+            m.node.native.state = "menu"
+            m.node.native.queue = [{ requestId: "queued", action: "button" }]
+            m.node.native.inFlight = { requestId: "in-flight", action: "button" }
+            return m.responseEvent(task, { requestId: m.node.native.requestId, action: "closed", errorCode: "session-unavailable", message: "Not found" })
+        end function
+
+        @it("reopens an unavailable menu and discards its pending commands")
+        function _()
+            event = m.expiredMenuEvent()
+            m.node.resume.mode = "resume"
+            generation = m.node.loading.generation
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertTrue(m.node.native.recovering)
+            m.assertEqual(m.node.resume.mode, "normal")
+            m.assertEqual(m.node.loading.generation, generation + 1)
+            m.assertTrue(m.node.loading.task <> invalid)
+            m.assertInvalid(m.node.native.inFlight)
+            m.assertEqual(m.node.native.queue.Count(), 0)
+            m.assertTrue(m.node.presentation.loading)
+        end function
+
+        @it("creates a new session identity after reloading the manifest")
+        function _()
+            event = m.expiredMenuEvent()
+            oldSessionId = m.node.native.requestId
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+            task = m.node.loading.task
+            discId = m.node.session.demo.id
+            manifest = { id: discId, session: { startPath: "Starfin/Dvd/Discs/" + discId + "/Sessions" } }
+            loaded = m.responseEvent(task, { requestId: m.node.loading.generation, ok: true, payload: manifest })
+
+            'bs:disable-next-line 1140
+            onDemoResponse(loaded)
+
+            m.assertTrue(m.node.native.task <> invalid)
+            m.assertTrue(m.node.native.requestId <> oldSessionId)
+            m.assertEqual(m.node.native.task.request.startMode, "normal")
+        end function
+
+        @it("ignores old task responses while a replacement loads")
+        function _()
+            event = m.expiredMenuEvent()
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+            generation = m.node.loading.generation
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertEqual(m.node.loading.generation, generation)
+            m.assertTrue(m.node.native.recovering)
+        end function
+
+        @it("consumes menu input during automatic recovery")
+        function _()
+            event = m.expiredMenuEvent()
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("OK", true)
+
+            m.assertTrue(handled)
+            m.assertEqual(m.node.native.queue.Count(), 0)
+            m.assertInvalid(m.node.native.inFlight)
+        end function
+
+        @it("allows Back to cancel recovery")
+        function _()
+            event = m.expiredMenuEvent()
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.assertTrue(m.top.closeRequested)
+            m.assertInvalid(m.node.loading.task)
+        end function
+
+        @it("shows a retryable failure if reopening cannot load the disc")
+        function _()
+            event = m.expiredMenuEvent()
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+            task = m.node.loading.task
+            failure = m.responseEvent(task, { requestId: m.node.loading.generation, ok: false, errorMessage: "Disc unavailable" })
+
+            'bs:disable-next-line 1140
+            onDemoResponse(failure)
+
+            m.assertTrue(m.node.loading.failed)
+            m.assertTrue(Instr(1, m.node.nodes.status.text, "Disc unavailable") > 0)
+            m.assertTrue(Instr(1, m.node.nodes.status.text, "Press OK") > 0)
+        end function
+
+        @it("allows an explicit retry after reopening fails")
+        function _()
+            event = m.expiredMenuEvent()
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+            failure = m.responseEvent(m.node.loading.task, { requestId: m.node.loading.generation, ok: false, errorMessage: "Disc unavailable" })
+            'bs:disable-next-line 1140
+            onDemoResponse(failure)
+            generation = m.node.loading.generation
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertEqual(m.node.loading.generation, generation + 1)
+            m.assertFalse(m.node.native.recovering)
+            m.assertTrue(m.node.loading.task <> invalid)
+        end function
+
+        @it("allows recovery from a later independent menu expiry")
+        function _()
+            m.node.native.recovering = true
+            m.node.native.revision = -1
+            'bs:disable-next-line 1140
+            receiveSnapshot({ state: "starting", revision: 1 })
+            event = m.expiredMenuEvent()
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertTrue(m.node.native.recovering)
+            m.assertTrue(m.node.loading.task <> invalid)
+        end function
+
+        @it("does not start another automatic reopen while recovery is active")
+        function _()
+            event = m.expiredMenuEvent()
+            m.node.native.recovering = true
+            generation = m.node.loading.generation
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertEqual(m.node.loading.generation, generation)
+            m.assertTrue(m.node.loading.failed)
+        end function
+
+        @it("does not reopen an unavailable paused playback session")
+        function _()
+            event = m.expiredMenuEvent()
+            m.node.native.state = "playing"
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertTrue(m.node.loading.failed)
+            m.assertFalse(m.node.native.recovering)
+            m.assertInvalid(m.node.loading.task)
+        end function
+
+        @it("does not reopen a menu after an unrelated failure")
+        function _()
+            event = m.expiredMenuEvent()
+            event.data.errorCode = ""
+            event.data.message = "Connection failed"
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertTrue(m.node.loading.failed)
+            m.assertFalse(m.node.native.recovering)
+            m.assertInvalid(m.node.loading.task)
+        end function
+
+        @it("clears the recovery guard when the replacement session is established")
+        function _()
+            m.node.native.recovering = true
+            m.node.native.revision = -1
+            m.node.native.state = ""
+
+            'bs:disable-next-line 1140
+            accepted = receiveSnapshot({ state: "starting", revision: 1 })
+
+            m.assertTrue(accepted)
+            m.assertFalse(m.node.native.recovering)
         end function
 
         @describe("initial DVD loading artwork")

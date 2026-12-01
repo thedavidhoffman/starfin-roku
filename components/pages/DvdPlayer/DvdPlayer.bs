@@ -31,7 +31,7 @@ sub init()
     initReferences()
     m.session = invalid
     m.loading = { active: false, generation: 0, task: invalid, failed: false }
-    m.native = { task: invalid, requestId: "", revision: -1, state: "", snapshot: invalid, queue: [], inFlight: invalid, navigating: false }
+    m.native = { task: invalid, requestId: "", revision: -1, state: "", snapshot: invalid, queue: [], inFlight: invalid, navigating: false, recovering: false }
     m.menu = { manifest: invalid, focused: 0, synchronization: invalid }
     m.rendering = { root: invalid, retainedRoot: invalid, hotspots: invalid, sources: invalid, previewStarted: false, waitingForReveal: false, backgroundReady: false, image: invalid, video: invalid, timer: invalid, buttons: {}, geometry: [], asset: invalid, preview: invalid, previewHost: invalid, previewFailures: {}, rect: invalid }
     m.playback = { active: false, startupClock: invalid, video: invalid, timer: invalid, id: "", started: false, completed: false, pauseRequested: false, buffering: false, progress: 0 }
@@ -179,6 +179,10 @@ sub onSessionResponse(event as object)
         end if
         if m.resume.closing then
             m.top.closeRequested = true
+        else if response.errorCode = DvdSession.Failure.SessionUnavailable and m.native.state = DvdSession.State.Menu and not m.native.recovering then
+            m.native.recovering = true
+            m.resume.mode = DvdSession.StartMode.Normal
+            beginLoad()
         else if response.errorCode = "resume-unavailable" then
             releaseContentVideo()
             m.presentation.loading = false
@@ -228,6 +232,7 @@ end sub
 function receiveSnapshot(snapshot as object, restoreMenuSelection = false as boolean) as boolean
     try
         applySnapshot(snapshot, restoreMenuSelection)
+        m.native.recovering = false
         return true
     catch error
         showFailure("The native DVD session supplied an invalid menu or playback unit.")
@@ -434,9 +439,13 @@ function onKeyEvent(key as string, press as boolean) as boolean
         return true
     end if
     if m.loading.failed then
-        if key = Remote.Key.OK then beginLoad()
+        if key = Remote.Key.OK then
+            m.native.recovering = false
+            beginLoad()
+        end if
         return true
     end if
+    if m.native.recovering then return true
     if m.filters.busy then return true
     if m.native.state = DvdSession.State.Menu and m.rendering.waitingForReveal then return true
     if key = Remote.Key.Options then

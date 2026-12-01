@@ -1070,3 +1070,16 @@ collision. Existing mapping tests exercise this path; an additional regression
 case performs repeated lookups at distinct output positions in one prepared map.
 The existing package was inspected only; it has not been rebuilt or deployed and
 the regression tests have not been executed under the open development-cycle gate.
+
+## Recovery after a DVD menu session disappears
+
+Roku suspends the DVD session task during the system screensaver. An idle menu
+can therefore outlast the server session. A 404 from an established session's
+heartbeat, status, or command endpoint reports that the session is unavailable.
+If the last accepted state was a menu, the player clears its pending menu commands
+and automatically opens the DVD once with a new session ID and normal start mode.
+The DVD determines its initial screen; the old menu and selection are not restored.
+Input is consumed during recovery, while Back still exits. Late responses from the
+old task are ignored. If reopening fails, the usual error screen offers OK to retry
+or Back to leave. After a replacement session is established, a later independent
+expiry can recover again. Playback and unrelated errors retain their existing paths.

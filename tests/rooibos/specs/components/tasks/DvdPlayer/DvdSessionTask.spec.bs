@@ -25,6 +25,7 @@ namespace tests
             getGlobalAa().Delete("dvdLoggedSnapshot")
             getGlobalAa().Delete("dvdFailRequests")
             getGlobalAa().Delete("dvdHeartbeatElapsed")
+            getGlobalAa().Delete("dvdMissingFilterRequests")
         end function
 
         function snapshot(coverageEnd = 6 as integer) as object
@@ -644,6 +645,94 @@ namespace tests
             'bs:disable-next-line 1140
             sessionRequest(m.node.native.path + "/Media/playlist", "GET", invalid)
             m.assertEqual(getGlobalAa().dvdHeartbeatElapsed, 25000)
+        end function
+
+        @describe("missing established session")
+
+        @it("classifies a missing heartbeat session")
+        function _()
+            m.node.native.snapshot = m.snapshot()
+            m.stubCall(HttpClient.Request, { ok: false, status: 404 })
+
+            'bs:disable-next-line 1140
+            sessionRequest(m.node.native.path + "/Heartbeat", "POST", "")
+
+            m.assertEqual(m.node.native.errorCode, "session-unavailable")
+        end function
+
+        @it("classifies a missing status session")
+        function _()
+            m.node.native.snapshot = m.snapshot()
+            m.stubCall(HttpClient.Request, { ok: false, status: 404 })
+
+            'bs:disable-next-line 1140
+            sessionRequest(m.node.native.path, "GET", invalid)
+
+            m.assertEqual(m.node.native.errorCode, "session-unavailable")
+        end function
+
+        @it("does not acknowledge a command for a missing session")
+        function _()
+            m.node.native.snapshot = m.snapshot()
+            m.stubCall(HttpClient.Request, { ok: false, status: 404 })
+
+            'bs:disable-next-line 1140
+            result = sendCommand({ requestId: "missing-command", action: "progress", playbackId: m.node.native.snapshot.playback.playbackId, positionSeconds: 15 })
+
+            m.assertFalse(result.ok)
+            m.assertEqual(m.node.native.errorCode, "session-unavailable")
+            m.assertInvalid(m.top.response)
+        end function
+
+        @it("returns a missing status while resolving a pending filter")
+        function _()
+            m.node.native.snapshot = m.snapshot()
+            getGlobalAa().dvdMissingFilterRequests = 0
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().dvdMissingFilterRequests++
+                if getGlobalAa().dvdMissingFilterRequests = 1 then return { ok: false, status: 409, data: { error: "filter-change-pending" } }
+                return { ok: false, status: 404 }
+            end function)
+
+            'bs:disable-next-line 1140
+            result = sendFilterCommand({ requestId: "filter-request", action: "setFilter", revision: 7, filterId: "mono" })
+
+            m.assertEqual(result.status, 404)
+            m.assertEqual(m.node.native.errorCode, "session-unavailable")
+            m.assertInvalid(m.top.response)
+        end function
+
+        @it("does not classify a missing start endpoint as an expired session")
+        function _()
+            m.stubCall(HttpClient.Request, { ok: false, status: 404 })
+            startPath = "Starfin/Dvd/Discs/" + m.node.native.request.discId + "/Sessions"
+
+            'bs:disable-next-line 1140
+            sessionRequest(startPath, "POST", "{}")
+
+            m.assertInvalid(m.node.native.errorCode)
+        end function
+
+        @it("does not classify a missing playlist as an expired session")
+        function _()
+            m.node.native.snapshot = m.snapshot()
+            m.stubCall(HttpClient.Request, { ok: false, status: 404 })
+
+            'bs:disable-next-line 1140
+            sessionRequest(m.node.native.path + "/Media/playlist", "GET", invalid)
+
+            m.assertInvalid(m.node.native.errorCode)
+        end function
+
+        @it("does not classify a server failure as an expired session")
+        function _()
+            m.node.native.snapshot = m.snapshot()
+            m.stubCall(HttpClient.Request, { ok: false, status: 503 })
+
+            'bs:disable-next-line 1140
+            sessionRequest(m.node.native.path + "/Heartbeat", "POST", "")
+
+            m.assertInvalid(m.node.native.errorCode)
         end function
 
         @describe("command request diagnostics")

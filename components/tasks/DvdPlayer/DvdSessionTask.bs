@@ -36,13 +36,14 @@ sub executeRequest()
     catch error
         message = "The native DVD session returned invalid data."
     end try
+    sessionErrorCode = m.native.errorCode
     ' Cleanup survives a detached page and even a lost start response.
     if m.native.started then
         saveFinalPosition()
         result = sessionRequest(m.native.path, "DELETE", invalid)
         if not result.ok and result.status <> 404 and result.status <> 410 and message = "" then message = "DVD cleanup failed; the server session will expire automatically."
     end if
-    m.top.response = { action: DvdSession.Event.Closed, requestId: request.requestId, message: message, errorMessage: message, errorCode: m.native.errorCode, authExpired: m.native.authExpired }
+    m.top.response = { action: DvdSession.Event.Closed, requestId: request.requestId, message: message, errorMessage: message, errorCode: sessionErrorCode, authExpired: m.native.authExpired }
     if m.top.cleanupCompletion <> invalid then m.top.cleanupCompletion.completed = true
 end sub
 
@@ -139,7 +140,7 @@ function sendCommand(command as object, notifyPage = true as boolean) as object
         if type(result.data) = "roAssociativeArray" then responseState = Strings.ToString(result.data.state)
         m.log.write("Timing menu-command-response sessionId=" + m.native.request.requestId + " requestId=" + command.requestId + " elapsedMs=" + commandClock.TotalMilliseconds().ToStr() + " status=" + Strings.ToString(result.status) + " state=" + responseState)
     end if
-    if m.top.cancelRequested then return result
+    if m.top.cancelRequested or m.native.errorCode = DvdSession.Failure.SessionUnavailable then return result
     if result.ok then
         if command.action = DvdSession.Action.MenuState then m.schedule.menuReport = { instance: command.menuInstance, sequence: command.menuSequence }
         acceptSnapshot(result.data, not notifyPage)
@@ -236,12 +237,14 @@ end function
 function sessionRequest(path as string, method as string, body as dynamic, logAction = "" as string) as object
     result = HttpClient.Request(Url.Resolve(m.native.request.server, path), method, invalid, body, m.native.headers, false, 10000, "d", logAction)
     if result.authExpired = true then m.native.authExpired = true
+    isSessionStart = method = "POST" and path + "/" + m.native.request.requestId = m.native.path
+    isStatus = method = "GET" and path = m.native.path
+    isCommand = method = "POST" and path = m.native.path + "/Commands"
+    isHeartbeat = method = "POST" and path = m.native.path + "/Heartbeat"
     if result.ok then
-        isSessionStart = method = "POST" and path + "/" + m.native.request.requestId = m.native.path
-        isStatus = method = "GET" and path = m.native.path
-        isCommand = method = "POST" and path = m.native.path + "/Commands"
-        isHeartbeat = method = "POST" and path = m.native.path + "/Heartbeat"
         if isSessionStart or isStatus or isCommand or isHeartbeat then m.native.heartbeat.Mark()
+    else if result.status = 404 and m.native.snapshot <> invalid and (isStatus or isCommand or isHeartbeat) then
+        m.native.errorCode = DvdSession.Failure.SessionUnavailable
     end if
     return result
 end function
