@@ -1,0 +1,83 @@
+import "pkg:/source/Number.bs"
+
+namespace DvdTimeline
+    enum Status
+        Available = "available"
+    end enum
+
+    enum Mapping
+        Linear = "linear"
+        Piecewise = "piecewise"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' DvdTimeline.ReadNumber
+    '---------------------------------------------------------------------------
+    function ReadNumber(value as dynamic) as dynamic
+        valueType = type(value)
+        if valueType <> "Integer" and valueType <> "roInt" and valueType <> "roInteger" and valueType <> "LongInteger" and valueType <> "roLongInteger" and valueType <> "Float" and valueType <> "roFloat" and valueType <> "Double" and valueType <> "roDouble" then return invalid
+        ' Preserve one-tick intervals from the session task's double JSON parser.
+        result = Number.ToDouble(value, 0.0#)
+        if not (result - result = 0) then return invalid
+        return result
+    end function
+
+    '---------------------------------------------------------------------------
+    ' DvdTimeline.PrepareRanges
+    '---------------------------------------------------------------------------
+    ' Validate the whole mapping once, including ranges beyond the current position.
+    ' Retain the immutable snapshot array rather than allocating a second range list.
+    '---------------------------------------------------------------------------
+    function PrepareRanges(ranges as dynamic, duration as double) as dynamic
+        if type(ranges) <> "roArray" then return invalid
+        if ranges.Count() = 0 or ranges.Count() > 4096 then return invalid
+        previousEnd = -1.0#
+        for each item in ranges
+            if type(item) <> "roAssociativeArray" then return invalid
+            outputStart = ReadNumber(item.outputStartSeconds)
+            outputEnd = ReadNumber(item.outputEndSeconds)
+            titleStart = ReadNumber(item.titleStartSeconds)
+            titleEnd = ReadNumber(item.titleEndSeconds)
+            if outputStart = invalid or outputEnd = invalid or titleStart = invalid or titleEnd = invalid then return invalid
+            if outputStart < 0 or outputStart < previousEnd or outputEnd <= outputStart then return invalid
+            if titleStart < 0 or titleEnd < titleStart or titleEnd > duration + 0.05 then return invalid
+            previousEnd = outputEnd
+        end for
+        return ranges
+    end function
+
+    '---------------------------------------------------------------------------
+    ' DvdTimeline.Position
+    '---------------------------------------------------------------------------
+    ' Find the last range starting at/before position; shared endpoints belong to
+    ' the later range, and gaps never inherit a neighboring interval's position.
+    ' Keep the parameter distinct from Position: the compiler can resolve a
+    ' same-named parameter reference to the namespace function instead.
+    '---------------------------------------------------------------------------
+    function Position(ranges as dynamic, outputPositionSeconds as double, duration as double) as dynamic
+        if ranges = invalid then return invalid
+        firstIndex = 0
+        lastIndex = ranges.Count() - 1
+        matchedIndex = -1
+        while firstIndex <= lastIndex
+            middleIndex = Number.ToInteger((firstIndex + lastIndex) / 2, 0)
+            if ranges[middleIndex].outputStartSeconds <= outputPositionSeconds then
+                matchedIndex = middleIndex
+                firstIndex = middleIndex + 1
+            else
+                lastIndex = middleIndex - 1
+            end if
+        end while
+        if matchedIndex < 0 then return invalid
+        item = ranges[matchedIndex]
+        outputEnd = ReadNumber(item.outputEndSeconds)
+        if outputPositionSeconds > outputEnd then return invalid
+        outputStart = ReadNumber(item.outputStartSeconds)
+        titleStart = ReadNumber(item.titleStartSeconds)
+        titleEnd = ReadNumber(item.titleEndSeconds)
+        fraction = (outputPositionSeconds - outputStart) / (outputEnd - outputStart)
+        elapsed = titleStart + fraction * (titleEnd - titleStart)
+        if elapsed > duration then elapsed = duration
+        return elapsed
+    end function
+end namespace

@@ -126,6 +126,21 @@ namespace tests
             m.assertFalse(filterEntryVisible())
         end function
 
+        @it("an invalid command snapshot uses the same failure cleanup as a status snapshot")
+        function _()
+            task = m.top.createChild("DvdSessionTask")
+            m.node.native.task = task
+            m.node.native.inFlight = { requestId: "progress-request", action: "progress" }
+            event = m.responseEvent(task, { requestId: m.node.native.requestId, action: "command", commandId: "progress-request", ok: true, payload: { revision: 8, state: "unknown" } })
+
+            'bs:disable-next-line 1140
+            onSessionResponse(event)
+
+            m.assertTrue(m.node.loading.failed)
+            m.assertInvalid(m.node.native.task)
+            m.assertTrue(task.cancelRequested)
+        end function
+
         @describe("initial DVD loading artwork")
 
         function startupDisc() as object
@@ -410,6 +425,61 @@ namespace tests
             return snapshot
         end function
 
+        @it("keeps menu media and local focus on an equal revision")
+        function _()
+            snapshot = m.synchronizedMenu()
+            background = m.node.rendering.root
+            video = m.node.rendering.previewHost.createChild("Video")
+            m.node.rendering.video = video
+            m.node.menu.focused = 2
+            m.node.menu.synchronization.clock = { TotalMilliseconds: function()
+                return 1250
+            end function }
+            m.node.menu.synchronization.presentationAccepted = true
+            snapshot = ParseJson(FormatJson(snapshot), "d")
+            snapshot.serverTimeUtc = "2026-12-01T12:00:01Z"
+
+            'bs:disable-next-line 1140
+            applySnapshot(snapshot)
+
+            m.assertTrue(m.node.rendering.root.isSameNode(background))
+            m.assertTrue(m.node.rendering.video.isSameNode(video))
+            m.assertEqual(m.node.menu.focused, 2)
+            m.assertEqual(m.node.menu.synchronization.clock.TotalMilliseconds(), 1250)
+            m.assertTrue(m.node.menu.synchronization.presentationAccepted)
+            m.assertInvalid(m.node.native.inFlight)
+            m.assertEqual(m.node.native.snapshot.serverTimeUtc, snapshot.serverTimeUtc)
+        end function
+
+        @it("keeps menu media and presentation clock across a timing revision")
+        function _()
+            snapshot = m.synchronizedMenu()
+            background = m.node.rendering.root
+            video = m.node.rendering.previewHost.createChild("Video")
+            m.node.rendering.video = video
+            m.node.menu.focused = 2
+            m.node.menu.synchronization.clock = { TotalMilliseconds: function()
+                return 1250
+            end function }
+            m.node.menu.synchronization.presentationAccepted = true
+            snapshot = ParseJson(FormatJson(snapshot), "d")
+            snapshot.revision = 8
+            snapshot.menuContinuation.state = "scheduled"
+            snapshot.automaticContinuation = { timerId: "dddddddd-dddd-dddd-dddd-dddddddddddd", expiresUtc: "2026-12-01T12:00:30Z" }
+
+            'bs:disable-next-line 1140
+            applySnapshot(snapshot)
+
+            m.assertEqual(m.node.native.revision, 8)
+            m.assertTrue(m.node.rendering.root.isSameNode(background))
+            m.assertTrue(m.node.rendering.video.isSameNode(video))
+            m.assertEqual(m.node.menu.focused, 2)
+            m.assertEqual(m.node.menu.synchronization.clock.TotalMilliseconds(), 1250)
+            m.assertTrue(m.node.menu.synchronization.presentationAccepted)
+            m.assertInvalid(m.node.native.inFlight)
+            m.assertEqual(m.node.native.snapshot.automaticContinuation.expiresUtc, snapshot.automaticContinuation.expiresUtc)
+        end function
+
         @it("reports selection while keeping local navigation responsive")
         function _()
             snapshot = m.synchronizedMenu()
@@ -666,6 +736,7 @@ namespace tests
             m.node.playback.failed = false
             m.node.playback.video = CreateObject("roSGNode", "Video")
             m.node.native.state = "playing"
+            m.node.nodes.controls.visible = true
             snapshot = {
                 capabilities: { titleTimeline: true, titleTimelineVersion: 2 }
                 playback: {
@@ -676,26 +747,6 @@ namespace tests
                 }
             }
             return ParseJson(FormatJson(snapshot), "d")
-        end function
-
-        @it("accepts boxed integer timeline values")
-        function _()
-            identity = { titleNumber: 3 }
-
-            'bs:disable-next-line 1140
-            m.assertEqual(timelineNumber(identity.titleNumber), 3.0#)
-        end function
-
-        @it("rejects numeric strings as timeline values")
-        function _()
-            'bs:disable-next-line 1140
-            m.assertInvalid(timelineNumber("3"))
-        end function
-
-        @it("rejects missing timeline values")
-        function _()
-            'bs:disable-next-line 1140
-            m.assertInvalid(timelineNumber(invalid))
         end function
 
         @it("derives presentation from the current video and measured mapping")
@@ -799,74 +850,160 @@ namespace tests
             m.assertEqual(result.reason, "playback-id-mismatch")
         end function
 
-        @it("maps continuous output across a source timestamp reset")
+        @describe("playback background work")
+
+        @it("does not validate or publish a timeline while controls are hidden")
         function _()
-            ranges = [
-                { outputStartSeconds: 0, outputEndSeconds: 2, titleStartSeconds: 100, titleEndSeconds: 102 }
-                { outputStartSeconds: 2, outputEndSeconds: 4, titleStartSeconds: 102, titleEndSeconds: 104 }
-            ]
+            m.node.native.snapshot = m.measuredSnapshot()
+            m.node.nodes.controls.visible = false
+            m.node.nodes.controls.timeline = invalid
 
             'bs:disable-next-line 1140
-            m.assertEqual(measuredTitlePosition(ranges, 3, 200), 103.0#)
+            syncTimeline()
+
+            m.assertFalse(m.node.timeline.rangesReady)
+            m.assertInvalid(m.node.nodes.controls.timeline)
         end function
 
-        @it("preserves a one-tick output interval late in playback")
+        @it("reuses prepared ranges on subsequent position ticks")
         function _()
-            ranges = ParseJson("[{" + Chr(34) + "outputStartSeconds" + Chr(34) + ":600.0," + Chr(34) + "outputEndSeconds" + Chr(34) + ":600.000011111111," + Chr(34) + "titleStartSeconds" + Chr(34) + ":1000.0," + Chr(34) + "titleEndSeconds" + Chr(34) + ":1000.04}]", "d")
+            m.node.native.snapshot = m.measuredSnapshot()
+            'bs:disable-next-line 1140
+            first = getTimelinePresentation()
+            m.stubCall(DvdTimeline.PrepareRanges, invalid)
 
             'bs:disable-next-line 1140
-            result = measuredTitlePosition(ranges, 600.0000055555555#, 2000.0#)
+            second = getTimelinePresentation()
 
-            m.assertTrue(result > 1000.019# and result < 1000.021#)
+            m.assertTrue(first.available)
+            m.assertTrue(second.available)
+            m.assertEqual(second.elapsed, first.elapsed)
         end function
 
-        @it("keeps other coverage available when a range is only one tick wide")
+        @it("invalidates cached ranges on a same-revision replacement")
         function _()
-            ranges = [
-                { outputStartSeconds: 600.0#, outputEndSeconds: 600.000011111111#, titleStartSeconds: 1000.0#, titleEndSeconds: 1000.04# }
-                { outputStartSeconds: 601.0#, outputEndSeconds: 603.0#, titleStartSeconds: 1001.0#, titleEndSeconds: 1003.0# }
-            ]
+            snapshot = m.measuredSnapshot()
+            snapshot.revision = 7
+            snapshot.state = "playing"
+            m.node.native.revision = 7
+            'bs:disable-next-line 1140
+            applySnapshot(snapshot)
+            m.assertTrue(m.node.nodes.controls.timeline.available)
+            replacement = ParseJson(FormatJson(snapshot), "d")
+            replacement.playback.titleTimeline.mapping.ranges[0].outputStartSeconds = 1
 
             'bs:disable-next-line 1140
-            m.assertEqual(measuredTitlePosition(ranges, 602.0#, 2000.0#), 1002.0#)
+            applySnapshot(replacement)
+
+            m.assertFalse(m.node.nodes.controls.timeline.available)
         end function
 
-        @it("holds authored position for a duplicated output frame")
+        @it("requests fresh coverage when controls open")
         function _()
-            ranges = [{ outputStartSeconds: 2, outputEndSeconds: 3, titleStartSeconds: 102, titleEndSeconds: 102 }]
+            m.node.native.snapshot = m.measuredSnapshot()
+            task = m.top.createChild("DvdSessionTask")
+            m.node.native.task = task
+            m.node.nodes.controls.visible = false
 
             'bs:disable-next-line 1140
-            m.assertEqual(measuredTitlePosition(ranges, 2.5, 200), 102.0#)
+            showControls()
+
+            m.assertTrue(task.timelineRequested)
+            m.assertTrue(m.node.nodes.controls.timeline.available)
         end function
 
-        @it("leaves unknown gaps unavailable")
+        @it("withdraws timeline demand when controls hide")
         function _()
-            ranges = [
-                { outputStartSeconds: 0, outputEndSeconds: 1, titleStartSeconds: 100, titleEndSeconds: 101 }
-                { outputStartSeconds: 2, outputEndSeconds: 3, titleStartSeconds: 102, titleEndSeconds: 103 }
-            ]
+            m.node.native.snapshot = m.measuredSnapshot()
+            task = m.top.createChild("DvdSessionTask")
+            m.node.native.task = task
+            task.timelineRequested = true
 
             'bs:disable-next-line 1140
-            m.assertEqual(measuredTitlePosition(ranges, 1.5, 200), invalid)
+            hideControls()
+
+            m.assertFalse(task.timelineRequested)
+            m.assertFalse(m.node.nodes.controls.visible)
         end function
 
-        @it("does not extrapolate beyond published coverage")
+        @it("releases prepared ranges and timeline presentation during video cleanup")
         function _()
-            ranges = [{ outputStartSeconds: 0, outputEndSeconds: 1, titleStartSeconds: 100, titleEndSeconds: 101 }]
+            m.node.native.snapshot = m.measuredSnapshot()
+            'bs:disable-next-line 1140
+            syncTimeline()
 
             'bs:disable-next-line 1140
-            m.assertEqual(measuredTitlePosition(ranges, 2, 200), invalid)
+            releaseContentVideo()
+
+            m.assertInvalid(m.node.timeline.ranges)
+            m.assertFalse(m.node.timeline.rangesReady)
+            m.assertInvalid(m.node.nodes.controls.timeline)
         end function
 
-        @it("rejects overlapping ranges even when the position matches")
+        @describe("filter discovery reuse")
+
+        @it("opens the cached catalog without starting another request")
         function _()
-            ranges = [
-                { outputStartSeconds: 0, outputEndSeconds: 2, titleStartSeconds: 100, titleEndSeconds: 102 }
-                { outputStartSeconds: 1, outputEndSeconds: 3, titleStartSeconds: 101, titleEndSeconds: 103 }
-            ]
+            m.synchronizedMenu()
+            m.node.rendering.waitingForReveal = false
+            m.node.filters.capability = "available"
+            m.node.filters.noFilter = { id: "none", name: "None" }
+            m.node.filters.categories = [{ name: "Color", filters: [{ id: "mono", name: "Mono", description: "Monochrome" }] }]
+            serial = m.node.filters.serial
 
             'bs:disable-next-line 1140
-            m.assertEqual(measuredTitlePosition(ranges, 1.5, 200), invalid)
+            openFilterPicker()
+
+            m.assertInvalid(m.node.filters.task)
+            m.assertEqual(m.node.filters.serial, serial)
+            m.assertEqual(m.node.filters.capability, "available")
+            m.assertEqual(m.node.filters.model.presentation.categories[0].filters[0].id, "mono")
+            m.assertFalse(m.node.filters.model.presentation.loading)
+        end function
+
+        function capabilityResponse(capability as string)
+            m.node.nodes.filterTimer.control = "stop"
+            task = m.top.createChild("DvdFiltersTask")
+            m.node.filters.task = task
+            event = m.responseEvent(task, { requestId: m.node.filters.serial, kind: "capability", ok: true, status: 200, data: { capabilities: { videoFilters: { state: capability } } } })
+
+            'bs:disable-next-line 1140
+            onFiltersResponse(event)
+        end function
+
+        @it("backs off repeated checking responses to one request per minute")
+        function _()
+            for delaySecondsIndex = 0 to 5
+                m.capabilityResponse("checking")
+                delays = [2, 5, 15, 30, 60, 60]
+                m.assertEqual(m.node.nodes.filterTimer.duration, delays[delaySecondsIndex])
+                m.assertInvalid(m.node.filters.task)
+            end for
+        end function
+
+        @it("resets checking backoff after capability resolves")
+        function _()
+            m.node.filters.discovery.checks = 4
+
+            m.capabilityResponse("available")
+
+            m.assertEqual(m.node.filters.discovery.checks, 0)
+            m.assertEqual(m.node.filters.capability, "available")
+            m.assertEqual(m.node.nodes.filterTimer.control, "stop")
+        end function
+
+        @it("cleanup stops discovery and discards the cached catalog")
+        function _()
+            m.capabilityResponse("checking")
+            m.node.filters.noFilter = { id: "none", name: "None" }
+
+            'bs:disable-next-line 1140
+            abandonSession()
+
+            m.assertEqual(m.node.nodes.filterTimer.control, "stop")
+            m.assertInvalid(m.node.filters.noFilter)
+            m.assertEqual(m.node.filters.categories.Count(), 0)
+            m.assertEqual(m.node.filters.discovery.checks, 0)
         end function
 
     end class

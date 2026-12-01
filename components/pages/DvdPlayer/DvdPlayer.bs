@@ -39,7 +39,7 @@ sub init()
     m.highlights = { identity: "", descriptor: invalid, root: invalid, clip: invalid, poster: invalid, timer: invalid, waitExpired: false, state: DvdHighlight.State.Selected }
     m.transport = { title: "", year: "" }
     m.presentation = { loading: false, spinnerRunning: false, filterHint: { shown: false, elapsed: invalid } }
-    m.timeline = { diagnosticKey: "" }
+    m.timeline = { diagnosticKey: "", rangesReady: false, ranges: invalid }
     m.startupArtwork = { host: m.top.findNode("startupArtwork"), mask: invalid, poster: invalid }
     initFilters()
     initHandlers()
@@ -197,7 +197,9 @@ sub onSessionResponse(event as object)
                     if DvdPaths.SameId(m.native.inFlight.interruptedPlaybackId, m.playback.id) then releaseContentVideo()
                     hideControls()
                 end if
-                if response.payload <> invalid then applySnapshot(response.payload, response.ok and (m.native.inFlight.action = DvdSession.Action.Button or isMenuNavigationAction(m.native.inFlight.action)))
+                if response.payload <> invalid then
+                    if not receiveSnapshot(response.payload, response.ok and (m.native.inFlight.action = DvdSession.Action.Button or isMenuNavigationAction(m.native.inFlight.action))) then return
+                end if
                 if response.ok and m.native.inFlight.action = DvdSession.Action.MenuState and m.native.inFlight.positionSeconds <> invalid then
                     if m.menu.synchronization <> invalid then
                         if DvdPaths.SameId(m.native.inFlight.menuInstance, m.menu.synchronization.instance) then m.menu.synchronization.presentationAccepted = true
@@ -216,13 +218,22 @@ sub onSessionResponse(event as object)
             end if
         end if
     else if response.action = DvdSession.Event.Snapshot then
-        try
-            applySnapshot(response.payload)
-        catch error
-            showFailure("The native DVD session supplied an invalid menu or playback unit.")
-        end try
+        receiveSnapshot(response.payload)
     end if
 end sub
+
+'-------------------------------------------------------------------------------
+' receiveSnapshot
+'-------------------------------------------------------------------------------
+function receiveSnapshot(snapshot as object, restoreMenuSelection = false as boolean) as boolean
+    try
+        applySnapshot(snapshot, restoreMenuSelection)
+        return true
+    catch error
+        showFailure("The native DVD session supplied an invalid menu or playback unit.")
+        return false
+    end try
+end function
 
 '-------------------------------------------------------------------------------
 ' applySnapshot
@@ -230,6 +241,8 @@ end sub
 sub applySnapshot(snapshot as object, restoreMenuSelection = false as boolean)
     revision = Number.ToInteger(snapshot.revision, -1)
     if revision < m.native.revision then return
+    m.timeline.rangesReady = false
+    m.timeline.ranges = invalid
     reconcileFilterSnapshot(snapshot)
     ' A successfully established session consumes the initial startup choice.
     ' Recovery must not clear progress saved since an earlier Start over.

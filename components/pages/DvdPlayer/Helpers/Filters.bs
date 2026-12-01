@@ -5,7 +5,7 @@ import "pkg:/source/AppMessage.bs"
 ' initFilters
 '-------------------------------------------------------------------------------
 sub initFilters()
-    m.filters = { open: false, busy: false, previousPlaybackId: "", notice: "", model: invalid, task: invalid, serial: 0, categories: [], noFilter: invalid, capability: DvdFilter.Capability.Unavailable, message: "", error: "", loading: false, waitingId: "", selectedId: DvdFilter.None, fromMenu: false, discovery: { failed: false, retries: 0, retryKind: "" } }
+    m.filters = { open: false, busy: false, previousPlaybackId: "", notice: "", model: invalid, task: invalid, serial: 0, categories: [], noFilter: invalid, capability: DvdFilter.Capability.Unavailable, message: "", error: "", loading: false, waitingId: "", selectedId: DvdFilter.None, fromMenu: false, discovery: { failed: false, retries: 0, retryKind: "", checks: 0 } }
     m.nodes.filterTimer.observeField("fire", "pollFilterCapability")
     m.nodes.filterSpinner.observeField("cancelRequested", "closeDvdSession")
 end sub
@@ -46,7 +46,7 @@ sub openFilterPicker()
     m.filters.model = model
     model.observeField("selectionRequested", "onFilterSelected")
     model.observeField("refreshRequested", "refreshFilters")
-    refreshFilters()
+    if m.filters.noFilter = invalid or m.filters.discovery.failed then refreshFilters()
     reconcilePlayerPresentation()
     m.top.overlayRequested = { id: DvdMenu.Overlay.Filters, componentName: "DvdFilterDialog", openFunction: "openPicker", closeField: "closeRequested", model: model, generation: m.loading.generation }
 end sub
@@ -55,7 +55,8 @@ end sub
 ' refreshFilters
 '-------------------------------------------------------------------------------
 sub refreshFilters()
-    if not m.filters.open then return
+    if not m.filters.open or m.filters.task <> invalid then return
+    m.filters.discovery = { failed: false, retries: 0, retryKind: "", checks: 0 }
     m.filters.error = ""
     m.filters.capability = DvdFilter.Capability.Checking
     requestFilters(DvdFilter.Request.Catalog)
@@ -126,7 +127,9 @@ sub onFiltersResponse(event as object)
         end try
     end if
     if loaded then
-        m.filters.discovery = { failed: false, retries: 0, retryKind: "" }
+        m.filters.discovery.failed = false
+        m.filters.discovery.retries = 0
+        m.filters.discovery.retryKind = ""
         m.filters.error = ""
         m.filters.capability = DvdFilter.Capability.Unavailable
         m.filters.message = "Video filters are unavailable."
@@ -138,8 +141,13 @@ sub onFiltersResponse(event as object)
             end if
         end if
         if m.filters.capability = DvdFilter.Capability.Checking then
-            m.nodes.filterTimer.duration = 2
+            ' Keep discovering late server readiness without a permanent 2s loop.
+            checkDelays = [2, 5, 15, 30, 60]
+            m.nodes.filterTimer.duration = checkDelays[m.filters.discovery.checks]
+            if m.filters.discovery.checks < checkDelays.Count() - 1 then m.filters.discovery.checks++
             m.nodes.filterTimer.control = TimerControl.Command.Start
+        else
+            m.filters.discovery.checks = 0
         end if
     else
         m.filters.discovery.failed = true

@@ -269,18 +269,24 @@ remain authoritative. The backend owns stream/palette/menu-context selection;
 the client never chooses manifest variants. Immutable sheet path/dimensions own
 image identity independently of sprite mappings and menu background identity.
 
-DVD title timeline calculation belongs to DvdPlayer's feature-local Timeline helper.
-It combines the current playback descriptor's verified linear title offset with
-local Video position and publishes a separate timeline presentation to
-DvdPlaybackControls. Position updates never invoke control focus or filter refresh;
+DvdPlayer's feature-local Timeline helper owns current-snapshot cache lifetime and
+visible timeline presentation. Shared source/DvdTimeline.bs owns pure numeric/range
+validation and binary position lookup. Visible updates lazily prepare the accepted
+mapping once and combine it with local Video position; hidden controls skip that
+work. Every accepted snapshot invalidates the cache, including equal revisions;
+video release clears it. DvdPlaybackControls receives only derived presentation.
+Position updates never invoke control focus or filter refresh;
 session revisions and playback identity govern mapping lifetime. The controls
 render the standard-player timeline geometry without networking or seeking.
 Existing 15-second server progress reporting remains independent.
 DvdSessionTask forwards same-revision snapshots for advancing timeline coverage;
 the player's equal-revision path refreshes data without restarting media or controls.
+Commands carry snapshots in their acknowledgments without a duplicate snapshot event;
+both event forms enter one guarded page receiver. Presentation show/hide supplies
+explicit timeline demand to the task, waking it for fresh coverage on reopening.
 Its feature-local Scheduling helper owns status deadlines: two seconds
-for playback, one second for startup/menu evaluation, two seconds for unknown
-menus/stills or pending filters. Explicit waitingForInput menus disable status
+for visible playback controls and fifteen seconds while hidden, one second for
+startup/menu evaluation, two seconds for unknown menus/stills or pending filters. Explicit waitingForInput menus disable status
 polling while retaining heartbeats; scheduled menus use a server-relative expiry
 anchored to a local monotonic deadline and keyed by menu instance/timer identity.
 Commands take priority over scheduled GETs, and accepted snapshots reconcile
@@ -306,7 +312,9 @@ content Play/Pause retains transport behavior. DvdPlayer's presentation helper o
 the once-per-session five-second menu hint, fade, and teardown; it never takes focus.
 Discovery tracks transport failure separately from capability and retries the failed
 request kind after 5/15/30 seconds using its existing timer and request guard.
-Successful responses reset retries; cleanup cancels pending work and deadlines.
+Successful responses reset transport retries. Capability checking backs off to a
+one-minute cap; picker reopening reuses a successful session catalog, while Options
+explicitly refreshes. Cleanup cancels pending work and deadlines.
 Menu filter commands omit playback identity/position and retain menu media.
 DvdFilterItem uses fixed XML positions for consistent top padding regardless of description length.
 DvdSessionTask's Filters helper owns setFilter serialization, recoverable rejection

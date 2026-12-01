@@ -200,9 +200,15 @@ checked against that session. All URLs preserve the configured server base path.
 Every API request and Video/Poster HTTP agent uses `Authorization: MediaBrowser`;
 tokens never enter URLs. HLS ContentNodes also carry the authorization header.
 
-The worker polls at approximately 400 ms between requests and sends heartbeats
-while a menu, paused video, or still is visible. Only increasing revisions change
-the UI. A single in-flight command plus a page-owned queue serializes remote/player
+The worker uses the state-based polling schedule described below and sends
+a heartbeat after 30 seconds without a successful session renewal. Newer revisions publish state
+changes, including timing and selection updates that do not navigate. Equivalent
+native state events retain the server revision. Equal revisions can refresh the
+server clock and measured timeline coverage, and command acknowledgments still
+complete. Menu media is retained while its source paths are unchanged; timing-only
+revisions also preserve local focus and the same menu instance's presentation clock.
+A single
+in-flight command plus a page-owned queue serializes remote/player
 commands; obsolete queued revisions/playback IDs are dropped. Transport/server
 failures retry at most twice after two-second waits, preserving the exact command
 body and UUID. A 409 refreshes state before accepting another navigation action.
@@ -399,9 +405,9 @@ a hold. Older linear mappings use finite `titleOffsetSeconds` plus Video.positio
 Every replacement playback supplies its own mapping. Requested resume positions
 and filter checkpoints are never substitutes for measured timeline coverage.
 
-Existing one-second Video position notifications update only timeline presentation,
-before the independent 15-second progress-report gate. Updates do not change
-focus, restart auto-hide, refresh filters, or add requests. Paused/buffering video
+Existing one-second Video position notifications update timeline presentation only
+while controls are visible, before the independent 15-second progress-report gate.
+Updates do not change focus, restart auto-hide, refresh filters, or add requests. Paused/buffering video
 uses its actual reported position without wall-clock extrapolation. Snapshot
 updates can make timing available or revoke it without replacing the Video node.
 Startup/preparation, missing/unknown mappings, origin-pending, unavailable timing,
@@ -600,21 +606,25 @@ If the targeted playback has ended or changed, the intent is rejected locally.
 DvdPlayer's Filters helper owns a session-scoped DvdFilterModel presentation/event
 bridge, catalog requests, capability timer and selection intent. The dialog and
 content only present data and emit intent; MainScene routes opening/closing.
-DvdFiltersTask loads the authenticated Filters catalog on DVD startup, picker opening, or Options retry.
+DvdFiltersTask loads the authenticated Filters catalog on DVD startup or Options
+retry. Picker opening reuses a successfully loaded session catalog immediately;
+a missing catalog or failed discovery requests a refresh.
 Names, descriptions, category ordering and filter IDs come from the new categories
 and noFilter response. No legacy flat-array parser, hard-coded effect inventory,
 or synthetic None choice remains. The three-category catalog is accepted atomically;
 malformed responses show a retry message without partially replacing existing data.
 Clear requires a loaded noFilter descriptor, but does not require shader capability.
-Info is polled every two seconds while capability is checking and the DVD session
-is active; polling stops once capability resolves. Transport failures are recorded
-separately from the backend capability. Timeout/network and HTTP 5xx failures retry
+While capability is checking, Info polls back off through 2, 5, 15, 30 and then
+60 seconds between responses and subsequent requests. The one-minute cap preserves
+eventual discovery of late server readiness; polling stops once capability resolves.
+An explicit Options retry resets discovery backoff. Opening a cached picker does
+not reset it. Transport failures are recorded separately from the backend capability. Timeout/network and HTTP 5xx failures retry
 the failed request kind after 5, 15 and 30 seconds, then stop automatic retries for
 that failure sequence. A successful response resets the sequence; authentication
 failures and confirmed unavailable responses do not automatically retry. Entry
 points and effects remain unavailable after a failed request until confirmation
 recovers, while active-effect Clear access remains. The same single-request guard
-and timer own retries and two-second checking polls; DVD cleanup cancels both.
+and timer own transport retries and capability backoff; DVD cleanup cancels both.
 Closing the picker does not
 cancel session-owned availability work; leaving/restarting the DVD does. Shader choices require available. All selections wait for playable content
 and serialized transport availability. Closing the picker does not cancel an already submitted filter change. Catalog errors remain in the panel; command errors use AppMessage. Server base paths and MediaBrowser authentication are preserved.
@@ -663,9 +673,22 @@ pending. Runtime filter availability depends on the deployed backend contract.
 ## State-based session polling
 
 DvdSessionTask schedules status GETs separately from commands and heartbeats.
-Playing (including paused) and awaitingCompletion use a two-second interval to
-refresh measured timeline coverage before its initial roughly six-second window expires;
-starting/preparingPlayback and menu-continuation evaluation pending use one second.
+Playing and awaitingCompletion disable routine status GETs while controls are
+hidden, including during buffering. Unpaused visible controls request a two-second interval because
+initial measured timeline coverage can be only about six seconds. Presentation
+show/hide supplies an explicit `timelineRequested` field to the task. Opening
+controls wakes the task and makes status due immediately; repeated unchanged
+demand does not trigger extra requests. Unknown coverage stays hidden until refreshed.
+An acknowledged pause disables routine status GETs regardless of control visibility;
+opening or closing controls cannot restart them. The pause command supplies the
+paused snapshot, and the resume response restores normal scheduling. Pending filter
+acknowledgments and starting/preparingPlayback retain their polling until resolved.
+A settled pause sends a heartbeat after 30 seconds without a successful renewal, with no progress reports.
+Unexpected backend failures may surface on a subsequent command, Roku playback error,
+or the existing 60-second buffering timeout rather than through frequent status checks.
+Heartbeat maintains session lifetime; it does not report playback health and can
+succeed temporarily for retained failed sessions.
+Starting/preparingPlayback and menu-continuation evaluation pending use one second.
 Menus explicitly waitingForInput disable periodic status GETs; commands still wake
 the task and their response snapshots refresh state. Heartbeats remain active.
 Scheduled menus use automaticContinuation.expiresUtc minus serverTimeUtc to set a
@@ -683,12 +706,15 @@ Accepted create/status/command snapshots, including equal revisions and conflict
 refreshes, reconcile the status deadline using the current state and menu instance. Older revisions do
 not refresh that deadline. Routine progress responses can therefore replace the
 need for periodic GETs. Local timeline ticks and buffering do not request status.
-The existing 15-second playback-progress and 30-second heartbeat schedules remain
-independent; heartbeat responses do not count as session snapshots.
+Successful session creation, commands, status requests, and heartbeats reset the
+30-second heartbeat deadline in the shared request helper. Failed requests and
+media playlist requests do not reset it. Progress reports every 15 seconds normally
+renew the session before a heartbeat is needed. Heartbeat responses do not count
+as session snapshots.
 
 The task waits until the earliest status, heartbeat, finite-still, or command-retry
-deadline, and wakes early for command/cancellation events. Finite stills retain the
-existing expiresUtc/stillComplete behavior; no countdown UI or automatic-menu
+deadline, and wakes early for command, cancellation, or timeline-demand changes.
+Finite stills retain the existing expiresUtc/stillComplete behavior; no countdown UI or automatic-menu
 command is introduced. EOF conflicts preserve the original completion UUID and
 retry after one second rather than spinning or waiting for steady-playback polling.
 Existing transport retries and session cleanup remain unchanged. In-flight HTTP
@@ -882,8 +908,9 @@ DvdSessionTask forwards accepted same-revision snapshots because measured timeli
 ranges advance independently of navigation revision. Older revisions remain ignored.
 The player's existing same-revision path replaces snapshot data and recomputes the
 informational timeline without recreating Video, resetting controls, or clearing
-pending commands. Title playback polls every two seconds; menu scheduling, 15-second
-progress reports and 30-second heartbeats are unchanged. Unknown ranges remain
+pending commands. Unpaused title playback polls every two seconds with controls visible
+and disables routine status GETs while hidden; menu scheduling, 15-second
+progress reports renew the heartbeat deadline. Unknown ranges remain
 unavailable; data is never extrapolated or reused across playback identities.
 
 Added source-level test coverage for same-revision forwarding, expanding coverage
@@ -969,3 +996,77 @@ invalidate it, while replacement menus do. Regression cases cover picker access,
 navigation exclusion, revision changes, and menu replacement.
 
 The selected-library response uses numeric `schemaVersion: 1`, independent of the plugin release version. The client requires this numeric version; catalog, disc, and session schema identifiers remain unchanged.
+
+## DVD playback background-work budget
+
+The page remains the owner of playback identity, visibility and presentation. The
+session task remains the only owner of session requests and scheduling. The
+`timelineRequested` boolean communicates presentation demand without giving the
+worker node references or introducing a second polling timer. Commands retain
+priority over status requests. Pending filter acknowledgment, startup, menu
+continuation and EOF retries retain their existing fast schedules. Closing controls
+cannot slow an outstanding filter acknowledgment. Stop/DELETE cleanup and heartbeats
+remain independent of visibility.
+
+`source/DvdTimeline.bs` owns pure numeric validation, whole-mapping preparation and
+binary position lookup. The page's Timeline helper owns a lazy cache for the current
+accepted snapshot. Hidden controls do no timeline validation or presentation writes.
+The first visible update validates all ranges, including later invalid entries;
+subsequent ticks use binary lookup. Accepted snapshots invalidate the cache even at
+the same navigation revision; older snapshots cannot invalidate it. Video release
+clears the cache and presentation. No history or second normalized range array is
+retained. Shared endpoints prefer the later interval, gaps stay unavailable, and
+one-tick precision and legacy linear mappings are preserved.
+
+Snapshot acceptance has one commit/scheduling path. Normal command acknowledgments
+carry their snapshot without a preceding duplicate snapshot event. Automatic still
+completion still emits a snapshot. EOF conflicts publish refreshed state while
+retaining their retry UUID. Delayed filter results carry the accepted snapshot in
+one acknowledgment, including when discovered by a status poll. Both page event
+forms enter the same guarded snapshot receiver so invalid data follows cleanup.
+
+During unpaused playback with controls hidden and no pending transition, routine
+status GETs are disabled. Progress responses supply current session state;
+progress remains about 4 POSTs/minute with no heartbeats. These figures
+exclude request latency, controls reopening, retries and commands, and do not count
+HLS playlist/segment traffic. They describe configured cadence, not a device
+measurement. Cached picker opening adds no catalog request. Persistently checking
+filter capability settles at one Info request/minute rather than thirty.
+
+DVD command request logs append the command identifier, for example
+`[POST] .../Commands action=progress`. The optional trailing `logAction` argument
+on `HttpClient.Request` affects only request log text; URLs, headers and bodies
+remain unchanged. Shared DVD request helpers preserve it through retries, automatic
+still completion, filter commands and final stop saves. Non-command requests keep
+their existing log format, and no request bodies or credentials are added to logs.
+
+Coverage added/updated: mapping precision, shared endpoints, gaps, malformed and
+maximum-size mappings; hidden presentation, cache reuse/invalidation/release;
+visibility-driven scheduling, pending-filter priority and idle menus; single
+snapshot delivery and filter discovery reuse/backoff/cleanup. Existing menu
+navigation, playback identity and recovery suites remain relevant.
+Additional coverage checks hidden awaiting-completion/progress snapshots, preserved
+startup scheduling, command-action propagation through transport and final-stop
+retries, filter/automatic commands, and unchanged non-command logging.
+
+Verification is deferred under the open development-cycle gate. Device acceptance
+should compare early/late playback UI latency, timeline range counts, memory/node
+counts and endpoint-specific request rates; exercise controls reopening after more
+than fifteen seconds, pause/resume, filter apply/failure, authored menu return,
+EOF retries, exit/reopen and delayed capability readiness. A fresh timeline may
+briefly be unavailable when reopening controls until the immediate status response
+arrives. Streaming traffic and backend resource retention require server/device
+observations and are not proven by source review.
+
+### Timeline lookup parameter collision
+
+Source inspection of the packaged `source/DvdTimeline.brs` exposed a regression:
+inside `DvdTimeline.Position`, the parameter `position` was emitted as the
+namespace function reference `DvdTimeline_position` in comparisons and arithmetic.
+That can raise a render-thread type error when controls first request a measured
+timeline, leaving playback running while remote UI handling stops. The parameter
+is now named `outputPositionSeconds`, avoiding the case-insensitive member-name
+collision. Existing mapping tests exercise this path; an additional regression
+case performs repeated lookups at distinct output positions in one prepared map.
+The existing package was inspected only; it has not been rebuilt or deployed and
+the regression tests have not been executed under the open development-cycle gate.

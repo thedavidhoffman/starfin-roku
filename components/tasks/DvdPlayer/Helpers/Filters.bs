@@ -11,7 +11,7 @@ function sendFilterCommand(command as object) as object
     body = Json.Object(pairs)
     ' Transport retries keep the exact UUID and body; explicit pending replies poll instead.
     for attempt = 0 to 2
-        result = sessionRequest(m.native.snapshot.commandPath, "POST", body)
+        result = sessionRequest(m.native.snapshot.commandPath, "POST", body, command.action)
         if m.top.cancelRequested or result.ok or Number.ToInteger(result.status, 0) > 0 then exit for
         if attempt < 2 then
             retryDelay = CreateObject("roTimespan")
@@ -32,7 +32,7 @@ function sendFilterCommand(command as object) as object
         message = Strings.ToString(failure.message, message)
     end if
     if result.ok then
-        acceptSnapshot(result.data)
+        acceptSnapshot(result.data, false)
         publishFilterResult(command.requestId, true, "", "")
     else if errorCode = DvdFilter.Error.Pending or Number.ToInteger(result.status, 0) <= 0 or (result.status >= 500 and errorCode <> DvdFilter.Error.Checking) then
         m.native.pendingFilter = { requestId: command.requestId, admitted: errorCode = DvdFilter.Error.Pending, deadlineMs: m.schedule.clock.TotalMilliseconds() + 30000, expired: false }
@@ -42,7 +42,7 @@ function sendFilterCommand(command as object) as object
     else
         status = requestWithRetry(m.native.snapshot.statusPath, "GET", invalid)
         if not status.ok then return status
-        acceptSnapshot(status.data)
+        acceptSnapshot(status.data, false)
         publishFilterResult(command.requestId, false, errorCode, message)
     end if
     result.keepSession = true
@@ -52,22 +52,23 @@ end function
 '-------------------------------------------------------------------------------
 ' reconcilePendingFilter
 '-------------------------------------------------------------------------------
-sub reconcilePendingFilter()
-    if m.native.pendingFilter = invalid or m.top.cancelRequested then return
+function reconcilePendingFilter() as boolean
+    if m.native.pendingFilter = invalid or m.top.cancelRequested then return false
     change = m.native.snapshot.filterChange
     matches = false
     if type(change) = "roAssociativeArray" then matches = DvdPaths.SameId(change.requestId, m.native.pendingFilter.requestId)
     if not matches then
         ' Never infer rejection or send a new UUID after uncertain delivery.
         if not m.native.pendingFilter.admitted and m.schedule.clock.TotalMilliseconds() >= m.native.pendingFilter.deadlineMs then m.native.pendingFilter.expired = true
-        return
+        return false
     end if
     m.native.pendingFilter.admitted = true
-    if change.state <> DvdFilter.Change.Accepted and change.state <> DvdFilter.Change.Rejected then return
+    if change.state <> DvdFilter.Change.Accepted and change.state <> DvdFilter.Change.Rejected then return false
     requestId = m.native.pendingFilter.requestId
     m.native.pendingFilter = invalid
     publishFilterResult(requestId, change.state = DvdFilter.Change.Accepted, Strings.ToString(change.errorCode), Strings.ToString(change.message))
-end sub
+    return true
+end function
 
 '-------------------------------------------------------------------------------
 ' publishFilterResult
