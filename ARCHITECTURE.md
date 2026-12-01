@@ -287,13 +287,14 @@ Commands carry snapshots in their acknowledgments without a duplicate snapshot e
 both event forms enter one guarded page receiver. Presentation show/hide supplies
 explicit timeline demand to the task, waking it for fresh coverage on reopening.
 Its feature-local Scheduling helper owns status deadlines: two seconds
-for visible playback controls and fifteen seconds while hidden, one second for
-startup/menu evaluation, two seconds for unknown menus/stills or pending filters. Explicit waitingForInput menus disable status
+for visible playback controls and no routine status polling while hidden or paused,
+one second for startup/menu evaluation, two seconds for unknown menus/stills or pending filters. Explicit waitingForInput menus disable status
 polling while retaining heartbeats; scheduled menus use a server-relative expiry
 anchored to a local monotonic deadline and keyed by menu instance/timer identity.
 Commands take priority over scheduled GETs, and accepted snapshots reconcile
-the deadline. Heartbeat, finite-still deadlines, and completion
-retry timing remain independent within the same task; there is no second poller.
+the deadline. Successful session-renewing requests reset the 30-second heartbeat
+deadline; finite-still deadlines and completion retry timing remain separate within
+the same task, with no second poller.
 
 DVD playback filter selection is owned by DvdPlayer's feature-local Filters helper.
 DvdFilterModel carries presentation and selection/refresh intent between that owner
@@ -330,7 +331,8 @@ replacement readiness; acknowledgment alone does not clear it. The dialog closes
 on selection, and failures use AppMessage. No filter preference is persisted.
 
 DVD discovery is owned by `DvdDiscovery` under the DVD feature, with authenticated
-three-second `/Starfin/Dvd/Info` requests in `DvdDiscoveryTask`. MainScene passes
+three-second `/Starfin/Dvd/Info` requests in `DvdDiscoveryTask`. Temporary failures
+retry with a capped one-minute backoff until success or session reset. MainScene passes
 new authenticated sessions, resets discovery on logout/login routing, and routes
 availability and the opaque home artwork tag to HomePage plus correlated
 authentication/access events. The feature owns cancellation, response correlation,

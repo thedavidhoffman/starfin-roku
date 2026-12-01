@@ -1,0 +1,153 @@
+namespace tests
+
+    @SGNode("DvdDiscovery")
+    @suite("DVD plugin discovery retry")
+    class DvdDiscoveryTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.top.callFunc("reset")
+            m.node.discovery.session = { server: "http://server", token: "test-token", userId: "user" }
+        end function
+
+        protected override function afterEach()
+            m.top.callFunc("reset")
+        end function
+
+        function responseEvent(status as string, authExpired = false as boolean) as object
+            task = m.node.discovery.task
+            if task = invalid then
+                task = m.top.createChild("DvdDiscoveryTask")
+                task.request = { server: "http://server", token: "test-token", userId: "user", requestId: m.node.discovery.generation }
+                m.node.discovery.task = task
+            end if
+            return { source: task, data: { requestId: m.node.discovery.generation, discoveryStatus: status, version: "1.0", homeImageTag: "tag", authExpired: authExpired }, getRoSGNode: function()
+                return m.source
+            end function, getData: function()
+                return m.data
+            end function }
+        end function
+
+        @describe("retry scheduling and session ownership")
+
+        @it("schedules retry after a temporary failure")
+        function _()
+            event = m.responseEvent("temporaryFailure")
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.top.available)
+            m.assertTrue(m.node.discovery.retryPending)
+            m.assertEqual(m.node.discovery.timer.duration, 5)
+        end function
+
+        @it("backs off repeated temporary failures to a one-minute cap")
+        function _()
+            for each expected in [5, 15, 30, 60, 60]
+                event = m.responseEvent("temporaryFailure")
+
+                'bs:disable-next-line 1140
+                onResponse(event)
+
+                m.assertEqual(m.node.discovery.timer.duration, expected)
+            end for
+        end function
+
+        @it("retries with the current session and a new generation")
+        function _()
+            event = m.responseEvent("temporaryFailure")
+            'bs:disable-next-line 1140
+            onResponse(event)
+            previousGeneration = m.node.discovery.generation
+
+            'bs:disable-next-line 1140
+            onRetryTimer()
+
+            m.assertFalse(m.node.discovery.retryPending)
+            m.assertEqual(m.node.discovery.generation, previousGeneration + 1)
+            m.assertEqual(m.node.discovery.task.request.token, "test-token")
+            m.assertEqual(m.top.status, "loading")
+        end function
+
+        @it("publishes availability after a retry succeeds")
+        function _()
+            failed = m.responseEvent("temporaryFailure")
+            'bs:disable-next-line 1140
+            onResponse(failed)
+            'bs:disable-next-line 1140
+            onRetryTimer()
+            event = m.responseEvent("available")
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertTrue(m.top.available)
+            m.assertTrue(m.top.presentation.available)
+            m.assertEqual(m.top.presentation.homeImageTag, "tag")
+            m.assertFalse(m.node.discovery.retryPending)
+        end function
+
+        @it("does not retry an absent plugin")
+        function _()
+            event = m.responseEvent("absent")
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.node.discovery.retryPending)
+            m.assertFalse(m.top.available)
+        end function
+
+        @it("does not retry access denied")
+        function _()
+            event = m.responseEvent("accessDenied")
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.node.discovery.retryPending)
+            m.assertNotInvalid(m.top.accessDenied)
+        end function
+
+        @it("does not retry expired authentication")
+        function _()
+            event = m.responseEvent("temporaryFailure", true)
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.node.discovery.retryPending)
+            m.assertTrue(m.top.authenticationRequired.response.authExpired)
+        end function
+
+        @it("reset cancels pending retries and clears session credentials")
+        function _()
+            event = m.responseEvent("temporaryFailure")
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.top.callFunc("reset")
+            'bs:disable-next-line 1140
+            onRetryTimer()
+
+            m.assertFalse(m.node.discovery.retryPending)
+            m.assertInvalid(m.node.discovery.session)
+            m.assertInvalid(m.node.discovery.task)
+            m.assertEqual(m.top.status, "unknown")
+        end function
+
+        @it("ignores a response from a replaced session")
+        function _()
+            event = m.responseEvent("available")
+            m.top.callFunc("reset")
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.top.available)
+            m.assertEqual(m.top.status, "unknown")
+        end function
+
+    end class
+
+end namespace

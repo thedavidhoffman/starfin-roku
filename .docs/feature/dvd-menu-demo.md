@@ -37,8 +37,10 @@ connection; the plugin owns tag changes after upload/reset/default replacement.
 
 404 means the endpoint is unavailable (including an older backend). Timeout,
 network errors, 5xx, malformed success and unexpected responses are temporary
-failures. Neither result is persisted; retry occurs on the next authenticated
-connection or app restart. 401 uses session-expiry handling; 403 reports access
+failures. Neither result is persisted. Temporary failures retry after 5, 15, 30,
+and then every 60 seconds while the authenticated session remains active; a 404
+waits for the next authenticated connection or app restart. Sign-out or session
+replacement cancels retries. 401 uses session-expiry handling; 403 reports access
 denied without expiring an otherwise working session. Both keep the card hidden.
 
 DvdDiscovery owns task cancellation and generation/node correlation. MainScene

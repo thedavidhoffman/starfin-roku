@@ -1,11 +1,13 @@
 import "pkg:/source/TaskControl.bs"
+import "pkg:/source/TimerControl.bs"
 import "pkg:/components/pages/DvdPlayer/Helpers/DiscoveryContracts.bs"
 
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    m.discovery = { task: invalid, generation: 0 }
+    m.discovery = { task: invalid, generation: 0, session: invalid, retries: 0, retryPending: false, timer: m.top.findNode("retryTimer") }
+    m.discovery.timer.observeField("fire", "onRetryTimer")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -13,6 +15,10 @@ end sub
 '-------------------------------------------------------------------------------
 sub reset()
     m.discovery.generation++
+    m.discovery.timer.control = TimerControl.Command.Stop
+    m.discovery.session = invalid
+    m.discovery.retries = 0
+    m.discovery.retryPending = false
     releaseTask()
     m.top.presentation = { available: false }
     m.top.available = false
@@ -37,6 +43,17 @@ end sub
 '-------------------------------------------------------------------------------
 sub discover(session as object)
     reset()
+    m.discovery.session = { server: session.server, token: session.token, userId: session.userId }
+    startDiscovery()
+end sub
+
+'-------------------------------------------------------------------------------
+' startDiscovery
+'-------------------------------------------------------------------------------
+sub startDiscovery()
+    if m.discovery.session = invalid or m.discovery.task <> invalid then return
+    m.discovery.generation++
+    session = m.discovery.session
     request = { server: session.server, token: session.token, userId: session.userId, requestId: m.discovery.generation }
     task = m.top.createChild("DvdDiscoveryTask")
     m.discovery.task = task
@@ -64,5 +81,20 @@ sub onResponse(event as object)
         m.top.authenticationRequired = { request: request, response: response }
     else if response.discoveryStatus = DvdDiscovery.Status.AccessDenied then
         m.top.accessDenied = { request: request, response: response }
+    else if response.discoveryStatus = DvdDiscovery.Status.TemporaryFailure then
+        retryDelays = [5, 15, 30, 60]
+        m.discovery.timer.duration = retryDelays[m.discovery.retries]
+        if m.discovery.retries < retryDelays.Count() - 1 then m.discovery.retries++
+        m.discovery.retryPending = true
+        m.discovery.timer.control = TimerControl.Command.Start
     end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onRetryTimer
+'-------------------------------------------------------------------------------
+sub onRetryTimer()
+    if not m.discovery.retryPending then return
+    m.discovery.retryPending = false
+    startDiscovery()
 end sub

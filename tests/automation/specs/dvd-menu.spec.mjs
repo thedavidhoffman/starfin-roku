@@ -79,7 +79,33 @@ describe('DVD native library workflow', function () {
     await waitFor(async () => await read(env, '#dvdPlayer.visible') === true, 'Native DVD player');
     // Resume, when offered, uses the default choice and does not erase saved progress.
     if (await read(env, '#overlayHost.getChildCount()') === 1) await key(env, 'Ok');
+    // A visible player can still be loading or showing an error. Wait for an
+    // interactive authored menu or a playing video before exercising the DVD.
+    let surface;
+    await waitFor(async () => {
+      if (await read(env, '#dvdPlayer.#menuHost.visible') === true
+          && await inFocus(env, '#dvdPlayer.#menuHost')) {
+        surface = 'menu';
+        return true;
+      }
+      if (await read(env, '#dvdPlayer.#contentHost.visible') === true
+          && await read(env, '#dvdPlayer.#contentHost.getChildCount()') > 1
+          && await read(env, '#dvdPlayer.#contentHost.1.state') === 'playing') {
+        surface = 'video';
+        return true;
+      }
+      return false;
+    }, 'Interactive DVD menu or playing title', 60000);
     await captureEvidence(this, 'dvd-native-startup');
+    if (surface === 'menu') {
+      await key(env, 'Ok');
+      await waitFor(async () => await read(env, '#dvdPlayer.taskCreated.command.action') === 'button',
+        'DVD menu button command', 15000);
+    } else {
+      await key(env, 'Play');
+      await waitFor(async () => await read(env, '#dvdPlayer.#contentHost.1.state') === 'paused',
+        'DVD title paused through remote', 15000);
+    }
     for (let i = 0; i < 12 && await read(env, '#dvdLibrary.visible') !== true; i++) {
       await key(env, 'Back');
       await new Promise(resolve => setTimeout(resolve, 1000));
