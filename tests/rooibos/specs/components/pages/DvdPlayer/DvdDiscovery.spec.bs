@@ -1,7 +1,7 @@
 namespace tests
 
     @SGNode("DvdDiscovery")
-    @suite("DVD plugin discovery retry")
+    @suite("DVD plugin discovery")
     class DvdDiscoveryTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
@@ -27,64 +27,35 @@ namespace tests
             end function }
         end function
 
-        @describe("retry scheduling and session ownership")
+        @describe("single discovery attempt and session ownership")
 
-        @it("schedules retry after a temporary failure")
+        @it("ends discovery after a temporary failure without scheduling another attempt")
         function _()
             event = m.responseEvent("temporaryFailure")
+            generation = m.node.discovery.generation
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.available)
-            m.assertTrue(m.node.discovery.retryPending)
-            m.assertEqual(m.node.discovery.timer.duration, 5)
+            m.assertFalse(m.top.presentation.available)
+            m.assertInvalid(m.node.discovery.task)
+            m.assertEqual(m.node.discovery.generation, generation)
+            m.assertInvalid(m.top.findNode("retryTimer"))
         end function
 
-        @it("backs off repeated temporary failures to a one-minute cap")
+        @it("publishes availability after successful discovery")
         function _()
-            for each expected in [5, 15, 30, 60, 60]
-                event = m.responseEvent("temporaryFailure")
-
-                'bs:disable-next-line 1140
-                onResponse(event)
-
-                m.assertEqual(m.node.discovery.timer.duration, expected)
-            end for
-        end function
-
-        @it("retries with the current session and a new generation")
-        function _()
-            event = m.responseEvent("temporaryFailure")
-            'bs:disable-next-line 1140
-            onResponse(event)
-            previousGeneration = m.node.discovery.generation
-
-            'bs:disable-next-line 1140
-            onRetryTimer()
-
-            m.assertFalse(m.node.discovery.retryPending)
-            m.assertEqual(m.node.discovery.generation, previousGeneration + 1)
-            m.assertEqual(m.node.discovery.task.request.token, "test-token")
-            m.assertEqual(m.top.status, "loading")
-        end function
-
-        @it("publishes availability after a retry succeeds")
-        function _()
-            failed = m.responseEvent("temporaryFailure")
-            'bs:disable-next-line 1140
-            onResponse(failed)
-            'bs:disable-next-line 1140
-            onRetryTimer()
             event = m.responseEvent("available")
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertTrue(m.top.available)
             m.assertTrue(m.top.presentation.available)
             m.assertEqual(m.top.presentation.homeImageTag, "tag")
-            m.assertFalse(m.node.discovery.retryPending)
+            m.assertEqual(m.top.presentation.server, "http://server")
+            m.assertEqual(m.top.presentation.userId, "user")
+            m.assertEqual(m.top.presentation.token, "test-token")
+            m.assertInvalid(m.node.discovery.task)
         end function
 
         @it("does not retry an absent plugin")
@@ -94,8 +65,8 @@ namespace tests
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.node.discovery.retryPending)
-            m.assertFalse(m.top.available)
+            m.assertInvalid(m.node.discovery.task)
+            m.assertFalse(m.top.presentation.available)
         end function
 
         @it("does not retry access denied")
@@ -105,7 +76,7 @@ namespace tests
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.node.discovery.retryPending)
+            m.assertInvalid(m.node.discovery.task)
             m.assertNotInvalid(m.top.accessDenied)
         end function
 
@@ -116,24 +87,112 @@ namespace tests
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.node.discovery.retryPending)
+            m.assertInvalid(m.node.discovery.task)
             m.assertTrue(m.top.authenticationRequired.response.authExpired)
         end function
 
-        @it("reset cancels pending retries and clears session credentials")
+        @it("reset cancels the active task and clears session credentials")
         function _()
-            event = m.responseEvent("temporaryFailure")
+            m.responseEvent("available")
+
+            m.top.callFunc("reset")
+
+            m.assertInvalid(m.node.discovery.session)
+            m.assertInvalid(m.node.discovery.task)
+            m.assertFalse(m.top.presentation.available)
+        end function
+
+        @it("stops and removes the current discovery task")
+        function _()
+            m.responseEvent("available")
+            task = m.node.discovery.task
+
+            'bs:disable-next-line 1140
+            releaseTask()
+
+            m.assertInvalid(m.node.discovery.task)
+            m.assertInvalid(task.getParent())
+        end function
+
+        @it("ends discovery when a task never responds")
+        function _()
+            m.responseEvent("available")
+            generation = m.node.discovery.generation
+            m.node.discovery.requestClock = { TotalMilliseconds: function()
+                return 15000
+            end function }
+
+            'bs:disable-next-line 1140
+            onRequestTimeout()
+
+            m.assertInvalid(m.node.discovery.task)
+            m.assertFalse(m.top.presentation.available)
+            m.assertEqual(m.node.discovery.generation, generation)
+            m.assertInvalid(m.top.findNode("retryTimer"))
+        end function
+
+        @it("ignores an old timeout while a newer request is still running")
+        function _()
+            m.responseEvent("available")
+            task = m.node.discovery.task
+            m.node.discovery.requestClock = { TotalMilliseconds: function()
+                return 100
+            end function }
+
+            'bs:disable-next-line 1140
+            onRequestTimeout()
+
+            m.assertTrue(m.node.discovery.task.isSameNode(task))
+        end function
+
+        @it("ends discovery after a malformed current task response")
+        function _()
+            event = m.responseEvent("available")
+            event.data = { requestId: m.node.discovery.generation, discoveryStatus: "available", version: [] }
+
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.top.callFunc("reset")
-            'bs:disable-next-line 1140
-            onRetryTimer()
-
-            m.assertFalse(m.node.discovery.retryPending)
-            m.assertInvalid(m.node.discovery.session)
+            m.assertFalse(m.top.presentation.available)
             m.assertInvalid(m.node.discovery.task)
-            m.assertEqual(m.top.status, "unknown")
+        end function
+
+        @it("ends discovery when a current response lacks correlation data")
+        function _()
+            event = m.responseEvent("available")
+            event.data = {}
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.top.presentation.available)
+            m.assertInvalid(m.node.discovery.task)
+        end function
+
+        @it("ends discovery when reading a current response throws")
+        function _()
+            event = m.responseEvent("available")
+            event.getData = function()
+                throw "Simulated response failure"
+            end function
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.top.presentation.available)
+            m.assertInvalid(m.node.discovery.task)
+        end function
+
+        @it("ignores a stale request ID from the current task")
+        function _()
+            event = m.responseEvent("available")
+            event.data.requestId = m.node.discovery.generation - 1
+
+            'bs:disable-next-line 1140
+            onResponse(event)
+
+            m.assertFalse(m.top.presentation.available)
+            m.assertNotInvalid(m.node.discovery.task)
         end function
 
         @it("ignores a response from a replaced session")
@@ -144,8 +203,7 @@ namespace tests
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.available)
-            m.assertEqual(m.top.status, "unknown")
+            m.assertFalse(m.top.presentation.available)
         end function
 
     end class

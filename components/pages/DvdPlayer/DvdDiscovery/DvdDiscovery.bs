@@ -1,13 +1,16 @@
 import "pkg:/source/TaskControl.bs"
 import "pkg:/source/TimerControl.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/Logger.bs"
 import "pkg:/components/pages/DvdPlayer/Helpers/DiscoveryContracts.bs"
 
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    m.discovery = { task: invalid, generation: 0, session: invalid, retries: 0, retryPending: false, timer: m.top.findNode("retryTimer") }
-    m.discovery.timer.observeField("fire", "onRetryTimer")
+    m.log = new Logger("DvdDiscovery", m.global.logService)
+    m.discovery = { task: invalid, generation: 0, session: invalid, requestTimer: m.top.findNode("requestTimer"), requestClock: invalid }
+    m.discovery.requestTimer.observeField("fire", "onRequestTimeout")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -15,27 +18,23 @@ end sub
 '-------------------------------------------------------------------------------
 sub reset()
     m.discovery.generation++
-    m.discovery.timer.control = TimerControl.Command.Stop
     m.discovery.session = invalid
-    m.discovery.retries = 0
-    m.discovery.retryPending = false
     releaseTask()
     m.top.presentation = { available: false }
-    m.top.available = false
-    m.top.version = ""
-    m.top.status = DvdDiscovery.Status.Unknown
 end sub
 
 '-------------------------------------------------------------------------------
 ' releaseTask
 '-------------------------------------------------------------------------------
 sub releaseTask()
+    m.discovery.requestTimer.control = TimerControl.Command.Stop
+    m.discovery.requestClock = invalid
     task = m.discovery.task
-    m.discovery.task = invalid
     if task = invalid then return
     task.unobserveField("response")
     task.control = TaskControl.Command.Stop
     m.top.removeChild(task)
+    m.discovery.task = invalid
 end sub
 
 '-------------------------------------------------------------------------------
@@ -43,6 +42,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub discover(session as object)
     reset()
+    if type(session) <> "roAssociativeArray" then return
     m.discovery.session = { server: session.server, token: session.token, userId: session.userId }
     startDiscovery()
 end sub
@@ -52,15 +52,23 @@ end sub
 '-------------------------------------------------------------------------------
 sub startDiscovery()
     if m.discovery.session = invalid or m.discovery.task <> invalid then return
-    m.discovery.generation++
-    session = m.discovery.session
-    request = { server: session.server, token: session.token, userId: session.userId, requestId: m.discovery.generation }
-    task = m.top.createChild("DvdDiscoveryTask")
-    m.discovery.task = task
-    task.request = request
-    task.observeField("response", "onResponse")
-    m.top.status = DvdDiscovery.Status.Loading
-    task.control = TaskControl.Command.Run
+    failed = false
+    try
+        m.discovery.generation++
+        session = m.discovery.session
+        request = { server: session.server, token: session.token, userId: session.userId, requestId: m.discovery.generation }
+        task = m.top.createChild("DvdDiscoveryTask")
+        if task = invalid then throw "Unable to create discovery task."
+        m.discovery.task = task
+        task.request = request
+        task.observeField("response", "onResponse")
+        m.discovery.requestClock = CreateObject("roTimespan")
+        m.discovery.requestTimer.control = TimerControl.Command.Start
+        task.control = TaskControl.Command.Run
+    catch error
+        failed = true
+    end try
+    if failed then finishDiscoveryFailure()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -68,33 +76,73 @@ end sub
 '-------------------------------------------------------------------------------
 sub onResponse(event as object)
     if m.discovery.task = invalid then return
-    if not event.getRoSGNode().isSameNode(m.discovery.task) then return
-    response = event.getData()
-    if response.requestId <> m.discovery.generation then return
-    request = m.discovery.task.request
+    response = invalid
+    try
+        if not event.getRoSGNode().isSameNode(m.discovery.task) then return
+        response = event.getData()
+        if type(response) = "roAssociativeArray" then
+            if response.requestId <> invalid and response.requestId <> m.discovery.generation then return
+        end if
+        if not validDiscoveryResponse(response) then
+            response = invalid
+        else if response.discoveryStatus = DvdDiscovery.Status.TemporaryFailure and response.authExpired <> true then
+            response = invalid
+        end if
+    catch error
+        response = invalid
+    end try
+    if response = invalid then
+        finishDiscoveryFailure()
+        return
+    end if
     releaseTask()
-    m.top.status = response.discoveryStatus
-    m.top.version = response.version
-    m.top.available = response.discoveryStatus = DvdDiscovery.Status.Available
-    m.top.presentation = { available: m.top.available, homeImageTag: response.homeImageTag, server: request.server, token: request.token, userId: request.userId }
+    publishDiscoveryResponse(response)
+end sub
+
+'-------------------------------------------------------------------------------
+' publishDiscoveryResponse
+'-------------------------------------------------------------------------------
+sub publishDiscoveryResponse(response as object)
+    request = m.discovery.session
+    imageTag = ""
+    if type(response.homeImageTag) = "String" or type(response.homeImageTag) = "roString" then imageTag = response.homeImageTag
+    m.top.presentation = { available: response.discoveryStatus = DvdDiscovery.Status.Available, homeImageTag: imageTag, server: request.server, token: request.token, userId: request.userId }
     if response.authExpired = true then
         m.top.authenticationRequired = { request: request, response: response }
     else if response.discoveryStatus = DvdDiscovery.Status.AccessDenied then
         m.top.accessDenied = { request: request, response: response }
-    else if response.discoveryStatus = DvdDiscovery.Status.TemporaryFailure then
-        retryDelays = [5, 15, 30, 60]
-        m.discovery.timer.duration = retryDelays[m.discovery.retries]
-        if m.discovery.retries < retryDelays.Count() - 1 then m.discovery.retries++
-        m.discovery.retryPending = true
-        m.discovery.timer.control = TimerControl.Command.Start
     end if
 end sub
 
 '-------------------------------------------------------------------------------
-' onRetryTimer
+' validDiscoveryResponse
 '-------------------------------------------------------------------------------
-sub onRetryTimer()
-    if not m.discovery.retryPending then return
-    m.discovery.retryPending = false
-    startDiscovery()
+function validDiscoveryResponse(response as dynamic) as boolean
+    if type(response) <> "roAssociativeArray" then return false
+    if response.requestId = invalid then return false
+    discoveryStatus = response.discoveryStatus
+    if discoveryStatus <> DvdDiscovery.Status.Available and discoveryStatus <> DvdDiscovery.Status.Absent and discoveryStatus <> DvdDiscovery.Status.AccessDenied and discoveryStatus <> DvdDiscovery.Status.TemporaryFailure then return false
+    if discoveryStatus <> DvdDiscovery.Status.Available then return true
+    if type(response.version) <> "String" and type(response.version) <> "roString" then return false
+    return Strings.Trim(response.version) <> ""
+end function
+
+'-------------------------------------------------------------------------------
+' finishDiscoveryFailure
+'-------------------------------------------------------------------------------
+sub finishDiscoveryFailure()
+    releaseTask()
+    if m.discovery.session = invalid then return
+    m.top.presentation = { available: false }
+    m.log.write("Optional DVD discovery unavailable.")
+end sub
+
+'-------------------------------------------------------------------------------
+' onRequestTimeout
+'-------------------------------------------------------------------------------
+sub onRequestTimeout()
+    if m.discovery.task = invalid or m.discovery.requestClock = invalid then return
+    ' Ignore a queued timer event from an earlier request.
+    if m.discovery.requestClock.TotalMilliseconds() < 15000 then return
+    finishDiscoveryFailure()
 end sub

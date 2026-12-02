@@ -9,7 +9,7 @@ const inFocus = async (env, keyPath) => env.odc.isInFocusChain({ base: 'scene', 
 
 async function openDvdLibrary(env) {
   await waitFor(async () => await read(env, '#homePage.ready') === true, 'Home ready', 60000);
-  await waitFor(async () => await read(env, '#dvdDiscovery.available') === true,
+  await waitFor(async () => await read(env, '#dvdDiscovery.presentation.available') === true,
     'DVD plugin discovery (requires the current plugin and visible My Media row)', 15000);
   const shelves = '#homePage.#shelvesGroup';
   let target;

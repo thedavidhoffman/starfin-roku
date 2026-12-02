@@ -330,12 +330,14 @@ DvdPlayer also owns a cancellable blocking filter spinner from selection through
 replacement readiness; acknowledgment alone does not clear it. The dialog closes
 on selection, and failures use AppMessage. No filter preference is persisted.
 
-DVD discovery is owned by `DvdDiscovery` under the DVD feature, with authenticated
-three-second `/Starfin/Dvd/Info` requests in `DvdDiscoveryTask`. Temporary failures
-retry with a capped one-minute backoff until success or session reset. MainScene passes
+DVD discovery is owned by `DvdDiscovery` under the DVD feature, with an authenticated
+five-second `/Starfin/Dvd/Info` request in `DvdDiscoveryTask` per authenticated
+connection, with no automatic retries. A 15-second task watchdog releases missing
+responses; optional discovery and card failures stay within
+the DVD feature. MainScene passes
 new authenticated sessions, resets discovery on logout/login routing, and routes
-availability and the opaque home artwork tag to HomePage plus correlated
-authentication/access events. The feature owns cancellation, response correlation,
+the single discovery presentation containing availability, session identity, and
+the opaque home artwork tag to HomePage plus correlated authentication/access events. The feature owns cancellation, response correlation,
 and session-only discovery state. Its HomeEntry helper composes a local DVDs card
 into My Media without adding it to server library data or Recently Added queries.
 Home owns row visibility and focus; MainScene routes selection and browser return.

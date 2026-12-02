@@ -22,11 +22,13 @@ and caption lines; horizontal spacing and card geometry follow the shared layout
 ## Plugin discovery and artwork
 
 After login or saved-session restoration, `DvdDiscoveryTask` requests
-`Starfin/Dvd/Info` with a 3,000 ms timeout, preserving the configured server base
+`Starfin/Dvd/Info` with a 5,000 ms timeout, preserving the configured server base
 path and existing `Authorization: MediaBrowser` authentication. Home does not wait
 for discovery. HTTP 200 with a nonempty string `version` enables the DVD card;
 no exact plugin-version match is required. Discovery confirms availability only,
 not configured libraries or playback readiness. There is no `/Version` fallback.
+The task keeps request execution and correlation separate from response
+interpretation; the interpreter maps HTTP outcomes into the discovery result.
 
 `homeImageTag` is opaque: Starfin URL-encodes it into
 `Starfin/Dvd/Images/Home?tag=<encoded-tag>&width=<physical-width>`. Home artwork is
@@ -37,13 +39,15 @@ connection; the plugin owns tag changes after upload/reset/default replacement.
 
 404 means the endpoint is unavailable (including an older backend). Timeout,
 network errors, 5xx, malformed success and unexpected responses are temporary
-failures. Neither result is persisted. Temporary failures retry after 5, 15, 30,
-and then every 60 seconds while the authenticated session remains active; a 404
-waits for the next authenticated connection or app restart. Sign-out or session
-replacement cancels retries. 401 uses session-expiry handling; 403 reports access
+failures. Neither result is persisted and discovery is not retried until the next
+authenticated connection or app restart. A 15-second task watchdog treats a missing
+task response as a temporary failure without sending another request. Unexpected discovery and optional card-construction errors
+leave ordinary Home libraries available. 401 uses session-expiry handling; 403 reports access
 denied without expiring an otherwise working session. Both keep the card hidden.
 
-DvdDiscovery owns task cancellation and generation/node correlation. MainScene
+DvdDiscovery owns task cancellation and generation/node correlation. Its response
+handler validates the current task result and releases the task before publishing
+the accepted presentation and authentication/access events. MainScene
 passes its session-scoped presentation to HomePage. Server/user/token matching
 prevents stale availability or credentials from crossing sessions. Sign-out and
 login routing reset discovery. Returning from playback does not rediscover or

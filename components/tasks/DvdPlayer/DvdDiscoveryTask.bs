@@ -1,5 +1,6 @@
 import "pkg:/source/TaskRequest.bs"
 import "pkg:/source/String.bs"
+import "pkg:/source/Logger.bs"
 import "pkg:/source/Url.bs"
 import "pkg:/source/api/HttpClient.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
@@ -17,30 +18,57 @@ end sub
 '-------------------------------------------------------------------------------
 sub executeRequest()
     request = m.top.request
-    result = TaskRequest.ValidateRequest(request, "discover")
-    if result = invalid then
-        try
-            headers = JellyfinAuth.BuildTokenHeaders(request.token)
-            result = HttpClient.Request(Url.Resolve(request.server, "Starfin/Dvd/Info"), "GET", invalid, invalid, headers, true, 3000)
-        catch error
-            result = { ok: false }
-        end try
-    end if
-    result.discoveryStatus = DvdDiscovery.Status.TemporaryFailure
-    result.version = ""
-    result.homeImageTag = ""
-    if result.status = 200 and type(result.data) = "roAssociativeArray" then
-        if type(result.data.homeImageTag) = "String" or type(result.data.homeImageTag) = "roString" then result.homeImageTag = result.data.homeImageTag
-        if type(result.data.version) = "String" or type(result.data.version) = "roString" then
-            result.version = Strings.Trim(result.data.version)
-            if result.version <> "" then result.discoveryStatus = DvdDiscovery.Status.Available
+    requestId = -1
+    try
+        response = invalid
+        if type(request) = "roAssociativeArray" then
+            if request.requestId <> invalid then requestId = request.requestId
+            failure = TaskRequest.ValidateRequest(request, "discover")
+            if failure = invalid then
+                headers = JellyfinAuth.BuildTokenHeaders(request.token)
+                response = HttpClient.Request(Url.Resolve(request.server, "Starfin/Dvd/Info"), "GET", invalid, invalid, headers, true, 5000)
+            end if
         end if
-    else if result.status = 404 then
-        result.discoveryStatus = DvdDiscovery.Status.Absent
-    else if result.status = 401 or result.status = 403 then
-        result.discoveryStatus = DvdDiscovery.Status.AccessDenied
-    end if
-    result.requestId = -1
-    if request <> invalid then result.requestId = request.requestId
+        result = interpretDiscoveryResponse(response)
+    catch error
+        result = interpretDiscoveryResponse(invalid)
+        log = new Logger("DvdDiscoveryTask", m.global.logService)
+        log.error("Optional DVD discovery failed.")
+    end try
+    result.requestId = requestId
     m.top.response = result
 end sub
+
+'-------------------------------------------------------------------------------
+' interpretDiscoveryResponse
+'-------------------------------------------------------------------------------
+function interpretDiscoveryResponse(response as dynamic) as object
+    result = { ok: false, discoveryStatus: DvdDiscovery.Status.TemporaryFailure, version: "", homeImageTag: "", authExpired: false }
+    if type(response) <> "roAssociativeArray" then return result
+
+    result.authExpired = response.authExpired = true
+    result.status = response.status
+    result.failureKind = response.failureKind
+    result.errorMessage = response.errorMessage
+    if response.status = 404 then
+        result.discoveryStatus = DvdDiscovery.Status.Absent
+        return result
+    end if
+    if response.status = 401 or response.status = 403 then
+        result.discoveryStatus = DvdDiscovery.Status.AccessDenied
+        return result
+    end if
+    if response.status <> 200 or response.ok <> true then return result
+
+    data = response.data
+    if type(data) <> "roAssociativeArray" then return result
+    if type(data.version) <> "String" and type(data.version) <> "roString" then return result
+    version = Strings.Trim(data.version)
+    if version = "" then return result
+
+    result.version = version
+    result.ok = true
+    result.discoveryStatus = DvdDiscovery.Status.Available
+    if type(data.homeImageTag) = "String" or type(data.homeImageTag) = "roString" then result.homeImageTag = data.homeImageTag
+    return result
+end function
