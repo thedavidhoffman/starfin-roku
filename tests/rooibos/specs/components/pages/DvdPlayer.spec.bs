@@ -1032,6 +1032,47 @@ namespace tests
             m.assertEqual(m.node.nodes.controls.timeline.reason, "unmapped-position")
         end function
 
+        @it("refreshes runtime and recovers progress at the same revision")
+        function _()
+            snapshot = m.measuredSnapshot()
+            snapshot.revision = 7
+            snapshot.state = "playing"
+            m.node.native.revision = 7
+            measured = snapshot.playback.titleTimeline
+            snapshot.playback.titleTimeline = { status: "unavailable", reasonCode: "measurement-failed" }
+
+            'bs:disable-next-line 1140
+            applySnapshot(snapshot)
+
+            m.assertEqual(m.node.nodes.controls.presentation.runtime, "Runtime: " + DateTime.FormatPositionSeconds(200))
+            m.assertFalse(m.node.nodes.controls.timeline.available)
+
+            recovered = ParseJson(FormatJson(snapshot), "d")
+            recovered.playback.titleTimeline = measured
+            'bs:disable-next-line 1140
+            applySnapshot(recovered)
+
+            m.assertTrue(m.node.nodes.controls.timeline.available)
+            m.assertEqual(m.node.nodes.controls.presentation.runtime, "Runtime: " + DateTime.FormatPositionSeconds(200))
+        end function
+
+        @it("clears runtime and progress when the playback ID no longer matches")
+        function _()
+            snapshot = m.measuredSnapshot()
+            snapshot.revision = 7
+            snapshot.state = "playing"
+            m.node.native.revision = 7
+            'bs:disable-next-line 1140
+            applySnapshot(snapshot)
+            m.node.playback.id = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+
+            'bs:disable-next-line 1140
+            applySnapshot(snapshot)
+
+            m.assertEqual(m.node.nodes.controls.presentation.runtime, "")
+            m.assertFalse(m.node.nodes.controls.timeline.available)
+        end function
+
         @it("rejects the previous timeline when resume creates a new playback identity")
         function _()
             m.node.native.snapshot = m.measuredSnapshot()
@@ -1092,7 +1133,7 @@ namespace tests
             m.assertFalse(m.node.nodes.controls.timeline.available)
         end function
 
-        @it("requests fresh coverage when controls open")
+        @it("shows the latest measured coverage without requesting session work")
         function _()
             m.node.native.snapshot = m.measuredSnapshot()
             task = m.top.createChild("DvdSessionTask")
@@ -1102,21 +1143,22 @@ namespace tests
             'bs:disable-next-line 1140
             showControls()
 
-            m.assertTrue(task.timelineRequested)
+            m.assertInvalid(task.command)
+            m.assertEqual(task.control, "STOP")
             m.assertTrue(m.node.nodes.controls.timeline.available)
         end function
 
-        @it("withdraws timeline demand when controls hide")
+        @it("hides controls without requesting session work")
         function _()
             m.node.native.snapshot = m.measuredSnapshot()
             task = m.top.createChild("DvdSessionTask")
             m.node.native.task = task
-            task.timelineRequested = true
 
             'bs:disable-next-line 1140
             hideControls()
 
-            m.assertFalse(task.timelineRequested)
+            m.assertInvalid(task.command)
+            m.assertEqual(task.control, "STOP")
             m.assertFalse(m.node.nodes.controls.visible)
         end function
 
@@ -1170,7 +1212,7 @@ namespace tests
             for delaySecondsIndex = 0 to 5
                 m.capabilityResponse("checking")
                 delays = [2, 5, 15, 30, 60, 60]
-                m.assertEqual(m.node.nodes.filterTimer.duration, delays[delaySecondsIndex])
+                m.assertTrue(m.node.nodes.filterTimer.duration = delays[delaySecondsIndex])
                 m.assertInvalid(m.node.filters.task)
             end for
         end function

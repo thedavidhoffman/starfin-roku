@@ -679,16 +679,13 @@ pending. Runtime filter availability depends on the deployed backend contract.
 ## State-based session polling
 
 DvdSessionTask schedules status GETs separately from commands and heartbeats.
-Playing and awaitingCompletion disable routine status GETs while controls are
-hidden, including during buffering. Unpaused visible controls request a two-second interval because
-initial measured timeline coverage can be only about six seconds. Presentation
-show/hide supplies an explicit `timelineRequested` field to the task. Opening
-controls wakes the task and makes status due immediately; repeated unchanged
-demand does not trigger extra requests. Unknown coverage stays hidden until refreshed.
-An acknowledged pause disables routine status GETs regardless of control visibility;
-opening or closing controls cannot restart them. The pause command supplies the
-paused snapshot, and the resume response restores normal scheduling. Pending filter
-acknowledgments and starting/preparingPlayback retain their polling until resolved.
+Playing and awaitingCompletion disable routine status GETs regardless of control
+visibility or pause state, including during buffering. Opening or closing controls
+does not request session work. Controls display the latest available timeline;
+normal command and 15-second progress responses refresh measured coverage.
+Unknown coverage stays hidden until a subsequent snapshot supplies it.
+Pending filter acknowledgments and starting/preparingPlayback retain their polling
+until resolved. Pause and resume command responses supply their updated snapshots.
 A settled pause sends a heartbeat after 30 seconds without a successful renewal, with no progress reports.
 Unexpected backend failures may surface on a subsequent command, Roku playback error,
 or the existing 60-second buffering timeout rather than through frequent status checks.
@@ -912,11 +909,11 @@ logged. Source/diff review only; capture and device verification remain deferred
 
 DvdSessionTask forwards accepted same-revision snapshots because measured timeline
 ranges advance independently of navigation revision. Older revisions remain ignored.
-The player's existing same-revision path replaces snapshot data and recomputes the
-informational timeline without recreating Video, resetting controls, or clearing
-pending commands. Unpaused title playback polls every two seconds with controls visible
-and disables routine status GETs while hidden; menu scheduling, 15-second
-progress reports renew the heartbeat deadline. Unknown ranges remain
+The same-revision path refreshes runtime and measured progress from the matching
+active Video. If a measurement is pending, fails, or has a gap at the current
+position, controls retain the server-supplied runtime and hide progress. New measured
+coverage restores progress without recreating Video or clearing pending commands. Title playback has no routine status GETs; menu scheduling remains independent.
+Successful 15-second progress reports renew the heartbeat deadline. Unknown ranges remain
 unavailable; data is never extrapolated or reused across playback identities.
 
 Added source-level test coverage for same-revision forwarding, expanding coverage
@@ -1006,9 +1003,8 @@ The selected-library response uses numeric `schemaVersion: 1`, independent of th
 ## DVD playback background-work budget
 
 The page remains the owner of playback identity, visibility and presentation. The
-session task remains the only owner of session requests and scheduling. The
-`timelineRequested` boolean communicates presentation demand without giving the
-worker node references or introducing a second polling timer. Commands retain
+session task remains the only owner of session requests and scheduling. Playback
+control visibility does not trigger session requests. Commands retain
 priority over status requests. Pending filter acknowledgment, startup, menu
 continuation and EOF retries retain their existing fast schedules. Closing controls
 cannot slow an outstanding filter acknowledgment. Stop/DELETE cleanup and heartbeats

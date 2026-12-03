@@ -12,8 +12,6 @@ namespace tests
             m.node.schedule = { menuTimer: invalid, statusAt: invalid, clock: { TotalMilliseconds: function()
                 return 1000
             end function } }
-            m.top.timelineRequested = true
-            m.node.schedule.timelineRequested = true
             m.top.cancelRequested = false
             m.top.response = invalid
         end function
@@ -127,7 +125,7 @@ namespace tests
             m.assertEqual(m.top.response.payload.playback.titleTimeline.mapping.ranges[0].outputEndSeconds, 12)
             m.assertEqual(m.top.command.requestId, command.requestId)
             m.assertEqual(m.node.native.commandId, "previous-command")
-            m.assertEqual(m.node.schedule.statusAt, 3000)
+            m.assertInvalid(m.node.schedule.statusAt)
         end function
 
         @it("continues forwarding expanding coverage through twenty seconds")
@@ -140,7 +138,7 @@ namespace tests
 
                 m.assertEqual(m.top.response.payload.revision, 7)
                 m.assertEqual(m.top.response.payload.playback.titleTimeline.mapping.ranges[0].outputEndSeconds, positionSeconds + 6)
-                m.assertEqual(m.node.schedule.statusAt, 3000)
+                m.assertInvalid(m.node.schedule.statusAt)
             end for
         end function
 
@@ -168,7 +166,7 @@ namespace tests
             m.assertEqual(m.top.response, invalid)
         end function
 
-        @it("refreshes awaiting-completion playback every two seconds")
+        @it("keeps awaiting-completion playback free of status polling")
         function _()
             m.node.native.snapshot = m.snapshot()
             m.node.native.snapshot.state = "awaitingCompletion"
@@ -176,7 +174,7 @@ namespace tests
             'bs:disable-next-line 1140
             scheduleStatusPoll()
 
-            m.assertEqual(m.node.schedule.statusAt, 3000)
+            m.assertInvalid(m.node.schedule.statusAt)
         end function
 
         @it("keeps input-only menus free of status polling")
@@ -234,49 +232,15 @@ namespace tests
             m.assertInvalid(m.node.schedule.statusAt)
         end function
 
-        @describe("presentation-driven status scheduling")
+        @describe("playback without periodic status")
 
-        @it("disables routine polling with hidden controls")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.top.timelineRequested = false
-
-            'bs:disable-next-line 1140
-            scheduleStatusPoll()
-
-            m.assertInvalid(m.node.schedule.statusAt)
-        end function
-
-        @it("refreshes immediately when controls become visible")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.node.schedule.timelineRequested = false
-            m.node.schedule.statusAt = invalid
-
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertEqual(m.node.schedule.statusAt, 1000)
-        end function
-
-        @it("does not keep refreshing for unchanged visible demand")
+        @it("clears any routine status deadline during playback")
         function _()
             m.node.native.snapshot = m.snapshot()
             m.node.schedule.statusAt = 3000
 
             'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertEqual(m.node.schedule.statusAt, 3000)
-        end function
-
-        @it("stops routine polling when controls close")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.top.timelineRequested = false
-
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
+            scheduleStatusPoll()
 
             m.assertInvalid(m.node.schedule.statusAt)
         end function
@@ -284,38 +248,12 @@ namespace tests
         @it("keeps pending filter acknowledgments on the fast schedule while hidden")
         function _()
             m.node.native.snapshot = m.snapshot()
-            m.node.native.pendingFilter = { requestId: "pending" }
-            m.top.timelineRequested = false
+            m.node.native.pendingFilter = { requestId: "dddddddd-dddd-dddd-dddd-dddddddddddd" }
 
             'bs:disable-next-line 1140
             scheduleStatusPoll()
 
             m.assertEqual(m.node.schedule.statusAt, 3000)
-        end function
-
-        @it("does not disturb a pending filter deadline when controls open")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.node.native.pendingFilter = { requestId: "pending" }
-            m.node.schedule.timelineRequested = false
-            m.node.schedule.statusAt = 2500
-
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertEqual(m.node.schedule.statusAt, 2500)
-        end function
-
-        @it("does not wake an input-only menu for timeline demand")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.node.native.snapshot.state = "menu"
-            m.node.schedule.timelineRequested = false
-
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertInvalid(m.node.schedule.statusAt)
         end function
 
         @describe("acknowledged pause scheduling")
@@ -337,7 +275,6 @@ namespace tests
         function _()
             m.node.native.snapshot = m.snapshot()
             m.node.native.snapshot.paused = true
-            m.top.timelineRequested = false
 
             'bs:disable-next-line 1140
             scheduleStatusPoll()
@@ -357,32 +294,7 @@ namespace tests
             m.assertInvalid(m.node.schedule.statusAt)
         end function
 
-        @it("does not restart paused polling when controls reopen")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.node.native.snapshot.paused = true
-            m.node.schedule.timelineRequested = false
-
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertInvalid(m.node.schedule.statusAt)
-            m.assertTrue(m.node.schedule.timelineRequested)
-        end function
-
-        @it("does not restart paused polling when controls close")
-        function _()
-            m.node.native.snapshot = m.snapshot()
-            m.node.native.snapshot.paused = true
-            m.top.timelineRequested = false
-
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertInvalid(m.node.schedule.statusAt)
-        end function
-
-        @it("restores visible scheduling on the resume snapshot")
+        @it("keeps resumed playback free of status polling")
         function _()
             paused = m.snapshot()
             paused.paused = true
@@ -394,14 +306,14 @@ namespace tests
             'bs:disable-next-line 1140
             acceptSnapshot(fresh)
 
-            m.assertEqual(m.node.schedule.statusAt, 3000)
+            m.assertInvalid(m.node.schedule.statusAt)
         end function
 
         @it("keeps paused filter acknowledgment polling active")
         function _()
             m.node.native.snapshot = m.snapshot()
             m.node.native.snapshot.paused = true
-            m.node.native.pendingFilter = { requestId: "pending" }
+            m.node.native.pendingFilter = { requestId: "dddddddd-dddd-dddd-dddd-dddddddddddd" }
 
             'bs:disable-next-line 1140
             scheduleStatusPoll()
@@ -413,8 +325,24 @@ namespace tests
         function _()
             fresh = m.snapshot()
             fresh.paused = true
-            fresh.filterChange = { requestId: "pending", state: "accepted" }
-            m.node.native.pendingFilter = { requestId: "pending", admitted: true }
+            fresh.filterChange = { requestId: "dddddddd-dddd-dddd-dddd-dddddddddddd", state: "accepted" }
+            m.node.native.pendingFilter = { requestId: "dddddddd-dddd-dddd-dddd-dddddddddddd", admitted: true }
+            m.node.schedule.statusAt = 3000
+
+            'bs:disable-next-line 1140
+            acceptSnapshot(fresh)
+
+            m.assertInvalid(m.node.native.pendingFilter)
+            m.assertInvalid(m.node.schedule.statusAt)
+            m.assertTrue(m.top.response.ok)
+        end function
+
+        @it("stops polling after an unpaused filter acknowledgment arrives")
+        function _()
+            fresh = m.snapshot()
+            fresh.paused = false
+            fresh.filterChange = { requestId: "dddddddd-dddd-dddd-dddd-dddddddddddd", state: "accepted" }
+            m.node.native.pendingFilter = { requestId: "dddddddd-dddd-dddd-dddd-dddddddddddd", admitted: true }
             m.node.schedule.statusAt = 3000
 
             'bs:disable-next-line 1140
@@ -460,7 +388,6 @@ namespace tests
         function _()
             m.node.native.snapshot = m.snapshot()
             m.node.native.snapshot.state = "awaitingCompletion"
-            m.top.timelineRequested = false
 
             'bs:disable-next-line 1140
             scheduleStatusPoll()
@@ -470,8 +397,6 @@ namespace tests
 
         @it("does not rearm hidden polling after a progress snapshot")
         function _()
-            m.top.timelineRequested = false
-
             'bs:disable-next-line 1140
             acceptSnapshot(m.snapshot(12))
 
@@ -483,7 +408,6 @@ namespace tests
         function _()
             m.node.native.snapshot = m.snapshot()
             m.node.native.snapshot.state = "preparingPlayback"
-            m.top.timelineRequested = false
 
             'bs:disable-next-line 1140
             scheduleStatusPoll()
@@ -537,7 +461,6 @@ namespace tests
         @it("makes a heartbeat due when playback stalls without requests")
         function _()
             m.useHeartbeatClock(30000)
-            m.top.timelineRequested = false
             'bs:disable-next-line 1140
             scheduleStatusPoll()
             'bs:disable-next-line 1140
@@ -559,7 +482,6 @@ namespace tests
         @it("keeps a failed progress request's deadline until a heartbeat succeeds")
         function _()
             m.useHeartbeatClock(29000)
-            m.top.timelineRequested = false
             m.captureRequests(true)
 
             'bs:disable-next-line 1140
@@ -688,7 +610,7 @@ namespace tests
         function _()
             m.node.native.snapshot = m.snapshot()
             getGlobalAa().dvdMissingFilterRequests = 0
-            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 getGlobalAa().dvdMissingFilterRequests++
                 if getGlobalAa().dvdMissingFilterRequests = 1 then return { ok: false, status: 409, data: { error: "filter-change-pending" } }
                 return { ok: false, status: 404 }
@@ -741,7 +663,7 @@ namespace tests
             getGlobalAa().dvdLoggedRequests = []
             getGlobalAa().dvdLoggedSnapshot = m.snapshot()
             getGlobalAa().dvdFailRequests = failRequests
-            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 state = getGlobalAa()
                 state.dvdLoggedRequests.Push({ url: requestUrl, method: method, body: body, action: logAction })
                 if state.dvdFailRequests then return { ok: false, status: 500 }
@@ -889,19 +811,6 @@ namespace tests
             m.assertEqual(m.top.response.payload.playback.titleTimeline.mapping.ranges[0].outputEndSeconds, 12)
         end function
 
-        @it("does not fetch again when a command response already satisfied new demand")
-        function _()
-            m.node.schedule.timelineRequested = false
-
-            'bs:disable-next-line 1140
-            acceptSnapshot(m.snapshot(12), false)
-            'bs:disable-next-line 1140
-            reconcileTimelineDemand()
-
-            m.assertEqual(m.node.schedule.statusAt, 3000)
-            m.assertInvalid(m.top.response)
-        end function
-
         @it("delivers immediate filter acceptance only through the acknowledgment")
         function _()
             m.node.native.snapshot = m.snapshot()
@@ -921,7 +830,7 @@ namespace tests
             m.node.native.snapshot = m.snapshot()
             testState = getGlobalAa()
             testState.dvdConflictSnapshot = m.snapshot(12)
-            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 if method = "POST" then return { ok: false, status: 409 }
                 return { ok: true, status: 200, data: getGlobalAa().dvdConflictSnapshot }
             end function)

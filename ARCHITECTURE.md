@@ -284,10 +284,10 @@ Existing 15-second server progress reporting remains independent.
 DvdSessionTask forwards same-revision snapshots for advancing timeline coverage;
 the player's equal-revision path refreshes data without restarting media or controls.
 Commands carry snapshots in their acknowledgments without a duplicate snapshot event;
-both event forms enter one guarded page receiver. Presentation show/hide supplies
-explicit timeline demand to the task, waking it for fresh coverage on reopening.
-Its feature-local Scheduling helper owns status deadlines: two seconds
-for visible playback controls and no routine status polling while hidden or paused,
+both event forms enter one guarded page receiver. Presentation show/hide does not
+request session work; controls use the latest available snapshot.
+Its feature-local Scheduling helper owns status deadlines: no routine status
+polling for playing or awaiting-completion playback,
 one second for startup/menu evaluation, two seconds for unknown menus/stills or pending filters. Explicit waitingForInput menus disable status
 polling while retaining heartbeats; scheduled menus use a server-relative expiry
 anchored to a local monotonic deadline and keyed by menu instance/timer identity.
