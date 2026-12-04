@@ -69,6 +69,37 @@ describe('Starfin official Intro and Outro playback', function () {
     }
   }
 
+  async function observeManualCreditsAction(label, checkPlayback) {
+    const target = fixture.ranges.Outro.start + 4;
+    await seekFixture(environment, target);
+    const deadline = Date.now() + 30000;
+    let firstPlayingPosition;
+
+    do {
+      const { results } = await environment.odc.getValues({ requests: {
+        state: { base: 'scene', keyPath: '#videoPlayer.state' },
+        position: { base: 'scene', keyPath: '#videoPlayer.position' },
+        item: { base: 'scene', keyPath: '#playbackController.0.playRequest.itemId' },
+        visible: { base: 'scene', keyPath: '#playbackActionButton.visible' },
+        text: { base: 'scene', keyPath: '#playbackActionButton.text' }
+      } });
+      assert.equal(results.item?.value, fixture.episode.Id);
+      const position = results.position?.value;
+      // Roku can report the seek target before buffering begins. Wait for the
+      // playback clock to advance, then check the action only while playing.
+      if (results.state?.value === 'playing' && position >= target + 1) {
+        assert.equal(results.visible?.value, true, `${label} should be visible at ${position}s.`);
+        assert.equal(results.text?.value, label);
+        if (checkPlayback) await checkPlayback();
+        firstPlayingPosition ??= position;
+        if (position >= firstPlayingPosition + 2) return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    } while (Date.now() < deadline);
+
+    assert.fail(`Playback did not advance for two seconds in the Outro after seeking to ${target}s.`);
+  }
+
   it('shows the manual Intro button with automatic intro skipping Off', async function () {
     await playFixture(environment, fixture);
     await waitFor(async () => await value(environment, '#playbackActionButton.visible') === true
@@ -103,14 +134,7 @@ describe('Starfin official Intro and Outro playback', function () {
   it('offers the manual Outro action and waits for selection with automatic credits Off', async function () {
     await playFixture(environment, fixture);
     await waitForQueue();
-    await seekFixture(environment, fixture.ranges.Outro.start + 4);
-    await waitFor(async () => await value(environment, '#playbackActionButton.visible') === true
-      && await value(environment, '#playbackActionButton.text') === 'Skip Credits', 'manual credits action', 15000);
-    await samplePlayback(environment, 2, async () => {
-      assert.equal(await value(environment, '#playbackController.0.playRequest.itemId'), fixture.episode.Id);
-      assert.equal(await value(environment, '#playbackActionButton.visible'), true,
-        `Credits action vanished: state=${await value(environment, '#videoPlayer.state')}, position=${await value(environment, '#videoPlayer.position')}, seek=${await value(environment, '#videoPlayer.seek')}, end=${fixture.ranges.Outro.end}`);
-    });
+    await observeManualCreditsAction('Skip Credits');
     await captureEvidence(this, 'outro-manual');
     await press(environment, 'Ok');
     await waitForUpNext();
@@ -123,15 +147,7 @@ describe('Starfin official Intro and Outro playback', function () {
     });
     await playFixture(environment, fixture);
     await waitForQueue();
-    await seekFixture(environment, fixture.ranges.Outro.start + 4);
-    await waitFor(async () => await value(environment, '#playbackActionButton.visible') === true
-      && await value(environment, '#playbackActionButton.text') === 'Play Next', 'manual Play Next action', 15000);
-    await samplePlayback(environment, 2, async () => {
-      assert.equal(await value(environment, '#playbackController.0.playRequest.itemId'), fixture.episode.Id);
-      assert.equal(await value(environment, '#playbackActionButton.visible'), true,
-        `Credits action vanished: state=${await value(environment, '#videoPlayer.state')}, position=${await value(environment, '#videoPlayer.position')}, seek=${await value(environment, '#videoPlayer.seek')}, end=${fixture.ranges.Outro.end}`);
-      await assertNoUpNext();
-    });
+    await observeManualCreditsAction('Play Next', assertNoUpNext);
     await captureEvidence(this, 'outro-manual-play-next');
     // Bound the assertion before natural completion so playing through cannot pass.
     const transitionTimeout = Math.min(15000,
@@ -164,14 +180,7 @@ describe('Starfin official Intro and Outro playback', function () {
     const queue = await readPlaybackQueue(environment);
     assert.equal(queue.currentItemId, fixture.episode.Id);
     assert.equal(queue.nextItemId, undefined);
-    await seekFixture(environment, fixture.ranges.Outro.start + 4);
-    await waitFor(async () => await value(environment, '#playbackActionButton.visible') === true
-      && await value(environment, '#playbackActionButton.text') === 'Skip Credits', 'final-episode Skip Credits', 15000);
-    await samplePlayback(environment, 2, async () => {
-      assert.equal(await value(environment, '#playbackController.0.playRequest.itemId'), fixture.episode.Id);
-      assert.equal(await value(environment, '#playbackActionButton.visible'), true,
-        `Credits action vanished: state=${await value(environment, '#videoPlayer.state')}, position=${await value(environment, '#videoPlayer.position')}, seek=${await value(environment, '#videoPlayer.seek')}, end=${fixture.ranges.Outro.end}`);
-    });
+    await observeManualCreditsAction('Skip Credits');
     await captureEvidence(this, 'outro-finale-skip-credits');
     // Bound the assertion before natural completion so playing through cannot pass.
     const transitionTimeout = Math.min(15000,

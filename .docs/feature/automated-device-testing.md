@@ -324,6 +324,10 @@ startup, then use the real Media Options dialog to change video mode. They requi
 server transcoding. Up Next countdowns are stopped only after the page appears,
 to prevent screenshots and assertions racing the countdown.
 
+Manual credits cases wait for the playback clock to advance past the seek target
+and sample the action across two seconds of active video playback. The Roku can
+publish the seek position before buffering, when the player hides the action.
+
 Whole-series cases test both watched directions with badges enabled and disabled,
 including server episode state, season-card updates, focus, and reopening.
 Two background-reconciliation cases preserve the watched-action or random-button
