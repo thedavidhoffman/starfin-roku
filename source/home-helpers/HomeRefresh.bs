@@ -1,0 +1,88 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/Array.bs"
+import "pkg:/source/MediaState.bs"
+import "pkg:/source/PlaybackProgress.bs"
+import "pkg:/source/String.bs"
+
+namespace HomeRefresh
+
+    enum Section
+        History = "recentPlayedEpisodes"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.Create
+    '---------------------------------------------------------------------------
+    function Create() as object
+        return { active: false, loaded: false, revision: 1, required: {}, applied: {}, attempted: {}, patches: {}, pendingReports: {}, failedReports: {} }
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.Require
+    '---------------------------------------------------------------------------
+    sub Require(state as object, section as string)
+        state.required[section] = state.revision
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.Accept
+    '---------------------------------------------------------------------------
+    sub Accept(state as object, section as string, revision as dynamic)
+        state.applied[section] = Number.ToInteger(revision, 0)
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.NeedsRefresh
+    '---------------------------------------------------------------------------
+    function NeedsRefresh(state as object, section as string, includeAttempted = false as boolean) as boolean
+        required = Number.ToInteger(state.required[section], 0)
+        if required <= Number.ToInteger(state.applied[section], 0) then return false
+        if section = "continueListening" and (state.pendingReports.Count() > 0 or state.failedReports.Count() > 0) then return false
+        return includeAttempted or required > Number.ToInteger(state.attempted[section], 0)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.RememberItemChange
+    '---------------------------------------------------------------------------
+    sub RememberItemChange(state as object, change as object)
+        itemId = Strings.ToString(change.itemId)
+        if itemId = "" then return
+        ' Keep separate field changes so a newer favorite cannot discard progress.
+        patches = state.patches[itemId]
+        if patches = invalid then patches = {}
+        patches[Strings.ToString(change.action)] = { revision: state.revision, change: change }
+        state.patches[itemId] = patches
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.ApplyItemChange
+    '---------------------------------------------------------------------------
+    sub ApplyItemChange(item as object, change as object)
+        if change.action = MediaState.Change.Progress then
+            PlaybackProgress.ApplyChangeToItem(item, change)
+        else
+            MediaState.ApplyToItem(item, change)
+        end if
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' HomeRefresh.ReconcileItems
+    '---------------------------------------------------------------------------
+    function ReconcileItems(items as object, itemPatches as object, revision as dynamic) as object
+        for each item in items
+            if not Arrays.IsAssocArray(item) then continue for
+            patches = itemPatches[Strings.ToString(item.Id)]
+            if patches = invalid then continue for
+            ordered = []
+            for each action in patches
+                ordered.Push(patches[action])
+            end for
+            ordered.SortBy("revision")
+            for each patch in ordered
+                if patch.revision > Number.ToInteger(revision, 0) then ApplyItemChange(item, patch.change)
+            end for
+        end for
+        return items
+    end function
+
+end namespace

@@ -1,0 +1,97 @@
+namespace tests
+
+    @SGNode("DisplayPreferencesTask")
+    @suite("DisplayPreferencesTask component")
+    class DisplayPreferencesTaskTests extends rooibos.BaseTestSuite
+
+        @describe("Jellyfin display preferences")
+
+        @it("reads the scoped document with the signed-in user's token")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", client: "feature", preferenceId: "scope" }
+            getGlobalAa().displayPreferencesHttp = {}
+            m.stubCall(HttpClient.Request, m.captureDisplayPreferencesHttp)
+
+            'bs:disable-next-line 1140
+            readPreferences()
+
+            captured = getGlobalAa().displayPreferencesHttp
+            m.assertEqual(captured.method, "GET")
+            m.assertTrue(Instr(1, captured.requestUrl, "/DisplayPreferences/scope?") > 0)
+            m.assertTrue(Instr(1, LCase(captured.requestUrl), "userid=user") > 0)
+            m.assertTrue(Instr(1, captured.requestUrl, "client=feature") > 0)
+            m.assertTrue(Instr(1, captured.authorization, "token") > 0)
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(m.top.response.payload.CustomPrefs.ExampleKey, "value")
+            getGlobalAa().Delete("displayPreferencesHttp")
+        end function
+
+        @it("posts the complete document with case-preserved keys and accepts no content")
+        function _()
+            document = ParseJson(Json.Object([Json.BooleanPair("ShowBackdrop", true), Json.ObjectPair("CustomPrefs", [Json.Pair("ExampleKey", "value")])]))
+            m.top.request = { server: "http://server", token: "token", userId: "user", client: "feature", preferenceId: "scope", document: document }
+            getGlobalAa().displayPreferencesHttp = {}
+            m.stubCall(HttpClient.Request, m.captureDisplayPreferencesHttp)
+
+            'bs:disable-next-line 1140
+            writePreferences()
+
+            captured = getGlobalAa().displayPreferencesHttp
+            m.assertEqual(captured.method, "POST")
+            m.assertTrue(Instr(1, captured.body, "ShowBackdrop") > 0)
+            m.assertTrue(Instr(1, captured.body, "CustomPrefs") > 0)
+            m.assertTrue(Instr(1, captured.body, "ExampleKey") > 0)
+            m.assertTrue(m.top.response.ok)
+            m.assertInvalid(m.top.response.payload)
+            getGlobalAa().Delete("displayPreferencesHttp")
+        end function
+
+        @it("preserves a write failure for the caller")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", client: "feature", preferenceId: "scope", document: { CustomPrefs: {} } }
+            m.stubCall(HttpClient.Request, { ok: false, status: 403, failureKind: "accessDenied" })
+
+            'bs:disable-next-line 1140
+            writePreferences()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.status, 403)
+            m.assertEqual(m.top.response.failureKind, "accessDenied")
+        end function
+
+        @it("rejects a successful read with no document")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", client: "feature", preferenceId: "scope" }
+            m.stubCall(HttpClient.Request, { ok: true, status: 204, data: invalid })
+
+            'bs:disable-next-line 1140
+            readPreferences()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.failureKind, "unexpectedResponse")
+        end function
+
+        @it("rejects a write without a document before contacting Jellyfin")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", client: "feature", preferenceId: "scope" }
+            getGlobalAa().displayPreferencesHttp = invalid
+            m.stubCall(HttpClient.Request, m.captureDisplayPreferencesHttp)
+
+            'bs:disable-next-line 1140
+            writePreferences()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.failureKind, "invalidRequest")
+            m.assertInvalid(getGlobalAa().displayPreferencesHttp)
+            getGlobalAa().Delete("displayPreferencesHttp")
+        end function
+
+        function captureDisplayPreferencesHttp(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+            getGlobalAa().displayPreferencesHttp = { requestUrl: requestUrl, method: method, body: body, authorization: headers.Authorization }
+            if method = "POST" then return { ok: true, status: 204, data: invalid }
+            return { ok: true, data: { CustomPrefs: { ExampleKey: "value" } } }
+        end function
+
+    end class
+
+end namespace

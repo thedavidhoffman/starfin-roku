@@ -1,0 +1,110 @@
+namespace tests
+
+    @SGNode("HomeDismissalActivityTask")
+    @suite("Jellyfin playback dates for Home hides")
+    class HomeDismissalActivityTaskTests extends rooibos.BaseTestSuite
+
+        protected override function afterEach()
+            getGlobalAa().Delete("dismissalActivityUrl")
+            getGlobalAa().Delete("dismissalActivityRequests")
+            getGlobalAa().Delete("dismissalActivityTask")
+            getGlobalAa().Delete("publishedBeforeNextLookup")
+        end function
+
+        @describe("Jellyfin playback activity")
+
+        @it("reads the latest episode date for one series without requiring it to be watched")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { series: "Series" } }
+            m.stubCall(HttpClient.Request, m.captureActivityRequest)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            activityUrl = LCase(getGlobalAa().dismissalActivityUrl)
+            m.assertTrue(Instr(1, activityUrl, "/items?") > 0)
+            m.assertTrue(Instr(1, activityUrl, "parentid=series") > 0)
+            m.assertTrue(Instr(1, activityUrl, "includeitemtypes=episode") > 0)
+            m.assertTrue(Instr(1, activityUrl, "sortby=dateplayed") > 0)
+            m.assertTrue(Instr(1, activityUrl, "sortorder=descending") > 0)
+            m.assertTrue(Instr(1, activityUrl, "limit=1") > 0)
+            m.assertEqual(Instr(1, activityUrl, "isplayed"), 0)
+            m.assertEqual(m.top.response.payload.series, DateTime.FromUtcIsoMilliseconds("2026-08-19T12:01:00Z"))
+        end function
+
+        @it("reads the hide cutoff directly from the movie")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { movie: "Movie" } }
+            m.stubCall(HttpClient.Request, m.captureActivityRequest)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(Instr(1, LCase(getGlobalAa().dismissalActivityUrl), "/items/movie?userid=user") > 0)
+            m.assertEqual(m.top.response.payload.movie, DateTime.FromUtcIsoMilliseconds("2026-08-19T12:01:00Z"))
+        end function
+
+        @it("reports an empty series result as no recorded playback")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { series: "Series" } }
+            m.stubCall(HttpClient.Request, { ok: true, data: { Items: [] } })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.payload.series, 0&)
+        end function
+
+        @it("continues checking other series after a timeout")
+        function _()
+            getGlobalAa().dismissalActivityRequests = []
+            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { first: "Series", second: "Series" } }
+            m.stubCall(HttpClient.Request, m.respondAfterActivityTimeout)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(getGlobalAa().dismissalActivityRequests.Count(), 2)
+            m.assertEqual(m.top.response.payload.Count(), 1)
+        end function
+
+        @it("publishes a confirmed date before starting the next lookup")
+        function _()
+            getGlobalAa().dismissalActivityTask = m.top
+            getGlobalAa().dismissalActivityRequests = []
+            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { first: "Series", second: "Series" } }
+            m.stubCall(HttpClient.Request, m.confirmBeforeNextLookup)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            firstResult = getGlobalAa().publishedBeforeNextLookup
+            m.assertEqual(firstResult.Count(), 1)
+            m.assertEqual(firstResult, m.top.response.payload)
+        end function
+
+        function captureActivityRequest(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+            getGlobalAa().dismissalActivityUrl = requestUrl
+            userData = { Played: false, LastPlayedDate: "2026-08-19T12:01:00Z" }
+            if Instr(1, requestUrl, "/Items/movie?") > 0 then return { ok: true, data: { Id: "movie", UserData: userData } }
+            return { ok: true, data: { Items: [{ SeriesId: "series", UserData: userData }] } }
+        end function
+
+        function respondAfterActivityTimeout(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+            requests = getGlobalAa().dismissalActivityRequests
+            requests.Push(requestUrl)
+            if requests.Count() = 1 then return { ok: false, status: 0, failureKind: "timeout" }
+            return { ok: true, data: { Items: [] } }
+        end function
+
+        function confirmBeforeNextLookup(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+            requests = getGlobalAa().dismissalActivityRequests
+            requests.Push(requestUrl)
+            if requests.Count() = 1 then return { ok: true, data: { Items: [] } }
+            getGlobalAa().publishedBeforeNextLookup = getGlobalAa().dismissalActivityTask.activityResult
+            return { ok: false, status: 0, failureKind: "timeout" }
+        end function
+
+    end class
+
+end namespace

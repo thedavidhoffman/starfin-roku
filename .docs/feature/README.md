@@ -35,6 +35,7 @@ individual Starfin features.
 - [Episode Detail Browsing](episode-detail-browsing.md)
 - [Home Media Playback](home-media.md)
 - [Home Refresh Lifecycle](home-refresh-lifecycle.md)
+- [Hide Media from Home Watching Shelves](home-dismissals.md)
 - [Combined Home Watching Row](combined-home-watching.md)
 - [Header Navigation](header-navigation.md)
 - [Library Genre Browsing](library-genre-browsing.md)

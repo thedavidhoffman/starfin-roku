@@ -1,0 +1,98 @@
+import "pkg:/source/Array.bs"
+import "pkg:/source/Encode.bs"
+import "pkg:/source/home-helpers/HomeDismissals.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/TaskRequest.bs"
+import "pkg:/source/TaskResponse.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    action = "readDismissalActivity"
+    try
+        failure = TaskRequest.ValidateRequest(request, action, ["userId"])
+        if failure <> invalid then
+            m.top.response = failure
+            return
+        end if
+        dates = {}
+        if Arrays.IsAssocArray(request.targets) then
+            headers = JellyfinAuth.BuildTokenHeaders(request.token)
+            for each targetId in request.targets
+                isSeries = request.targets[targetId] = MediaItem.Type.Series
+                activityUrl = buildActivityUrl(request, targetId, isSeries)
+                result = HttpClient.Request(activityUrl, "GET", invalid, invalid, headers, false, 5000)
+                if result.authExpired = true then
+                    m.top.response = TaskResponse.Failure(result, action)
+                    return
+                end if
+                if result.ok <> true then continue for
+                playedAt = readActivityDate(result.data, targetId, isSeries)
+                if playedAt = invalid then continue for
+                dates[targetId] = playedAt
+                activityResult = {}
+                activityResult[targetId] = playedAt
+                m.top.activityResult = activityResult
+            end for
+        end if
+        m.top.response = TaskResponse.Success(request, action, dates)
+    catch error
+        m.top.response = TaskResponse.Failure(invalid, action)
+    end try
+end sub
+
+'-------------------------------------------------------------------------------
+' buildActivityUrl
+'-------------------------------------------------------------------------------
+function buildActivityUrl(request as object, targetId as string, isSeries as boolean) as string
+    if not isSeries then return request.server + "/Items/" + Encode.Url(targetId) + Url.BuildQueryString({ userId: request.userId })
+
+    params = {
+        userId: request.userId
+        parentId: targetId
+        recursive: true
+        includeItemTypes: MediaItem.Type.Episode
+        sortBy: "DatePlayed"
+        sortOrder: "Descending"
+        limit: 1
+        enableImages: false
+        enableUserData: true
+        enableTotalRecordCount: false
+    }
+    return request.server + "/Items" + Url.BuildQueryString(params)
+end function
+
+'-------------------------------------------------------------------------------
+' readActivityDate
+'-------------------------------------------------------------------------------
+function readActivityDate(payload as dynamic, targetId as string, isSeries as boolean) as dynamic
+    if not Arrays.IsAssocArray(payload) then return invalid
+    item = payload
+    if isSeries then
+        if not Arrays.IsArray(payload.Items) then return invalid
+        if payload.Items.Count() = 0 then return 0&
+        item = payload.Items[0]
+        if not Arrays.IsAssocArray(item) then return invalid
+        if item.SeriesId <> targetId then return invalid
+    else if item.Id <> targetId then
+        return invalid
+    end if
+    if item.UserData = invalid then return 0&
+    if not Arrays.IsAssocArray(item.UserData) then return invalid
+    if item.UserData.LastPlayedDate = invalid or item.UserData.LastPlayedDate = "" then return 0&
+    playedAt = HomeDismissals.PlayedAt(item)
+    if playedAt = 0 then return invalid
+    return playedAt
+end function

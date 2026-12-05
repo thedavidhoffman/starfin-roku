@@ -69,7 +69,7 @@ module.exports = () => {
         program.setFile({
           src: require('node:path').join(program.options.rootDir, 'build/rooibos-fixtures/HomeLayoutBatch' + index + '.spec.bs'),
           dest: 'source/tests/generated/HomeLayoutBatch' + index + '.spec.bs'
-        }, 'import "pkg:/source/HomeLayout.bs"\nnamespace tests\n' + batch + '\nend namespace');
+        }, 'import "pkg:/source/home-helpers/HomeLayout.bs"\nnamespace tests\n' + batch + '\nend namespace');
       });
     }
   };

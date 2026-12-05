@@ -1,0 +1,157 @@
+import "pkg:/source/home-helpers/HomeDismissals.bs"
+
+'-------------------------------------------------------------------------------
+' requestHomeDismissalActivity
+'-------------------------------------------------------------------------------
+sub requestHomeDismissalActivity()
+    session = m.state.request
+    dismissals = m.state.dismissals
+    activity = dismissals.activity
+    if session = invalid or not m.state.sync.active or activity.task <> invalid then return
+    if dismissals.initialReadPending or dismissals.operation <> invalid then return
+    if m.state.awaitingLayout or hasPendingHomeWatchingRows() then return
+
+    resumeItems = invalid
+    nextUpItems = invalid
+    if isWatchingSectionEnabled(HomeLayout.Section.Watching) then resumeItems = m.state.items.continueWatching
+    if isWatchingSectionEnabled(HomeLayout.Section.NextUp) then nextUpItems = m.state.items.nextUp
+    seriesIds = HomeDismissals.SeriesNeedingActivity(resumeItems, nextUpItems, dismissals.hidden, activity.attempted)
+    if seriesIds.Count() = 0 then return
+
+    targets = {}
+    for each seriesId in seriesIds
+        activity.attempted[seriesId] = true
+        targets[seriesId] = MediaItem.Type.Series
+    end for
+    task = createHomeDismissalActivityTask(targets, "onHomeDismissalActivityResponse")
+    activity.task = task
+    activity.pendingTargets = targets
+    task.observeField("activityResult", "onHomeDismissalActivityResult")
+    m.top.taskCreated = task
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' recordHomeResumeActivity
+'-------------------------------------------------------------------------------
+sub recordHomeResumeActivity(items as object)
+    dates = m.state.dismissals.activity.dates
+    if dates.Count() = 0 then return
+
+    for each item in items
+        if not Arrays.IsAssocArray(item) then continue for
+        if item.Type = MediaItem.Type.Movie then dates.Delete(HomeDismissals.ItemKey(item))
+    end for
+    ' A resume card can prove newer series playback. The whole-series lookup can also confirm cleared history.
+    resumeDates = HomeDismissals.ResumeSeriesDates(items, dates)
+    for each seriesId in resumeDates
+        if resumeDates[seriesId] > dates[seriesId] then dates[seriesId] = resumeDates[seriesId]
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' createHomeDismissalActivityTask
+'-------------------------------------------------------------------------------
+function createHomeDismissalActivityTask(targets as object, responseHandler as string) as object
+    session = m.state.request
+    task = CreateObject("roSGNode", "HomeDismissalActivityTask")
+    m.top.appendChild(task)
+    task.request = { server: session.server, token: session.token, userId: session.userId, accountKey: session.accountKey, targets: targets }
+    task.observeField("response", responseHandler)
+    return task
+end function
+
+'-------------------------------------------------------------------------------
+' beginHomeDismissalActivityRefresh
+'-------------------------------------------------------------------------------
+sub beginHomeDismissalActivityRefresh()
+    stopHomeDismissalActivity()
+    activity = m.state.dismissals.activity
+    activity.generation++
+    activity.attempted = {}
+end sub
+
+'-------------------------------------------------------------------------------
+' hasPendingHomeWatchingRows
+'-------------------------------------------------------------------------------
+function hasPendingHomeWatchingRows() as boolean
+    pending = m.state.pending
+    return pending.DoesExist(HomeLayout.Section.Watching) or pending.DoesExist(HomeLayout.Section.NextUp)
+end function
+
+'-------------------------------------------------------------------------------
+' stopHomeDismissalActivity
+'-------------------------------------------------------------------------------
+sub stopHomeDismissalActivity()
+    task = m.state.dismissals.activity.task
+    if task = invalid then return
+    m.state.dismissals.activity.task = invalid
+    m.state.dismissals.activity.pendingTargets = {}
+    task.unobserveField("activityResult")
+    releaseWatchingTask(task)
+end sub
+
+'-------------------------------------------------------------------------------
+' stopHomeDismissalActivityForHide
+'-------------------------------------------------------------------------------
+sub stopHomeDismissalActivityForHide(dismissalId as string)
+    activity = m.state.dismissals.activity
+    if activity.task = invalid then return
+    if not activity.pendingTargets.DoesExist(dismissalId) then return
+
+    ' Retry the batch's unresolved targets after the hide.
+    for each seriesId in activity.pendingTargets
+        activity.attempted.Delete(seriesId)
+    end for
+    stopHomeDismissalActivity()
+end sub
+
+'-------------------------------------------------------------------------------
+' isHomeDismissalActivityTask
+'-------------------------------------------------------------------------------
+function isHomeDismissalActivityTask(task as object) as boolean
+    activeTask = m.state.dismissals.activity.task
+    return activeTask <> invalid and activeTask.isSameNode(task)
+end function
+
+'-------------------------------------------------------------------------------
+' onHomeDismissalActivityResult
+'-------------------------------------------------------------------------------
+sub onHomeDismissalActivityResult(event as object)
+    if not isHomeDismissalActivityTask(event.getRoSGNode()) then return
+    if applyHomeDismissalActivityDates(event.getData()) then refreshWatchingRows("", true)
+end sub
+
+'-------------------------------------------------------------------------------
+' onHomeDismissalActivityResponse
+'-------------------------------------------------------------------------------
+sub onHomeDismissalActivityResponse(event as object)
+    if not isHomeDismissalActivityTask(event.getRoSGNode()) then return
+    response = event.getData()
+    if response = invalid or response.authExpired = true then return
+    changed = false
+    ' Apply any results whose activity notifications have not reached Home yet.
+    if response.ok = true then changed = applyHomeDismissalActivityDates(response.payload)
+    stopHomeDismissalActivity()
+    if response.ok <> true then return
+    if changed then refreshWatchingRows("", true)
+    requestHomeDismissalActivity()
+end sub
+
+'-------------------------------------------------------------------------------
+' applyHomeDismissalActivityDates
+'-------------------------------------------------------------------------------
+function applyHomeDismissalActivityDates(dates as dynamic) as boolean
+    if not Arrays.IsAssocArray(dates) then return false
+    activity = m.state.dismissals.activity
+    changed = false
+    for each seriesId in dates
+        if not activity.pendingTargets.DoesExist(seriesId) then continue for
+        activity.pendingTargets.Delete(seriesId)
+        playedTime = dates[seriesId]
+        if activity.dates[seriesId] = playedTime then continue for
+        activity.dates[seriesId] = playedTime
+        changed = true
+    end for
+    return changed
+end function

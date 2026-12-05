@@ -1,0 +1,417 @@
+import "pkg:/components/controllers/HomeWatchingController/HomeDismissalActivity.bs"
+import "pkg:/components/controllers/HomeWatchingController/HomeDismissalPreferences.bs"
+import "pkg:/source/ApiPayload.bs"
+import "pkg:/source/Array.bs"
+import "pkg:/source/home-helpers/HomeLayout.bs"
+import "pkg:/source/home-helpers/HomeRefresh.bs"
+import "pkg:/source/home-helpers/HomeRowContent.bs"
+import "pkg:/components/controllers/HomeWatchingController/WatchingShelfData.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/Logger.bs"
+import "pkg:/source/MediaState.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/TaskControl.bs"
+
+const combinedWatchingTitle = "Continue Watching & Next Up"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.log = new Logger("HomeWatchingController", m.global.logService)
+    resetSession(invalid)
+end sub
+
+'-------------------------------------------------------------------------------
+' resetSession
+'-------------------------------------------------------------------------------
+sub resetSession(session as dynamic)
+    if m.state <> invalid then
+        stopWatchingTasks()
+        stopHomeDismissalTask()
+        stopHomeDismissalActivity()
+    end if
+    m.state = {
+        request: session
+        sync: HomeRefresh.Create()
+        tasks: {}
+        pending: {}
+        items: {}
+        layout: { enabled: {}, combined: false }
+        awaitingLayout: true
+        projection: invalid
+    }
+    resetHomeDismissalPreferences()
+    m.top.rowsChanged = invalid
+    m.top.loading = false
+    m.top.preferencesPending = false
+end sub
+
+'-------------------------------------------------------------------------------
+' setWatchingActive
+'-------------------------------------------------------------------------------
+sub setWatchingActive(active as boolean, returningToLayout = false as boolean)
+    m.state.sync.active = active
+    if not active then return
+    m.state.sync.attempted = {}
+    if returningToLayout then refreshHomeDismissalPreferences(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' beginFullWatchingRefresh
+'-------------------------------------------------------------------------------
+sub beginFullWatchingRefresh()
+    m.state.awaitingLayout = true
+    stopWatchingTasks()
+    beginHomeDismissalActivityRefresh()
+    m.state.items.Delete(HomeLayout.Section.Watching)
+    m.state.items.Delete(HomeLayout.Section.NextUp)
+    if m.state.projection <> invalid then logWatchingRowChanges(m.state.projection, invalid, true, true)
+    m.state.projection = invalid
+    m.top.rowsChanged = invalid
+    m.state.sync.revision++
+    m.state.sync.required = {}
+    m.state.sync.attempted = {}
+    m.top.loading = false
+end sub
+
+'-------------------------------------------------------------------------------
+' loadWatchingLayout
+'-------------------------------------------------------------------------------
+sub loadWatchingLayout(layout as object)
+    m.state.layout = layout
+    m.state.awaitingLayout = false
+    m.top.preferencesPending = hasWatchingShelves() and m.state.dismissals.initialReadPending
+    for each section in [HomeLayout.Section.Watching, HomeLayout.Section.NextUp, HomeRefresh.Section.History]
+        requireWatchingSection(section)
+    end for
+    refreshHomeDismissalPreferences()
+    startDirtyWatchingRequests()
+end sub
+
+'-------------------------------------------------------------------------------
+' setWatchingLayout
+'-------------------------------------------------------------------------------
+sub setWatchingLayout(layout as object)
+    modeChanged = m.state.layout.combined <> layout.combined
+    m.state.layout = layout
+    if m.state.awaitingLayout or not modeChanged then return
+
+    refreshWatchingRows()
+    if layout.combined then
+        m.state.sync.revision++
+        requireWatchingSection(HomeRefresh.Section.History)
+    else
+        historySection = HomeRefresh.Section.History
+        removeWatchingTask(historySection)
+        m.state.sync.required.Delete(historySection)
+        m.state.sync.attempted.Delete(historySection)
+        m.state.sync.applied.Delete(historySection)
+    end if
+    startDirtyWatchingRequests()
+end sub
+
+'-------------------------------------------------------------------------------
+' isWatchingSectionEnabled
+'-------------------------------------------------------------------------------
+function isWatchingSectionEnabled(section as string) as boolean
+    if section = HomeRefresh.Section.History then return m.state.layout.combined
+    return m.state.layout.enabled.DoesExist(section)
+end function
+
+'-------------------------------------------------------------------------------
+' hasWatchingShelves
+'-------------------------------------------------------------------------------
+function hasWatchingShelves() as boolean
+    return isWatchingSectionEnabled(HomeLayout.Section.Watching) or isWatchingSectionEnabled(HomeLayout.Section.NextUp)
+end function
+
+'-------------------------------------------------------------------------------
+' requireWatchingSection
+'-------------------------------------------------------------------------------
+sub requireWatchingSection(section as string)
+    if isWatchingSectionEnabled(section) then HomeRefresh.Require(m.state.sync, section)
+end sub
+
+'-------------------------------------------------------------------------------
+' hasPendingWatchingWork
+'-------------------------------------------------------------------------------
+function hasPendingWatchingWork() as boolean
+    if m.state.pending.Count() > 0 then return true
+    for each section in m.state.sync.required
+        if isWatchingSectionEnabled(section) and HomeRefresh.NeedsRefresh(m.state.sync, section, true) then return true
+    end for
+    return false
+end function
+
+'-------------------------------------------------------------------------------
+' restartWatchingRequests
+'-------------------------------------------------------------------------------
+sub restartWatchingRequests()
+    for each section in m.state.pending
+        requireWatchingSection(section)
+    end for
+    stopWatchingTasks()
+    beginHomeDismissalActivityRefresh()
+    m.state.sync.attempted = {}
+    startDirtyWatchingRequests()
+end sub
+
+'-------------------------------------------------------------------------------
+' startDirtyWatchingRequests
+'-------------------------------------------------------------------------------
+sub startDirtyWatchingRequests()
+    if m.state.request = invalid or not m.state.sync.active or m.state.awaitingLayout then
+        m.top.loading = m.state.pending.Count() > 0
+        return
+    end if
+    components = { continueWatching: "ContinueWatchingTask", nextUp: "NextUpTask" }
+    components[HomeRefresh.Section.History] = "RecentPlayedEpisodesTask"
+    for each section in components
+        if not isWatchingSectionEnabled(section) or m.state.pending.DoesExist(section) then continue for
+        if not HomeRefresh.NeedsRefresh(m.state.sync, section) then continue for
+        if section <> HomeRefresh.Section.History and not hasPendingHomeWatchingRows() then beginHomeDismissalActivityRefresh()
+        removeWatchingTask(section)
+        m.state.pending[section] = true
+        m.top.loading = true
+        runWatchingTask(section, components[section])
+    end for
+    m.top.loading = m.state.pending.Count() > 0
+    if not m.top.loading then m.state.sync.patches = {}
+end sub
+
+'-------------------------------------------------------------------------------
+' runWatchingTask
+'-------------------------------------------------------------------------------
+sub runWatchingTask(section as string, componentName as string)
+    task = CreateObject("roSGNode", componentName)
+    m.top.appendChild(task)
+    task.id = section + "Task"
+    m.state.tasks[section] = task
+    request = {}
+    request.Append(m.state.request)
+    request.homeRevision = m.state.sync.revision
+    task.request = request
+    m.state.sync.attempted[section] = request.homeRevision
+    m.top.taskCreated = task
+    task.observeField("response", "onWatchingSectionResponse")
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' stopWatchingTasks
+'-------------------------------------------------------------------------------
+sub stopWatchingTasks()
+    for each section in m.state.tasks.Keys()
+        removeWatchingTask(section)
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' removeWatchingTask
+'-------------------------------------------------------------------------------
+sub removeWatchingTask(section as string)
+    task = m.state.tasks[section]
+    m.state.tasks.Delete(section)
+    m.state.pending.Delete(section)
+    if task <> invalid then releaseWatchingTask(task)
+end sub
+
+'-------------------------------------------------------------------------------
+' releaseWatchingTask
+'-------------------------------------------------------------------------------
+sub releaseWatchingTask(task as object)
+    task.unobserveField("response")
+    task.control = TaskControl.Command.Stop
+    m.top.removeChild(task)
+end sub
+
+'-------------------------------------------------------------------------------
+' onWatchingSectionResponse
+'-------------------------------------------------------------------------------
+sub onWatchingSectionResponse(event as object)
+    response = event.getData()
+    if response = invalid then return
+    section = Strings.ToString(response.action)
+    if not m.state.pending.DoesExist(section) then return
+    task = m.state.tasks[section]
+    if task = invalid or not task.isSameNode(event.getRoSGNode()) then return
+    ' Keep the shared response observer attached until sign-in resets the session.
+    if response.authExpired = true then return
+
+    revision = task.request.homeRevision
+    task.unobserveField("response")
+    m.state.pending.Delete(section)
+    if response.ok = true then
+        HomeRefresh.Accept(m.state.sync, section, revision)
+        items = HomeRefresh.ReconcileItems(ApiPayload.GetItems(response.payload), m.state.sync.patches, revision)
+        if section = HomeLayout.Section.Watching then recordHomeResumeActivity(items)
+        m.state.items[section] = items
+        refreshWatchingRows(section)
+    else
+        m.top.sectionFailed = response
+    end if
+    if m.state.pending.Count() = 0 then startDirtyWatchingRequests()
+    requestHomeDismissalActivity()
+end sub
+
+'-------------------------------------------------------------------------------
+' recordWatchingMediaChange
+'-------------------------------------------------------------------------------
+sub recordWatchingMediaChange(change as object)
+    if m.state.request = invalid then return
+    if Strings.ToString(change.reportId) <> "" or change.itemType = MediaItem.Type.Audio or change.itemType = MediaItem.Type.AudioBook then return
+
+    sync = m.state.sync
+    sync.revision++
+    HomeRefresh.RememberItemChange(sync, change)
+    for each section in m.state.items
+        for each item in m.state.items[section]
+            if Arrays.IsAssocArray(item) and Strings.ToString(item.Id) = change.itemId then HomeRefresh.ApplyItemChange(item, change)
+        end for
+    end for
+    if change.action <> MediaState.Change.Favorite then
+        for each section in [HomeLayout.Section.Watching, HomeLayout.Section.NextUp, HomeRefresh.Section.History]
+            requireWatchingSection(section)
+        end for
+    end if
+    startDirtyWatchingRequests()
+end sub
+
+'-------------------------------------------------------------------------------
+' buildWatchingShelfData
+'-------------------------------------------------------------------------------
+function buildWatchingShelfData() as object
+    resumeItems = invalid
+    nextItems = invalid
+    if isWatchingSectionEnabled(HomeLayout.Section.Watching) then resumeItems = m.state.items.continueWatching
+    if isWatchingSectionEnabled(HomeLayout.Section.NextUp) then nextItems = m.state.items.nextUp
+    dismissals = m.state.dismissals
+    return buildShelfData(resumeItems, nextItems, m.state.items[HomeRefresh.Section.History], m.state.layout.combined, dismissals.hidden, dismissals.activity.dates)
+end function
+
+'-------------------------------------------------------------------------------
+' getWatchingHideActions
+'-------------------------------------------------------------------------------
+function getWatchingHideActions(rowKey as string, item as object) as object
+    return getHideActions(m.state.projection, rowKey, item)
+end function
+
+'-------------------------------------------------------------------------------
+' refreshWatchingRows
+'-------------------------------------------------------------------------------
+sub refreshWatchingRows(changedSection = "" as string, activityOnly = false as boolean)
+    if m.state.request = invalid or m.state.awaitingLayout or m.state.dismissals.initialReadPending then return
+    if not m.state.layout.combined and changedSection = HomeRefresh.Section.History then return
+
+    projection = buildWatchingShelfData()
+    previous = m.state.projection
+    m.state.projection = projection
+    logDismissalVisibility(projection)
+    ' Publish node references so HomeShelf can attach each row to its own content tree.
+    rows = {}
+    server = Strings.ToString(m.state.request.server)
+    episodeImageMode = m.top.episodeImageMode
+    publishWatching = projection.combined or changedSection = "" or changedSection = HomeLayout.Section.Watching
+    publishNextUp = true
+    if activityOnly and previous <> invalid then
+        ' Activity can change eligibility and menu actions, but never the underlying card metadata.
+        publishWatching = not sameWatchingItems(previous.watching, projection.watching)
+        publishNextUp = not sameWatchingItems(previous.nextUp, projection.nextUp)
+    end if
+    if publishWatching then
+        title = "Continue Watching"
+        if projection.combined then title = combinedWatchingTitle
+        rows[HomeLayout.Section.Watching] = HomeRowContent.Build(HomeLayout.Section.Watching, title, projection.watching, server, episodeImageMode)
+    end if
+    ' An empty row removes the previously published shelf with that key.
+    if publishNextUp then rows[HomeLayout.Section.NextUp] = HomeRowContent.Build(HomeLayout.Section.NextUp, "Next Up", projection.nextUp, server, episodeImageMode)
+    if rows.Count() > 0 then
+        logWatchingRowChanges(previous, projection, publishWatching, publishNextUp)
+        m.top.rowsChanged = rows
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' logWatchingRowChanges
+'-------------------------------------------------------------------------------
+sub logWatchingRowChanges(previous as dynamic, current as dynamic, publishWatching as boolean, publishNextUp as boolean)
+    hidden = m.state.dismissals.hidden
+    if hidden.watching.Count() = 0 and hidden.nextUp.Count() = 0 then return
+    emptyProjection = { watching: [], nextUp: [], combined: false }
+    if previous = invalid then previous = emptyProjection
+    if current = invalid then current = emptyProjection
+    if publishWatching then
+        previousShelf = HomeLayout.Section.Watching
+        currentShelf = HomeLayout.Section.Watching
+        if previous.combined then previousShelf = combinedWatchingTitle
+        if current.combined then currentShelf = combinedWatchingTitle
+        logWatchingCardChanges(previous.watching, current.watching, previousShelf, currentShelf, hidden)
+    end if
+    if publishNextUp then
+        logWatchingCardChanges(previous.nextUp, current.nextUp, HomeLayout.Section.NextUp, HomeLayout.Section.NextUp, hidden)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' logWatchingCardChanges
+'-------------------------------------------------------------------------------
+sub logWatchingCardChanges(before as object, after as object, previousShelf as string, currentShelf as string, hidden as object)
+    previousCards = dismissedCardsByItemId(before, hidden)
+    currentCards = dismissedCardsByItemId(after, hidden)
+    for each itemId in previousCards
+        if previousShelf <> currentShelf or not currentCards.DoesExist(itemId) then
+            m.log.write("Watching row change=removed shelf=" + previousShelf + " targetId=" + previousCards[itemId] + " itemId=" + itemId)
+        end if
+    end for
+    for each itemId in currentCards
+        if previousShelf <> currentShelf or not previousCards.DoesExist(itemId) then
+            m.log.write("Watching row change=added shelf=" + currentShelf + " targetId=" + currentCards[itemId] + " itemId=" + itemId)
+        end if
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' dismissedCardsByItemId
+'-------------------------------------------------------------------------------
+function dismissedCardsByItemId(items as object, hidden as object) as object
+    cards = {}
+    for each item in items
+        targetId = HomeDismissals.ItemKey(item)
+        if targetId = "" then continue for
+        if hidden.watching.DoesExist(targetId) or hidden.nextUp.DoesExist(targetId) then
+            itemId = Strings.ToString(item.Id)
+            if itemId <> "" then cards[itemId] = targetId
+        end if
+    end for
+    return cards
+end function
+
+'-------------------------------------------------------------------------------
+' logDismissalVisibility
+'-------------------------------------------------------------------------------
+sub logDismissalVisibility(projection as object)
+    for each shelf in [HomeLayout.Section.Watching, HomeLayout.Section.NextUp]
+        lastHidden = m.state.dismissals.lastLoggedHidden[shelf]
+        for each targetId in projection.decisions[shelf]
+            decision = projection.decisions[shelf][targetId]
+            if lastHidden[targetId] = decision.hidden then continue for
+            lastHidden[targetId] = decision.hidden
+            visibility = "visible"
+            if decision.hidden then visibility = "hidden"
+            m.log.write("Dismissal visibility=" + visibility + " shelf=" + shelf + " combined=" + projection.combined.ToStr() + " targetId=" + targetId + " cutoffMs=" + decision.cutoff.ToStr() + " lastPlayedMs=" + decision.playback.ToStr())
+        end for
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' sameWatchingItems
+'-------------------------------------------------------------------------------
+function sameWatchingItems(previous as object, current as object) as boolean
+    if previous.Count() <> current.Count() then return false
+    for i = 0 to current.Count() - 1
+        if not Arrays.IsAssocArray(previous[i]) or not Arrays.IsAssocArray(current[i]) then return false
+        if previous[i].Id <> current[i].Id then return false
+    end for
+    return true
+end function

@@ -1,0 +1,309 @@
+import "pkg:/source/home-helpers/HomeDismissals.bs"
+
+'-------------------------------------------------------------------------------
+' resetHomeDismissalPreferences
+'-------------------------------------------------------------------------------
+sub resetHomeDismissalPreferences()
+    m.state.dismissals = {
+        hidden: { watching: {}, nextUp: {} }
+        lastLoggedHidden: { continueWatching: {}, nextUp: {} }
+        activity: { task: invalid, dates: {}, attempted: {}, pendingTargets: {}, generation: 0 }
+        queue: []
+        initialReadPending: false
+        readSettled: false
+        refreshShelvesAfterRead: false
+        hideFailurePending: false
+        operation: invalid
+        pendingWrite: invalid
+        task: invalid
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshHomeDismissalPreferences
+'-------------------------------------------------------------------------------
+sub refreshHomeDismissalPreferences(refreshShelves = false as boolean)
+    if not hasWatchingShelves() then return
+    dismissals = m.state.dismissals
+    if refreshShelves then dismissals.refreshShelvesAfterRead = true
+    startHomeDismissalOperation(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' handleHomeDismissalSelected
+'-------------------------------------------------------------------------------
+sub handleHomeDismissalSelected(selection as object, overlayRequest as object)
+    session = m.state.request
+    if session = invalid or not m.state.sync.active then return
+    if overlayRequest.server <> session.server or overlayRequest.userId <> session.userId or overlayRequest.token <> session.token then return
+    if overlayRequest.item = invalid then return
+    if overlayRequest.item.Id <> selection.itemId then return
+    dismissalId = HomeDismissals.ItemKey(overlayRequest.item)
+    if dismissalId = "" or overlayRequest.homeDismissalActions = invalid then return
+
+    for each offeredAction in overlayRequest.homeDismissalActions
+        if offeredAction <> selection.action then continue for
+        activityType = MediaItem.Type.Movie
+        if overlayRequest.item.Type = MediaItem.Type.Episode then activityType = MediaItem.Type.Series
+        m.state.dismissals.queue.Push({ action: offeredAction, dismissalId: dismissalId, itemType: activityType })
+        startHomeDismissalOperation()
+        return
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' startHomeDismissalOperation
+'-------------------------------------------------------------------------------
+sub startHomeDismissalOperation(refreshPreferences = false as boolean)
+    dismissals = m.state.dismissals
+    session = m.state.request
+    if dismissals.task <> invalid or session = invalid then return
+    if Strings.ToString(session.userId) = "" or Strings.ToString(session.token) = "" then return
+    if dismissals.queue.Count() > 0 then
+        operation = dismissals.queue.Shift()
+        stopHomeDismissalActivityForHide(operation.dismissalId)
+        operation.activityGeneration = dismissals.activity.generation
+        dismissals.operation = operation
+        targets = {}
+        targets[operation.dismissalId] = operation.itemType
+        task = createHomeDismissalActivityTask(targets, "onHomeDismissalCutoff")
+        dismissals.task = task
+        m.top.taskCreated = task
+        task.control = TaskControl.Command.Run
+    else if refreshPreferences or dismissals.refreshShelvesAfterRead then
+        readHomeDismissalPreferences()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' readHomeDismissalPreferences
+'-------------------------------------------------------------------------------
+sub readHomeDismissalPreferences()
+    m.state.dismissals.initialReadPending = not m.state.dismissals.readSettled
+    m.top.preferencesPending = m.state.dismissals.initialReadPending
+    runHomeDismissalTask("readPreferences", "onHomeDismissalRead")
+end sub
+
+'-------------------------------------------------------------------------------
+' runHomeDismissalTask
+'-------------------------------------------------------------------------------
+sub runHomeDismissalTask(entryPoint as string, responseHandler as string, document = invalid as dynamic)
+    session = m.state.request
+    task = CreateObject("roSGNode", "DisplayPreferencesTask")
+    m.state.dismissals.task = task
+    m.top.appendChild(task)
+    task.functionName = entryPoint
+    task.request = {
+        server: session.server
+        token: session.token
+        userId: session.userId
+        accountKey: session.accountKey
+        client: HomeDismissals.Client
+        preferenceId: HomeDismissals.PreferenceId
+        document: document
+    }
+    m.top.taskCreated = task
+    task.observeField("response", responseHandler)
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' stopHomeDismissalTask
+'-------------------------------------------------------------------------------
+sub stopHomeDismissalTask()
+    task = m.state.dismissals.task
+    if task = invalid then return
+    m.state.dismissals.task = invalid
+    releaseWatchingTask(task)
+end sub
+
+'-------------------------------------------------------------------------------
+' getHomeDismissalResponse
+'-------------------------------------------------------------------------------
+function getHomeDismissalResponse(event as object) as dynamic
+    dismissals = m.state.dismissals
+    if dismissals.task = invalid or not dismissals.task.isSameNode(event.getRoSGNode()) then return invalid
+    response = event.getData()
+    if response = invalid then return invalid
+    ' The shared task observer routes expired sessions to sign-in.
+    if response.authExpired = true then return invalid
+    return response
+end function
+
+'-------------------------------------------------------------------------------
+' onHomeDismissalCutoff
+'-------------------------------------------------------------------------------
+sub onHomeDismissalCutoff(event as object)
+    response = getHomeDismissalResponse(event)
+    if response = invalid then return
+    dismissals = m.state.dismissals
+    if response.ok <> true or not Arrays.IsAssocArray(response.payload) then
+        finishHomeDismissalOperation(dismissals, false)
+        return
+    end if
+    operation = dismissals.operation
+    latestPlayback = response.payload[operation.dismissalId]
+    if latestPlayback = invalid then
+        finishHomeDismissalOperation(dismissals, false)
+        return
+    end if
+    operation.playedAt = latestPlayback
+    section = HomeLayout.Section.Watching
+    operation.watchingRevision = m.state.sync.applied[section]
+    ' Only a snapshot requested after this cutoff can establish subsequent playback.
+    if m.state.pending.DoesExist(section) then
+        removeWatchingTask(section)
+        m.state.sync.revision++
+        requireWatchingSection(section)
+        startDirtyWatchingRequests()
+    end if
+    stopHomeDismissalTask()
+    readHomeDismissalPreferences()
+end sub
+
+'-------------------------------------------------------------------------------
+' onHomeDismissalRead
+'-------------------------------------------------------------------------------
+sub onHomeDismissalRead(event as object)
+    response = getHomeDismissalResponse(event)
+    if response = invalid then return
+    dismissals = m.state.dismissals
+    confirmed = {}
+    if response.ok = true then confirmed = HomeDismissals.Read(response.payload)
+    publishHomeDismissalSnapshot(confirmed)
+    if dismissals.task = invalid then return
+
+    if dismissals.refreshShelvesAfterRead then
+        dismissals.refreshShelvesAfterRead = false
+        refreshDismissedHomeShelves()
+        if dismissals.task = invalid then return
+    end if
+    if dismissals.operation = invalid or response.ok <> true then
+        finishHomeDismissalOperation(dismissals, response.ok = true)
+        return
+    end if
+
+    changes = HomeDismissals.ApplyHide(response.payload, confirmed, dismissals.operation)
+    if changes = invalid then
+        finishHomeDismissalOperation(dismissals, false)
+    else if changes.watching = invalid and changes.nextUp = invalid then
+        publishSavedHomeDismissal(dismissals, changes)
+        finishHomeDismissalOperation(dismissals, true)
+    else
+        dismissals.pendingWrite = changes
+        stopHomeDismissalTask()
+        runHomeDismissalTask("writePreferences", "onHomeDismissalWrite", response.payload)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onHomeDismissalWrite
+'-------------------------------------------------------------------------------
+sub onHomeDismissalWrite(event as object)
+    response = getHomeDismissalResponse(event)
+    if response = invalid then return
+    dismissals = m.state.dismissals
+    if response.ok = true then publishSavedHomeDismissal(dismissals, dismissals.pendingWrite)
+    finishHomeDismissalOperation(dismissals, response.ok = true)
+end sub
+
+'-------------------------------------------------------------------------------
+' publishSavedHomeDismissal
+'-------------------------------------------------------------------------------
+sub publishSavedHomeDismissal(dismissals as object, changes as object)
+    operation = dismissals.operation
+    activity = dismissals.activity
+    watchingRefreshed = m.state.sync.applied[HomeLayout.Section.Watching] <> operation.watchingRevision
+    if operation.itemType = MediaItem.Type.Series then
+        playedAt = operation.playedAt
+        if watchingRefreshed then
+            trackedSeries = {}
+            trackedSeries[operation.dismissalId] = true
+            resumeDates = HomeDismissals.ResumeSeriesDates(m.state.items.continueWatching, trackedSeries)
+            freshPlayback = resumeDates[operation.dismissalId]
+            if freshPlayback <> invalid and freshPlayback > playedAt then playedAt = freshPlayback
+        end if
+        activity.dates[operation.dismissalId] = playedAt
+        if activity.generation = operation.activityGeneration and not hasPendingHomeWatchingRows() then activity.attempted[operation.dismissalId] = true
+    else if not watchingRefreshed then
+        activity.dates[operation.dismissalId] = operation.playedAt
+    end if
+    m.log.write("Hide confirmed action=" + operation.action + " targetType=" + operation.itemType + " targetId=" + operation.dismissalId + " cutoffMs=" + operation.playedAt.ToStr())
+    publishHomeDismissalSnapshot(changes, true)
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshDismissedHomeShelves
+'-------------------------------------------------------------------------------
+sub refreshDismissedHomeShelves()
+    if not m.state.sync.active or m.state.awaitingLayout then return
+    hidden = m.state.dismissals.hidden
+    if hidden.watching.Count() = 0 and hidden.nextUp.Count() = 0 then return
+
+    m.state.sync.revision++
+    for each section in [HomeLayout.Section.Watching, HomeLayout.Section.NextUp, HomeRefresh.Section.History]
+        if not m.state.pending.DoesExist(section) then requireWatchingSection(section)
+    end for
+    startDirtyWatchingRequests()
+end sub
+
+'-------------------------------------------------------------------------------
+' finishHomeDismissalOperation
+'-------------------------------------------------------------------------------
+sub finishHomeDismissalOperation(dismissals as object, success as boolean)
+    if dismissals.task = invalid then return
+    if not success and dismissals.operation <> invalid then dismissals.hideFailurePending = true
+    dismissals.operation = invalid
+    dismissals.pendingWrite = invalid
+    if not success and dismissals.hideFailurePending then m.top.hideFailed = true
+    if dismissals.task = invalid then return
+    stopHomeDismissalTask()
+    startHomeDismissalOperation()
+    requestHomeDismissalActivity()
+end sub
+
+'-------------------------------------------------------------------------------
+' takeHideFailure
+'-------------------------------------------------------------------------------
+function takeHideFailure() as boolean
+    dismissals = m.state.dismissals
+    pending = dismissals.hideFailurePending
+    dismissals.hideFailurePending = false
+    return pending
+end function
+
+'-------------------------------------------------------------------------------
+' publishHomeDismissalSnapshot
+'-------------------------------------------------------------------------------
+sub publishHomeDismissalSnapshot(confirmed as object, cutoffChanged = false as boolean)
+    dismissals = m.state.dismissals
+    renderNeeded = dismissals.initialReadPending or cutoffChanged
+    dismissals.initialReadPending = false
+    dismissals.readSettled = true
+    for each shelfKey in ["watching", "nextUp"]
+        if confirmed[shelfKey] <> invalid then
+            renderNeeded = renderNeeded or not sameHomeDismissalDates(confirmed[shelfKey], dismissals.hidden[shelfKey])
+            dismissals.hidden[shelfKey] = confirmed[shelfKey]
+            shelf = HomeLayout.Section.NextUp
+            if shelfKey = "watching" then shelf = HomeLayout.Section.Watching
+            lastHidden = dismissals.lastLoggedHidden[shelf]
+            for each targetId in lastHidden.Keys()
+                if not confirmed[shelfKey].DoesExist(targetId) then lastHidden.Delete(targetId)
+            end for
+        end if
+    end for
+    if renderNeeded then refreshWatchingRows()
+    m.top.preferencesPending = false
+end sub
+
+'-------------------------------------------------------------------------------
+' sameHomeDismissalDates
+'-------------------------------------------------------------------------------
+function sameHomeDismissalDates(leftIds as object, rightIds as object) as boolean
+    if leftIds.Count() <> rightIds.Count() then return false
+    for each dismissalId in leftIds
+        if not rightIds.DoesExist(dismissalId) then return false
+        if leftIds[dismissalId] <> rightIds[dismissalId] then return false
+    end for
+    return true
+end function

@@ -3,6 +3,7 @@
 '-------------------------------------------------------------------------------
 sub deactivate()
     m.homeState.sync.active = false
+    m.watchingController.callFunc("setWatchingActive", false)
     suppressRefreshMessages()
     m.top.visible = false
 end sub
@@ -12,6 +13,7 @@ end sub
 '-------------------------------------------------------------------------------
 function hasPendingHomeWork() as boolean
     if m.homeState.refresh.pendingCore.Count() > 0 then return true
+    if m.watchingController.callFunc("hasPendingWatchingWork") then return true
     for each key in m.homeState.sync.required
         if isHomeRequestEnabled(key) and HomeRefresh.NeedsRefresh(m.homeState.sync, key, true) then return true
     end for
@@ -23,8 +25,7 @@ end function
 '-------------------------------------------------------------------------------
 sub startDirtyHomeRequests()
     if m.homeState.sync.active <> true or m.homeState.layout.loading then return
-    components = { libraries: "HomeLibrariesTask", continueWatching: "ContinueWatchingTask", continueListening: "ContinueListeningTask", nextUp: "NextUpTask", liveTvOnNow: "LiveTvOnNowTask" }
-    components[HomeWatching.Section.History] = "RecentPlayedEpisodesTask"
+    components = { libraries: "HomeLibrariesTask", continueListening: "ContinueListeningTask", liveTvOnNow: "LiveTvOnNowTask" }
     latest = {}
     for each key in m.homeState.sync.required
         if not isHomeRequestEnabled(key) then continue for
@@ -78,20 +79,10 @@ sub recordMediaChange(change as object)
     end if
     sync.revision++
     itemId = Strings.ToString(change.itemId)
-    if itemId <> "" then
-        ' Keep separate field changes so a newer favorite cannot discard progress.
-        patches = sync.patches[itemId]
-        if patches = invalid then patches = {}
-        patches[Strings.ToString(change.action)] = { revision: sync.revision, change: change }
-        sync.patches[itemId] = patches
-    end if
+    HomeRefresh.RememberItemChange(sync, change)
     audio = change.itemType = MediaItem.Type.Audio or change.itemType = MediaItem.Type.AudioBook
     if audio then
         requireHomeSection("continueListening")
-    else if change.action <> MediaState.Change.Favorite then
-        requireHomeSection("continueWatching")
-        requireHomeSection("nextUp")
-        if m.homeState.watching.combined then HomeRefresh.Require(sync, HomeWatching.Section.History)
     end if
     aggregate = change.itemType = MediaItem.Type.Series or change.itemType = MediaItem.Type.Season
     for each key in m.homeState.sectionItems
@@ -99,7 +90,7 @@ sub recordMediaChange(change as object)
         for each item in m.homeState.sectionItems[key]
             if Arrays.IsAssocArray(item) <> true then continue for
             if Strings.ToString(item.Id) = itemId then
-                applyHomeItemChange(item, change)
+                HomeRefresh.ApplyItemChange(item, change)
                 affected = true
             else if aggregate and (Strings.ToString(item.SeriesId) = itemId or Strings.ToString(item.SeasonId) = itemId) then
                 affected = true
@@ -119,42 +110,19 @@ sub recordMediaChange(change as object)
         for each node in m.homeState.rows[key].getChildren(-1, 0)
             item = node.raw
             if Strings.ToString(item.Id) = itemId then
-                applyHomeItemChange(item, change)
+                HomeRefresh.ApplyItemChange(item, change)
                 node.raw = item
             end if
         end for
     end for
     if change.action = MediaState.Change.Watched then refreshEpisodeCounts()
     startDirtyHomeRequests()
-end sub
-
-'-------------------------------------------------------------------------------
-' applyHomeItemChange
-'-------------------------------------------------------------------------------
-sub applyHomeItemChange(item as object, change as object)
-    if change.action = MediaState.Change.Progress then
-        PlaybackProgress.ApplyChangeToItem(item, change)
-    else
-        MediaState.ApplyToItem(item, change)
-    end if
+    m.watchingController.callFunc("recordWatchingMediaChange", change)
 end sub
 
 '-------------------------------------------------------------------------------
 ' reconcileHomeSnapshot
 '-------------------------------------------------------------------------------
 function reconcileHomeSnapshot(items as object, revision as dynamic) as object
-    for each item in items
-        if Arrays.IsAssocArray(item) <> true then continue for
-        patches = m.homeState.sync.patches[Strings.ToString(item.Id)]
-        if patches = invalid then continue for
-        ordered = []
-        for each action in patches
-            ordered.Push(patches[action])
-        end for
-        ordered.SortBy("revision")
-        for each patch in ordered
-            if patch.revision > Number.ToInteger(revision, 0) then applyHomeItemChange(item, patch.change)
-        end for
-    end for
-    return items
+    return HomeRefresh.ReconcileItems(items, m.homeState.sync.patches, revision)
 end function

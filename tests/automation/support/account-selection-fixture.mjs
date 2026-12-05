@@ -31,7 +31,8 @@ export async function startAccountSelectionFixture(rokuHost) {
     const parts = url.pathname.slice(1).split('/');
     const path = `/${parts.join('/')}`.toLowerCase();
     const state = states.get(id);
-    requests.push({ server: id, path, method: req.method });
+    const userId = [...url.searchParams].find(([key]) => key.toLowerCase() === 'userid')?.[1];
+    requests.push({ server: id, path, method: req.method, userId });
     if (!state) return send(res, 404, {});
     let status = 200;
     let body;
@@ -52,15 +53,22 @@ export async function startAccountSelectionFixture(rokuHost) {
       body = { AccessToken: `${id}-token`, User: user('u0') };
     } else if (path === '/displaypreferences/usersettings') {
       body = { CustomPrefs: {} };
+    } else if (path === '/displaypreferences/00000000-0000-0000-0000-000000000000'
+      && url.searchParams.get('client') === 'starfin-home-dismissals') {
+      if (req.method === 'POST') status = state.homeDismissalWriteStatus ?? 200;
+      body = { CustomPrefs: state.homeDismissals?.[userId] ?? {} };
     } else if (path === '/userviews') {
       kind = 'home';
       body = { Items: [{ Id: `${id}-library`, Name: `Library ${id}`, Type: 'CollectionFolder', CollectionType: 'movies' }] };
     } else if (path === '/items/latest') {
       kind = 'home';
       body = [];
+    } else if (path.startsWith('/items/') && state.resumeItems?.some(item => `/items/${item.Id.toLowerCase()}` === path)) {
+      body = state.resumeItems.find(item => `/items/${item.Id.toLowerCase()}` === path);
     } else if (path === '/useritems/resume' || path === '/shows/nextup') {
       kind = 'home';
-      body = { Items: [] };
+      if (path === '/useritems/resume') status = state.resumeStatus ?? 200;
+      body = { Items: path === '/useritems/resume' ? state.resumeItems ?? [] : [] };
     } else {
       // Deep-link tests intentionally request an unavailable item, exercising
       // resolution and the final Home fallback without needing video media.

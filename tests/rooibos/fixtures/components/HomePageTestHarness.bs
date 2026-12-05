@@ -1,3 +1,14 @@
+sub init()
+    m.top.removeChild(m.watchingController)
+    m.watchingController = CreateObject("roSGNode", "HomeWatchingControllerTestHarness")
+    m.watchingController.id = "watchingController"
+    m.top.appendChild(m.watchingController)
+    observeWatchingController()
+    m.watchingController.callFunc("exposeTestContext")
+    m.watchingTestContext = getGlobalAa().homeWatchingTestContext
+    getGlobalAa().Delete("homeWatchingTestContext")
+end sub
+
 sub runHomeTask(action as string, componentName as string, responseHandler as string, request as object)
     task = CreateObject("roSGNode", "Group")
     task.addFields({ request: {}, response: {}, control: "" })
@@ -37,14 +48,29 @@ sub deliverSection(key as string, items as object, ok = true as boolean)
             end if
         end for
     else
-        m.tasks[key].response = { ok: ok, action: key, payload: { Items: items } }
+        task = findTestSectionTask(key)
+        task.response = { ok: ok, action: key, payload: { Items: items } }
     end if
 end sub
 
 function getRefreshSnapshot() as object
-    return { required: m.homeState.sync.required, applied: m.homeState.sync.applied, revision: m.homeState.sync.revision, pending: m.homeState.refresh.pendingCore, items: m.homeState.sectionItems, blocking: m.homeState.refresh.blocking }
+    required = {}
+    required.Append(m.homeState.sync.required)
+    required.Append(m.watchingTestContext.state.sync.required)
+    applied = {}
+    applied.Append(m.homeState.sync.applied)
+    applied.Append(m.watchingTestContext.state.sync.applied)
+    pending = {}
+    pending.Append(m.homeState.refresh.pendingCore)
+    pending.Append(m.watchingTestContext.state.pending)
+    return { required: required, applied: applied, revision: m.homeState.sync.revision, pending: pending, items: m.homeState.sectionItems, blocking: m.homeState.refresh.blocking }
 end function
 
 function getSectionRequest(key as string) as object
-    return m.tasks[key].request
+    return findTestSectionTask(key).request
+end function
+
+function findTestSectionTask(key as string) as object
+    if m.watchingTestContext.state.tasks.DoesExist(key) then return m.watchingTestContext.state.tasks[key]
+    return m.tasks[key]
 end function

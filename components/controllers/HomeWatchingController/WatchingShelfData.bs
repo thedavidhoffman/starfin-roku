@@ -1,0 +1,144 @@
+import "pkg:/source/Array.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/home-helpers/HomeDismissals.bs"
+import "pkg:/source/home-helpers/HomeLayout.bs"
+
+'-------------------------------------------------------------------------------
+' buildShelfData
+'-------------------------------------------------------------------------------
+function buildShelfData(resumeItems as dynamic, nextItems as dynamic, history as dynamic, combined as boolean, hidden as object, playbackDates as object) as object
+    resumeDates = HomeDismissals.ResumeSeriesDates(resumeItems, hidden.watching, playbackDates)
+    if resumeDates.Count() > 0 then
+        resumeDates.Append(playbackDates)
+        playbackDates = resumeDates
+    end if
+    decisions = { continueWatching: {}, nextUp: {} }
+    resumeVisible = HomeDismissals.Filter(resumeItems, hidden.watching, playbackDates, decisions.continueWatching)
+    nextCandidates = filterNextUp(resumeItems, nextItems)
+    nextVisible = HomeDismissals.Filter(nextCandidates, hidden.nextUp, playbackDates, decisions.nextUp)
+    projection = { watching: resumeVisible, nextUp: nextVisible, combined: combined, actions: {}, decisions: decisions }
+    if combined then
+        ' Before deduplication, a series in both sources can offer both actions.
+        indexHideActions(projection.actions, resumeVisible, HomeDismissals.Action.HideWatching)
+        nextEligible = nextVisible
+        if nextItems <> invalid and nextItems.Count() <> nextCandidates.Count() then nextEligible = HomeDismissals.Filter(nextItems, hidden.nextUp, playbackDates)
+        indexHideActions(projection.actions, nextEligible, HomeDismissals.Action.HideBoth)
+        projection.watching = orderCombined(resumeVisible, nextVisible, history)
+        projection.nextUp = []
+    end if
+    return projection
+end function
+
+'-------------------------------------------------------------------------------
+' getHideActions
+'-------------------------------------------------------------------------------
+function getHideActions(projection as dynamic, rowKey as string, item as object) as object
+    dismissalId = HomeDismissals.ItemKey(item)
+    if dismissalId = "" then return []
+    if rowKey = HomeLayout.Section.NextUp and item.Type = MediaItem.Type.Episode then return [HomeDismissals.Action.HideBoth]
+    if rowKey <> HomeLayout.Section.Watching then return []
+    if projection = invalid then return []
+    if not projection.combined then return [HomeDismissals.Action.HideWatching]
+
+    actions = projection.actions[dismissalId]
+    if actions = invalid then return []
+    return actions
+end function
+
+'-------------------------------------------------------------------------------
+' indexHideActions
+'-------------------------------------------------------------------------------
+sub indexHideActions(index as object, items as object, action as string)
+    for each item in items
+        dismissalId = HomeDismissals.ItemKey(item)
+        if dismissalId = "" then continue for
+        if action = HomeDismissals.Action.HideBoth and item.Type <> MediaItem.Type.Episode then continue for
+        if not index.DoesExist(dismissalId) then index[dismissalId] = []
+        actions = index[dismissalId]
+        if actions.Count() = 0 then
+            actions.Push(action)
+        else if actions[actions.Count() - 1] <> action then
+            actions.Push(action)
+        end if
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' filterNextUp
+'-------------------------------------------------------------------------------
+function filterNextUp(resumeItems as dynamic, nextItems as dynamic) as object
+    keys = {}
+    if resumeItems <> invalid then
+        for each item in resumeItems
+            if Arrays.IsAssocArray(item) then
+                if Strings.ToString(item.Id) <> "" then keys["item:" + item.Id] = true
+                if Strings.ToString(item.SeriesId) <> "" then keys["series:" + item.SeriesId] = true
+            end if
+        end for
+    end if
+    result = []
+    if nextItems <> invalid then
+        for each item in nextItems
+            if not Arrays.IsAssocArray(item) then continue for
+            if keys.DoesExist("item:" + Strings.ToString(item.Id)) then continue for
+            if keys.DoesExist("series:" + Strings.ToString(item.SeriesId)) then continue for
+            result.Push(item)
+        end for
+    end if
+    return result
+end function
+
+'-------------------------------------------------------------------------------
+' orderCombined
+'-------------------------------------------------------------------------------
+function orderCombined(resumeItems as object, nextItems as object, history as dynamic) as object
+    seriesDates = {}
+    if history <> invalid then
+        for each item in history
+            if not Arrays.IsAssocArray(item) then continue for
+            seriesId = Strings.ToString(item.SeriesId)
+            date = getPlayedDate(item)
+            if seriesId <> "" then
+                if not seriesDates.DoesExist(seriesId) then seriesDates[seriesId] = 0
+                if date > seriesDates[seriesId] then seriesDates[seriesId] = date
+            end if
+        end for
+    end if
+    ranked = []
+    if resumeItems <> invalid then
+        for each item in resumeItems
+            if Arrays.IsAssocArray(item) then ranked.Push({ item: item, date: getPlayedDate(item) })
+        end for
+    end if
+    for each item in nextItems
+        date = getPlayedDate(item)
+        seriesId = Strings.ToString(item.SeriesId)
+        if date = 0 and seriesDates.DoesExist(seriesId) then date = seriesDates[seriesId]
+        ranked.Push({ item: item, date: date })
+    end for
+    ' Stable insertion preserves source ordering when dates tie, including missing dates.
+    for i = 1 to ranked.Count() - 1
+        current = ranked[i]
+        j = i - 1
+        while j >= 0
+            if ranked[j].date >= current.date then exit while
+            ranked[j + 1] = ranked[j]
+            j--
+        end while
+        ranked[j + 1] = current
+    end for
+    result = []
+    for each entry in ranked
+        result.Push(entry.item)
+    end for
+    return result
+end function
+
+'-------------------------------------------------------------------------------
+' getPlayedDate
+'-------------------------------------------------------------------------------
+function getPlayedDate(item as object) as integer
+    if not Arrays.IsAssocArray(item.UserData) then return 0
+    return DateTime.FromIsoSeconds(item.UserData.LastPlayedDate)
+end function

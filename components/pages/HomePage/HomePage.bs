@@ -1,28 +1,23 @@
-import "pkg:/source/HomeLayout.bs"
+import "pkg:/source/home-helpers/HomeLayout.bs"
 import "pkg:/components/pages/DvdPlayer/Helpers/HomeEntry.bs"
 import "pkg:/components/pages/HomePage/Helpers/HomeLayoutLoading.bs"
-import "pkg:/source/MediaCardContent.bs"
+import "pkg:/source/home-helpers/HomeRowContent.bs"
 import "pkg:/source/Playstate.bs"
-import "pkg:/source/HomeRefresh.bs"
-import "pkg:/source/HomeWatching.bs"
+import "pkg:/source/home-helpers/HomeRefresh.bs"
 import "pkg:/components/pages/HomePage/Helpers/HomeReconciliation.bs"
 import "pkg:/components/pages/HomePage/Helpers/HomeFocus.bs"
 import "pkg:/source/UnwatchedEpisodeCount.bs"
 import "pkg:/source/RemotePlayback.bs"
 import "pkg:/source/Remote.bs"
-import "pkg:/source/HomeVideoPlayback.bs"
-import "pkg:/source/HomeEpisodeImages.bs"
+import "pkg:/source/home-helpers/HomeVideoPlayback.bs"
 import "pkg:/source/RequestFailure.bs"
 import "pkg:/source/TaskControl.bs"
 import "pkg:/source/Logger.bs"
 import "pkg:/source/AnimationControl.bs"
 import "pkg:/source/ApiPayload.bs"
 import "pkg:/source/Format.bs"
-import "pkg:/source/JellyfinImage.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Encode.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/ItemImage.bs"
 import "pkg:/source/Spinner.bs"
 import "pkg:/source/AppMessage.bs"
 import "pkg:/source/Array.bs"
@@ -30,7 +25,6 @@ import "pkg:/source/VideoCardPresentation.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/MediaState.bs"
 import "pkg:/source/MediaItem.bs"
-import "pkg:/source/PlaybackProgress.bs"
 import "pkg:/source/store/SettingsStore.bs"
 
 '-------------------------------------------------------------------------------
@@ -44,7 +38,6 @@ sub init()
         queryId: 0
         sessionKey: ""
         rows: {}
-        watching: { combined: false, history: [] }
         layout: { preferences: invalid, resolved: HomeLayout.Resolve(invalid, false), loading: false }
         episodeImageMode: SettingsStore.GetSettingValue(m.top.settings, SettingsStore.Key.HomeEpisodeImages)
         rowOrder: []
@@ -80,6 +73,7 @@ sub initReferences()
     m.shelvesAnimation = m.top.findNode("shelvesAnimation")
     m.shelvesTranslation = m.top.findNode("shelvesTranslation")
     m.episodeCountRefresh = m.top.findNode("episodeCountRefresh")
+    m.watchingController = m.top.findNode("watchingController")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -90,6 +84,7 @@ sub initHandlers()
     m.top.observeField("settings", "onSettingsChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     m.episodeCountRefresh.observeField("response", "onEpisodeCountsRefreshed")
+    observeWatchingController()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -97,36 +92,19 @@ end sub
 '-------------------------------------------------------------------------------
 sub onSettingsChanged()
     resolveHomeLayout()
-    combined = m.homeState.layout.resolved.combined
-    if combined <> m.homeState.watching.combined then
-        m.homeState.watching.combined = combined
-        refreshWatchingRows()
-        if combined then
-            if m.homeState.request <> invalid then
-                m.homeState.sync.revision++
-                HomeRefresh.Require(m.homeState.sync, HomeWatching.Section.History)
-                startDirtyHomeRequests()
-            end if
-        else
-            task = m.tasks[HomeWatching.Section.History]
-            if task <> invalid then cleanupHomeTask(task, HomeWatching.Section.History)
-            m.homeState.sync.required.Delete(HomeWatching.Section.History)
-            m.homeState.sync.attempted.Delete(HomeWatching.Section.History)
-            m.homeState.sync.applied.Delete(HomeWatching.Section.History)
-            markCoreTaskComplete(HomeWatching.Section.History)
-        end if
-    end if
     mode = SettingsStore.GetSettingValue(m.top.settings, SettingsStore.Key.HomeEpisodeImages)
+    m.watchingController.episodeImageMode = mode
+    m.watchingController.callFunc("setWatchingLayout", m.homeState.layout.resolved)
     if mode = m.homeState.episodeImageMode then return
     m.homeState.episodeImageMode = mode
 
     ' Update existing content nodes so shelf position and focus remain intact.
-    for each key in ["continueWatching", "nextUp"]
+    server = getHomeImageServer()
+    for each key in [HomeLayout.Section.Watching, HomeLayout.Section.NextUp]
         if m.homeState.rows.DoesExist(key) then
             row = m.homeState.rows[key]
             for each child in row.getChildren(-1, 0)
-                imageUrl = getHomeItemImageUrl(key, child.raw, getRowImageAspect(key))
-                child.setFields({ HDPosterUrl: imageUrl, logoOverlayUrl: getHomeLogoOverlayUrl(key, child.raw, imageUrl) })
+                HomeRowContent.UpdateArtwork(child, key, server, mode)
             end for
         end if
     end for
@@ -272,14 +250,19 @@ sub activate(fullRefresh = false as boolean)
         refreshHomeData(false)
         focusHome()
     else if m.homeState.layout.loading then
+        m.watchingController.callFunc("setWatchingActive", true)
         m.top.visible = true
         focusHome()
-    else if hasPendingHomeWork() then
-        refreshPlaybackRows(true)
     else
-        m.top.visible = true
-        focusHome()
+        m.watchingController.callFunc("setWatchingActive", true, true)
+        if hasPendingHomeWork() then
+            refreshPlaybackRows(true)
+        else
+            m.top.visible = true
+            focusHome()
+        end if
     end if
+    publishHomeHideFailure()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -296,18 +279,19 @@ end sub
 ' onLoadRequestChanged
 '-------------------------------------------------------------------------------
 sub onLoadRequestChanged()
+    m.top.ready = false
     m.homeState.focus = { playbackOverlayOpen: false, returnTarget: invalid }
     invalidateHomeRequests()
     m.homeState.request = m.top.loadRequest
     m.homeState.sessionKey = getHomeSessionKey(m.homeState.request)
-    m.homeState.watching.history = []
-    m.homeState.layout = { preferences: invalid, resolved: HomeLayout.Resolve(invalid, false), loading: false }
+    m.homeState.layout = { preferences: invalid, resolved: HomeLayout.Resolve(invalid, false), loading: true }
     resolveHomeLayout()
-    m.homeState.watching.combined = m.homeState.layout.resolved.combined
     m.homeState.sync = HomeRefresh.Create()
     m.homeState.sectionItems = {}
     m.homeState.rows = {}
     clearRows()
+    m.watchingController.callFunc("resetSession", m.homeState.request)
+    m.homeState.layout.loading = false
 end sub
 
 '-------------------------------------------------------------------------------
@@ -320,7 +304,7 @@ sub refreshHomeData(blocking = false as boolean)
         return
     end if
 
-    beginHomeRefresh()
+    invalidateHomeRequests()
     m.homeState.sync.revision++
     m.homeState.sync.attempted = {}
     m.top.ready = false
@@ -356,6 +340,8 @@ sub refreshHomeData(blocking = false as boolean)
 
     m.homeState.sync.required = {}
     m.homeState.layout.loading = true
+    m.watchingController.callFunc("setWatchingActive", true)
+    m.watchingController.callFunc("beginFullWatchingRefresh")
     m.homeState.refresh.pendingCore[HomeLayout.Action.Preferences] = true
     runHomeTask(HomeLayout.Action.Preferences, "HomePreferencesTask", "onHomePreferencesResponse", request)
 end sub
@@ -373,7 +359,7 @@ sub refreshPlaybackRows(blocking = false as boolean)
     for each task in m.homeState.latestTasks
         HomeRefresh.Require(m.homeState.sync, "latest:" + Strings.ToString(task.request.parentId))
     end for
-    beginHomeRefresh()
+    invalidateHomeRequests()
     m.homeState.sync.attempted = {}
     m.top.ready = false
     initial = m.homeState.refresh.initial = true
@@ -384,15 +370,8 @@ sub refreshPlaybackRows(blocking = false as boolean)
         Spinner.Show()
     end if
     startDirtyHomeRequests()
+    m.watchingController.callFunc("restartWatchingRequests")
     finishHomeRefreshIfReady()
-end sub
-
-'-------------------------------------------------------------------------------
-' beginHomeRefresh
-'-------------------------------------------------------------------------------
-sub beginHomeRefresh()
-    invalidateHomeRequests()
-    m.homeState.sessionKey = getHomeSessionKey(m.homeState.request)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -540,33 +519,15 @@ sub onSectionResponse(event as object)
 
     HomeRefresh.Accept(m.homeState.sync, action, task.request.homeRevision)
     items = reconcileHomeSnapshot(ApiPayload.GetItems(response.payload), task.request.homeRevision)
-    if action = "continueWatching" then
-        m.homeState.sectionItems.continueWatching = items
-        refreshWatchingRows(action)
-    else if action = "continueListening" then
+    if action = "continueListening" then
         addRow(action, "Continue Listening", items)
-    else if action = "nextUp" then
-        m.homeState.sectionItems.nextUp = items
-        refreshWatchingRows(action)
-    else if action = HomeWatching.Section.History then
-        m.homeState.watching.history = items
-        refreshWatchingRows(action)
     else if action = "liveTvOnNow" then
         addRow(action, "On Now", items)
     end if
 
-    if action <> "continueWatching" and action <> "nextUp" and action <> HomeWatching.Section.History then renderRows()
+    renderRows()
     markCoreTaskComplete(action)
 end sub
-
-'-------------------------------------------------------------------------------
-' getFilteredNextUpItems
-'-------------------------------------------------------------------------------
-function getFilteredNextUpItems() as object
-    resumeItems = invalid
-    if isHomeSectionEnabled(HomeLayout.Section.Watching) then resumeItems = m.homeState.sectionItems.continueWatching
-    return HomeWatching.FilterNextUp(resumeItems, m.homeState.sectionItems.nextUp)
-end function
 
 '-------------------------------------------------------------------------------
 ' handleHomeResponseFailure
@@ -721,7 +682,14 @@ end sub
 ' setHomeRowContent
 '-------------------------------------------------------------------------------
 sub setHomeRowContent(key as string, title as string, items as object)
-    content = buildRowContent(key, title, items)
+    applyHomeRowContent(buildRowContent(key, title, items))
+end sub
+
+'-------------------------------------------------------------------------------
+' applyHomeRowContent
+'-------------------------------------------------------------------------------
+sub applyHomeRowContent(content as object)
+    key = content.rowKey
     if content.getChildCount() = 0 then
         if m.homeState.rows.DoesExist(key) then m.homeState.rows.Delete(key)
         return
@@ -734,39 +702,18 @@ end sub
 ' buildRowContent
 '-------------------------------------------------------------------------------
 function buildRowContent(key as string, title as string, items as object) as object
-    content = CreateObject("roSGNode", "ContentNode")
-    content.title = title
-    content.AddFields({ rowKey: key })
-    imageAspect = getRowImageAspect(key)
-    isHomeMediaRow = isHomeMediaLatestRow(key)
-
-    for each item in items
-        if Arrays.IsAssocArray(item) = false then continue for
-
-        child = content.createChild("ContentNode")
-        imageUrl = getHomeItemImageUrl(key, item, imageAspect)
-        child.HDPosterUrl = imageUrl
-        fields = {
-            imageAspect: imageAspect
-            logoOverlayUrl: getHomeLogoOverlayUrl(key, item, imageUrl)
-            raw: item
-        }
-        if isHomeMediaRow then fields.tracksPlaybackProgress = LCase(Strings.ToString(item.Type)) = "video"
-        if isHomeMediaRow or LCase(Strings.ToString(item.Type)) = "video" then fields.showWatchedIndicator = false
-        child.AddFields(MediaCardContent.Build(item, shouldShowHomeItemMetadata(key)))
-        child.AddFields(fields)
-    end for
-
+    content = HomeRowContent.Build(key, title, items, getHomeImageServer(), m.homeState.episodeImageMode, isHomeMediaLatestRow(key))
     if key = HomeLayout.Section.Libraries then addDvdHomeCard(content)
     return content
 end function
 
 '-------------------------------------------------------------------------------
-' getRowImageAspect
+' getHomeImageServer
 '-------------------------------------------------------------------------------
-function getRowImageAspect(key as string) as string
-    if key = "libraries" or key = "continueWatching" or key = "nextUp" then return VideoCardPresentation.Type.Thumbnail
-    return VideoCardPresentation.Type.Poster
+function getHomeImageServer() as string
+    request = m.homeState.request
+    if request = invalid then return ""
+    return Strings.ToString(request.server)
 end function
 
 '-------------------------------------------------------------------------------
@@ -850,6 +797,7 @@ sub renderRows()
     else if hadFocus and m.top.visible then
         restoreHomeFocus()
     end if
+    publishHomeReady()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -880,11 +828,12 @@ end sub
 '-------------------------------------------------------------------------------
 sub finishHomeRefreshIfReady()
     if m.homeState.layout.loading then return
-    if m.homeState.refresh.pendingCore.Count() > 0 then return
+    if m.homeState.refresh.pendingCore.Count() > 0 or m.watchingController.loading then return
     startDirtyHomeRequests()
-    if m.homeState.refresh.pendingCore.Count() > 0 then return
+    if m.homeState.refresh.pendingCore.Count() > 0 or m.watchingController.loading then return
     ' Startup chooses focus once, after library-dependent shelves have also settled.
     if m.homeState.refresh.initial = true and m.homeState.latestTasks.Count() > 0 then return
+    if m.watchingController.preferencesPending and not hasRenderedRows() then return
     if m.homeState.latestTasks.Count() = 0 then m.homeState.sync.patches = {}
 
     wasInitial = m.homeState.refresh.initial = true
@@ -903,7 +852,19 @@ sub finishHomeRefreshIfReady()
     end if
     ' Capture acknowledgment return focus only after the usable page is established.
     publishHomeRefreshMessages()
+    publishHomeHideFailure()
     if wasBlocking then m.log.activity("Viewing home; sections=" + m.homeState.shelfNodes.Count().ToStr())
+    publishHomeReady()
+end sub
+
+'-------------------------------------------------------------------------------
+' publishHomeReady
+'-------------------------------------------------------------------------------
+sub publishHomeReady()
+    if m.top.ready then return
+    if not m.homeState.sync.loaded or m.homeState.refresh.initial or m.homeState.refresh.blocking then return
+    if m.homeState.refresh.pendingCore.Count() > 0 or m.homeState.layout.loading or m.watchingController.loading then return
+    if m.watchingController.preferencesPending and not hasRenderedRows() then return
     m.top.ready = true
 end sub
 
@@ -912,7 +873,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub publishHomeRefreshMessages()
     if m.homeState.refresh.messagesSuppressed = true then return
-    if m.homeState.refresh.pendingCore.Count() > 0 then return
+    if m.homeState.refresh.pendingCore.Count() > 0 or m.watchingController.loading then return
     if m.homeState.latestTasks.Count() > 0 then return
     if m.homeState.refresh.messages.Count() = 0 then return
     AppMessage.Show(Strings.Join(m.homeState.refresh.messages, Chr(10) + Chr(10)))
@@ -931,7 +892,7 @@ function getRowLayout(key as string) as object
         return { width: 486, height: 306, itemSizeWidth: 1824, itemSpacing: -27, spacingAfter: 36, focusBitmapFilename: "home-page-my-media-thumbnail-focus.png", itemComponentName: "VideoMediaCard" }
     end if
 
-    if getRowImageAspect(key) = VideoCardPresentation.Type.Thumbnail then
+    if HomeRowContent.GetImageAspect(key) = VideoCardPresentation.Type.Thumbnail then
         return { width: 486, height: 348, itemSizeWidth: 1824, itemSpacing: -27, spacingAfter: 36, focusBitmapFilename: "home-page-thumbnail-focus.png", itemComponentName: "VideoMediaCard" }
     end if
 
@@ -955,13 +916,6 @@ end function
 '-------------------------------------------------------------------------------
 function getShelfHeight(layout as object) as integer
     return 50 + layout.height
-end function
-
-'-------------------------------------------------------------------------------
-' shouldShowHomeItemMetadata
-'-------------------------------------------------------------------------------
-function shouldShowHomeItemMetadata(key as string) as boolean
-    return key <> "libraries"
 end function
 
 '-------------------------------------------------------------------------------
@@ -1055,168 +1009,6 @@ end sub
 '-------------------------------------------------------------------------------
 function hasRenderedRows() as boolean
     return m.homeState.shelfNodes.Count() > 0
-end function
-
-'-------------------------------------------------------------------------------
-' getHomeItemImageUrl
-'-------------------------------------------------------------------------------
-function getHomeItemImageUrl(key as string, item as dynamic, imageAspect as string) as string
-    if key = "continueWatching" or key = "nextUp" then
-        imageUrl = getResumeRowImageUrl(item, imageAspect)
-        if imageUrl <> "" then return imageUrl
-    end if
-
-    imageUrl = getItemImageUrl(item, imageAspect)
-    if imageUrl <> "" then return imageUrl
-
-    return ""
-end function
-
-'-------------------------------------------------------------------------------
-' getHomeLogoOverlayUrl
-'-------------------------------------------------------------------------------
-function getHomeLogoOverlayUrl(key as string, item as dynamic, imageUrl as string) as string
-    if m.homeState.episodeImageMode <> HomeEpisodeImages.Mode.WithLogo then return ""
-    if key <> "continueWatching" and key <> "nextUp" then return ""
-    if isTVEpisode(item) = false or imageUrl = "" then return ""
-
-    imageSize = getImageSize(getRowImageAspect(key))
-    episodeUrl = ItemImage.GetUrl(m.homeState.request.server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
-    ' Match the selected artwork so series fallbacks never receive an overlay.
-    if episodeUrl = "" or imageUrl <> episodeUrl then return ""
-
-    logoId = Strings.ToString(item.ParentLogoItemId)
-    logoTag = Strings.ToString(item.ParentLogoImageTag)
-    if logoId = "" or logoTag = "" then return ""
-    return Url.BuildImageUrl(m.homeState.request.server, logoId, JellyfinImage.Type.Logo, logoTag, 300, 150, { format: "Png" })
-end function
-
-'-------------------------------------------------------------------------------
-' getResumeRowImageUrl
-'-------------------------------------------------------------------------------
-function getResumeRowImageUrl(item as dynamic, imageAspect as string) as string
-    if Arrays.IsAssocArray(item) = false then return ""
-
-    itemType = LCase(Format.FirstNonEmpty([item.Type], ""))
-    if itemType = "episode" then
-        if m.homeState.episodeImageMode <> HomeEpisodeImages.Mode.Series then
-            imageSize = getImageSize(imageAspect)
-            imageUrl = ItemImage.GetUrl(m.homeState.request.server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
-            if imageUrl <> "" then return imageUrl
-        end if
-        return getSeriesThumbnailImageUrl(item, imageAspect)
-    end if
-    if itemType = "movie" or itemType = "video" then return getMovieThumbnailImageUrl(item, imageAspect)
-
-    return ""
-end function
-
-'-------------------------------------------------------------------------------
-' getMovieThumbnailImageUrl
-'-------------------------------------------------------------------------------
-function getMovieThumbnailImageUrl(item as dynamic, imageAspect as string) as string
-    imageSize = getImageSize(imageAspect)
-    request = m.homeState.request
-    if request = invalid then return ""
-
-    imageUrl = ItemImage.GetUrl(request.server, item, JellyfinImage.Type.Thumb, imageSize.width, imageSize.height)
-    if imageUrl <> "" then return imageUrl
-
-    imageUrl = ItemImage.GetUrl(request.server, item, JellyfinImage.Type.Backdrop, imageSize.width, imageSize.height)
-    if imageUrl <> "" then return imageUrl
-
-    return ItemImage.GetUrl(request.server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
-end function
-
-'-------------------------------------------------------------------------------
-' getSeriesThumbnailImageUrl
-'-------------------------------------------------------------------------------
-function getSeriesThumbnailImageUrl(item as dynamic, imageAspect as string) as string
-    imageSize = getImageSize(imageAspect)
-    request = m.homeState.request
-    if request = invalid then return ""
-
-    parentThumbId = Format.FirstNonEmpty([item.ParentThumbItemId, item.ParentThumbImageItemId], "")
-    parentThumbTag = Format.FirstNonEmpty([item.ParentThumbImageTag], "")
-    if parentThumbId <> "" and parentThumbTag <> "" then return Url.BuildImageUrl(request.server, parentThumbId, JellyfinImage.Type.Thumb, parentThumbTag, imageSize.width, imageSize.height)
-
-    seriesId = Format.FirstNonEmpty([item.SeriesId], "")
-    seriesThumbTag = Format.FirstNonEmpty([item.SeriesThumbImageTag], "")
-    if seriesId <> "" and seriesThumbTag <> "" then return Url.BuildImageUrl(request.server, seriesId, JellyfinImage.Type.Thumb, seriesThumbTag, imageSize.width, imageSize.height)
-
-    parentBackdropId = Format.FirstNonEmpty([item.ParentBackdropItemId], "")
-    parentBackdropTag = getParentBackdropImageTag(item)
-    if parentBackdropId <> "" and parentBackdropTag <> "" then return Url.BuildImageUrl(request.server, parentBackdropId, JellyfinImage.Type.Backdrop, parentBackdropTag, imageSize.width, imageSize.height)
-
-    seriesPrimaryTag = Format.FirstNonEmpty([item.SeriesPrimaryImageTag], "")
-    if seriesId <> "" and seriesPrimaryTag <> "" then return Url.BuildImageUrl(request.server, seriesId, JellyfinImage.Type.Primary, seriesPrimaryTag, imageSize.width, imageSize.height)
-
-    return ""
-end function
-
-'-------------------------------------------------------------------------------
-' getItemImageUrl
-'-------------------------------------------------------------------------------
-function getItemImageUrl(item as dynamic, imageAspect as string) as string
-    if Arrays.IsAssocArray(item) = false then return ""
-
-    if imageAspect = VideoCardPresentation.Type.Poster and isTVEpisode(item) then
-        imageUrl = getEpisodePosterImageUrl(item, imageAspect)
-        if imageUrl <> "" then return imageUrl
-    end if
-
-    directUrl = Format.FirstNonEmpty([item.ImageURL, item.ImageUrl, item.PrimaryImageUrl], "")
-    if directUrl <> "" then return directUrl
-
-    imageSize = getImageSize(imageAspect)
-    request = m.homeState.request
-    if request = invalid then return ""
-
-    imageUrl = ItemImage.GetUrl(request.server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
-    if imageUrl <> "" then return imageUrl
-
-    parentThumbId = Format.FirstNonEmpty([item.ParentThumbItemId, item.ParentThumbImageItemId], "")
-    parentThumbTag = Format.FirstNonEmpty([item.ParentThumbImageTag], "")
-    if parentThumbId <> "" and parentThumbTag <> "" then return Url.BuildImageUrl(request.server, parentThumbId, JellyfinImage.Type.Thumb, parentThumbTag, imageSize.width, imageSize.height)
-
-    seriesId = Format.FirstNonEmpty([item.SeriesId], "")
-    seriesTag = Format.FirstNonEmpty([item.SeriesPrimaryImageTag], "")
-    if seriesId <> "" and seriesTag <> "" then return Url.BuildImageUrl(request.server, seriesId, JellyfinImage.Type.Primary, seriesTag, imageSize.width, imageSize.height)
-
-    return ""
-end function
-
-'-------------------------------------------------------------------------------
-' getEpisodePosterImageUrl
-'-------------------------------------------------------------------------------
-function getEpisodePosterImageUrl(item as dynamic, imageAspect as string) as string
-    imageSize = getImageSize(imageAspect)
-    request = m.homeState.request
-    if request = invalid then return ""
-
-    seriesId = Format.FirstNonEmpty([item.SeriesId], "")
-    seriesTag = Format.FirstNonEmpty([item.SeriesPrimaryImageTag], "")
-    if seriesId <> "" and seriesTag <> "" then return Url.BuildImageUrl(request.server, seriesId, JellyfinImage.Type.Primary, seriesTag, imageSize.width, imageSize.height)
-
-    return ""
-end function
-
-'-------------------------------------------------------------------------------
-' getParentBackdropImageTag
-'-------------------------------------------------------------------------------
-function getParentBackdropImageTag(item as dynamic) as string
-    if item = invalid then return ""
-    if item.ParentBackdropImageTags = invalid or item.ParentBackdropImageTags.Count() = 0 then return ""
-
-    return Format.FirstNonEmpty([item.ParentBackdropImageTags[0]], "")
-end function
-
-'-------------------------------------------------------------------------------
-' getImageSize
-'-------------------------------------------------------------------------------
-function getImageSize(imageAspect as string) as object
-    if imageAspect = VideoCardPresentation.Type.Thumbnail then return { width: 441, height: 249 }
-    return { width: 252, height: 378 }
 end function
 
 '-------------------------------------------------------------------------------
@@ -1349,7 +1141,8 @@ function openFocusedMediaActions() as boolean
 
     shelf = m.homeState.shelfNodes[m.homeState.focusedShelfIndex]
     if shelf = invalid or shelf.isInFocusChain() <> true then return false
-    if Strings.ToString(shelf.rowContent.rowKey) = "libraries" then return false
+    rowKey = Strings.ToString(shelf.rowContent.rowKey)
+    if rowKey = "libraries" then return false
 
     item = shelf.callFunc("getFocusedItem")
     if item = invalid then return false
@@ -1362,6 +1155,7 @@ function openFocusedMediaActions() as boolean
         closeField: "closeRequested"
         item: item
         itemImageUrl: shelf.callFunc("getFocusedItemImageUrl")
+        homeDismissalActions: m.watchingController.callFunc("getWatchingHideActions", rowKey, item)
         server: m.homeState.request.server
         token: m.homeState.request.token
         userId: m.homeState.request.userId
@@ -1474,27 +1268,75 @@ sub onEpisodeCountsRefreshed()
 end sub
 
 '-------------------------------------------------------------------------------
-' refreshWatchingRows
+' observeWatchingController
 '-------------------------------------------------------------------------------
-sub refreshWatchingRows(changedSection = "" as string)
-    if m.homeState.watching.combined then
-        resumeItems = m.homeState.sectionItems.continueWatching
-        items = HomeWatching.Combine(resumeItems, m.homeState.sectionItems.nextUp, m.homeState.watching.history)
-        setHomeRowContent("continueWatching", "Continue Watching & Next Up", items)
-        m.homeState.rows.Delete("nextUp")
-    else
-        if changedSection = HomeWatching.Section.History then return
-        if isHomeSectionEnabled(HomeLayout.Section.Watching) and (changedSection = "" or changedSection = "continueWatching") then
-            resumeItems = m.homeState.sectionItems.continueWatching
-            if resumeItems = invalid then resumeItems = []
-            setHomeRowContent("continueWatching", "Continue Watching", resumeItems)
-        end if
-        if not isHomeSectionEnabled(HomeLayout.Section.Watching) then m.homeState.rows.Delete("continueWatching")
-        if isHomeSectionEnabled(HomeLayout.Section.NextUp) then
-            setHomeRowContent("nextUp", "Next Up", getFilteredNextUpItems())
-        else
-            m.homeState.rows.Delete("nextUp")
-        end if
-    end if
+sub observeWatchingController()
+    m.watchingController.observeField("rowsChanged", "onWatchingRowsChanged")
+    m.watchingController.observeField("loading", "onWatchingLoadingChanged")
+    m.watchingController.observeField("preferencesPending", "onWatchingPreferencesPendingChanged")
+    m.watchingController.observeField("sectionFailed", "onWatchingSectionFailed")
+    m.watchingController.observeField("hideFailed", "publishHomeHideFailure")
+    m.watchingController.observeField("taskCreated", "onWatchingTaskCreated")
+end sub
+
+'-------------------------------------------------------------------------------
+' onWatchingRowsChanged
+'-------------------------------------------------------------------------------
+sub onWatchingRowsChanged(event as object)
+    rows = event.getData()
+    if rows = invalid then return
+    if rows.Count() = 0 then return
+    for each rowKey in rows
+        applyHomeRowContent(rows[rowKey])
+    end for
     renderRows()
+end sub
+
+'-------------------------------------------------------------------------------
+' onWatchingLoadingChanged
+'-------------------------------------------------------------------------------
+sub onWatchingLoadingChanged()
+    if m.watchingController.loading then
+        m.top.ready = false
+    else
+        finishHomeRefreshIfReady()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onWatchingPreferencesPendingChanged
+'-------------------------------------------------------------------------------
+sub onWatchingPreferencesPendingChanged()
+    if m.homeState.sync.active and not m.watchingController.preferencesPending then finishHomeRefreshIfReady()
+end sub
+
+'-------------------------------------------------------------------------------
+' onWatchingSectionFailed
+'-------------------------------------------------------------------------------
+sub onWatchingSectionFailed(event as object)
+    handleHomeResponseFailure(event.getData())
+end sub
+
+'-------------------------------------------------------------------------------
+' onWatchingTaskCreated
+'-------------------------------------------------------------------------------
+sub onWatchingTaskCreated(event as object)
+    m.top.taskCreated = event.getData()
+end sub
+
+'-------------------------------------------------------------------------------
+' handleHomeDismissalSelected
+'-------------------------------------------------------------------------------
+sub handleHomeDismissalSelected(selection as object, overlayRequest as object)
+    if m.top.visible then m.watchingController.callFunc("handleHomeDismissalSelected", selection, overlayRequest)
+end sub
+
+'-------------------------------------------------------------------------------
+' publishHomeHideFailure
+'-------------------------------------------------------------------------------
+sub publishHomeHideFailure()
+    if not m.top.visible or not m.homeState.sync.active then return
+    refresh = m.homeState.refresh
+    if refresh.messagesSuppressed or refresh.initial or refresh.blocking or m.homeState.layout.loading then return
+    if m.watchingController.callFunc("takeHideFailure") then AppMessage.Show("Couldn't hide this title. Please try again.")
 end sub

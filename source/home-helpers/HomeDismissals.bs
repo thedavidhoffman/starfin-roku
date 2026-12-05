@@ -1,0 +1,171 @@
+import "pkg:/source/Array.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Json.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/String.bs"
+
+namespace HomeDismissals
+
+    enum Action
+        HideWatching = "HideFromContinueWatching"
+        HideBoth = "HideFromNextUpAndContinueWatching"
+    end enum
+
+    const Client = "starfin-home-dismissals"
+    const PreferenceId = "00000000-0000-0000-0000-000000000000"
+    const WatchingPref = "hiddenContinueWatching"
+    const NextUpPref = "hiddenNextUp"
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.ItemKey
+    '---------------------------------------------------------------------------
+    function ItemKey(item as dynamic) as string
+        if not Arrays.IsAssocArray(item) then return ""
+        if item.Type = MediaItem.Type.Episode then return Strings.Trim(item.SeriesId)
+        if item.Type = MediaItem.Type.Movie then return Strings.Trim(item.Id)
+        return ""
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.PlayedAt
+    '---------------------------------------------------------------------------
+    function PlayedAt(item as object) as longinteger
+        if not Arrays.IsAssocArray(item.UserData) then return 0&
+        return DateTime.FromUtcIsoMilliseconds(item.UserData.LastPlayedDate)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.ResumeSeriesDates
+    '---------------------------------------------------------------------------
+    function ResumeSeriesDates(items as dynamic, trackedSeries as object, excludedSeries = invalid as dynamic) as object
+        dates = {}
+        if items = invalid or trackedSeries.Count() = 0 then return dates
+        if excludedSeries = invalid then excludedSeries = {}
+        for each item in items
+            if not Arrays.IsAssocArray(item) then continue for
+            if item.Type <> MediaItem.Type.Episode then continue for
+            seriesId = ItemKey(item)
+            if not trackedSeries.DoesExist(seriesId) or excludedSeries.DoesExist(seriesId) then continue for
+            episodePlayedAt = PlayedAt(item)
+            if episodePlayedAt = 0 then continue for
+            if not dates.DoesExist(seriesId) then dates[seriesId] = 0&
+            if episodePlayedAt > dates[seriesId] then dates[seriesId] = episodePlayedAt
+        end for
+        return dates
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.IsHidden
+    '---------------------------------------------------------------------------
+    function IsHidden(item as object, hidden as object, playbackDates as object, decisions = invalid as dynamic) as boolean
+        dismissalId = ItemKey(item)
+        if dismissalId = "" or not hidden.DoesExist(dismissalId) then return false
+        hideTime = hidden[dismissalId]
+        latestPlayback = playbackDates[dismissalId]
+        if latestPlayback = invalid then latestPlayback = PlayedAt(item)
+        isSuppressed = latestPlayback <= hideTime
+        if decisions <> invalid then decisions[dismissalId] = { hidden: isSuppressed, cutoff: hideTime, playback: latestPlayback }
+        return isSuppressed
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.Filter
+    '---------------------------------------------------------------------------
+    function Filter(items as dynamic, hidden as object, playbackDates as object, decisions = invalid as dynamic) as object
+        if items = invalid then return []
+        if hidden.Count() = 0 then return items
+        visibleItems = []
+        for each item in items
+            if not Arrays.IsAssocArray(item) then continue for
+            if not IsHidden(item, hidden, playbackDates, decisions) then visibleItems.Push(item)
+        end for
+        return visibleItems
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.SeriesNeedingActivity
+    '---------------------------------------------------------------------------
+    function SeriesNeedingActivity(resumeItems as dynamic, nextUpItems as dynamic, hidden as object, attempted as object) as object
+        seriesIds = {}
+        for each shelf in [{ items: resumeItems, hides: hidden.watching }, { items: nextUpItems, hides: hidden.nextUp }]
+            if shelf.items = invalid or shelf.hides.Count() = 0 then continue for
+            for each item in shelf.items
+                if not Arrays.IsAssocArray(item) then continue for
+                if item.Type <> MediaItem.Type.Episode then continue for
+                seriesId = ItemKey(item)
+                if seriesId = "" or not shelf.hides.DoesExist(seriesId) or attempted.DoesExist(seriesId) then continue for
+                seriesIds[seriesId] = true
+            end for
+        end for
+        return seriesIds.Keys()
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.Read
+    '---------------------------------------------------------------------------
+    function Read(document as dynamic) as object
+        if not Arrays.IsAssocArray(document) then return {}
+        preferences = document.CustomPrefs
+        if not Arrays.IsAssocArray(preferences) then return {}
+        return { watching: __ReadIds(preferences, WatchingPref), nextUp: __ReadIds(preferences, NextUpPref) }
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.ApplyHide
+    '---------------------------------------------------------------------------
+    function ApplyHide(document as dynamic, hidden as object, operation as object) as dynamic
+        if hidden.watching = invalid then return invalid
+        if operation.action = Action.HideBoth and hidden.nextUp = invalid then return invalid
+
+        changes = {}
+        changes.watching = __AddHide(hidden.watching, operation)
+        if changes.watching <> invalid then document.CustomPrefs.AddReplace(WatchingPref, Json.Serialize(changes.watching))
+        if operation.action = Action.HideBoth then
+            changes.nextUp = __AddHide(hidden.nextUp, operation)
+            if changes.nextUp <> invalid then document.CustomPrefs.AddReplace(NextUpPref, Json.Serialize(changes.nextUp))
+        end if
+        return changes
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.__AddHide
+    '---------------------------------------------------------------------------
+    function __AddHide(hidden as object, operation as object) as dynamic
+        dismissalId = operation.dismissalId
+        if hidden[dismissalId] = operation.playedAt then return invalid
+
+        updated = {}
+        updated.Append(hidden)
+        updated[dismissalId] = operation.playedAt
+        return updated
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.__ReadIds
+    '---------------------------------------------------------------------------
+    function __ReadIds(preferences as object, key as string) as dynamic
+        ids = {}
+        if not preferences.DoesExist(key) then return ids
+        value = preferences[key]
+        if GetInterface(value, "ifString") = invalid then return invalid
+        entries = ParseJson(value)
+        if not Arrays.IsAssocArray(entries) then return invalid
+        for each dismissalId in entries
+            storedTime = entries[dismissalId]
+            if not __IsTimestamp(storedTime) or Strings.Trim(dismissalId) = "" then return invalid
+            ids[dismissalId] = storedTime
+        end for
+        return ids
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeDismissals.__IsTimestamp
+    '---------------------------------------------------------------------------
+    function __IsTimestamp(value as dynamic) as boolean
+        valueType = Type(value)
+        if valueType = "Integer" or valueType = "roInt" or valueType = "LongInteger" or valueType = "roLongInteger" then return value >= 0
+        if valueType = "Float" or valueType = "roFloat" or valueType = "Double" or valueType = "roDouble" then return value >= 0
+        return false
+    end function
+
+end namespace

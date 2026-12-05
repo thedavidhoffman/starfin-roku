@@ -4,6 +4,7 @@ import { startAccountSelectionFixture } from '../support/account-selection-fixtu
 import { captureEvidence } from '../support/evidence.mjs';
 import { exitStarfin, relaunchStarfin, waitFor, waitForMainScene, waitForStartup } from '../support/lifecycle.mjs';
 import { categories, openSettings, selectRadioOption, closeAndSaveSettings } from '../support/settings.mjs';
+import { focusHomeItem } from '../support/remote-keys.mjs';
 
 const picker = '#startupAccountHost.0';
 const homePaths = new Set(['/userviews', '/items/latest', '/useritems/resume', '/shows/nextup']);
@@ -76,7 +77,9 @@ describe('Starfin startup account selection and switching', function () {
   beforeEach(async () => {
     const registry = await environment.odc.readRegistry();
     snapshot = Object.fromEntries(Object.entries(registry.values ?? {}).filter(([name]) => name.toUpperCase().startsWith('STARFIN_')));
-    for (const id of ['a', 'b']) Object.assign(fixture.state(id), { authStatus: 200, holdAuth: false, holdHome: false, approved: false });
+    for (const id of ['a', 'b']) Object.assign(fixture.state(id), {
+      authStatus: 200, holdAuth: false, holdHome: false, approved: false, homeDismissals: {}, resumeItems: [], resumeStatus: 200, homeDismissalWriteStatus: 200
+    });
   });
   afterEach(async () => {
     // Restore all Starfin sections, including any accounts created by sign-in.
@@ -141,6 +144,80 @@ describe('Starfin startup account selection and switching', function () {
     assert.ok(await value('#homePage.loadRequest') == null);
     fixture.release('a', 'auth');
     await ready();
+  });
+
+  it('loads distinct Home dismissal preferences for two accounts on one server', async () => {
+    const movie = { Id: 'fixture-movie', Name: 'Fixture Movie', Type: 'Movie', UserData: { PlaybackPositionTicks: 3000000000 } };
+    const visibleMovie = { ...movie, Id: 'fixture-visible-movie', Name: 'Visible Fixture Movie' };
+    Object.assign(fixture.state('a'), {
+      resumeItems: [movie, visibleMovie],
+      homeDismissals: { u0: { hiddenContinueWatching: JSON.stringify({ [movie.Id]: 0 }) } }
+    });
+    const watchingIds = async () => {
+      const count = await value('#shelvesGroup.getChildCount()');
+      for (let i = 0; i < count; i++) {
+        const row = `#shelvesGroup.${i}.rowContent`;
+        if (await value(`${row}.rowKey`) !== 'continueWatching') continue;
+        const size = await value(`${row}.getChildCount()`);
+        return Promise.all(Array.from({ length: size }, (_, index) => value(`${row}.${index}.raw.Id`)));
+      }
+      return [];
+    };
+
+    await seed([account(), account('a', 1)]);
+    await visible(picker);
+    await press('Select');
+    await ready();
+    const firstAccountIds = await waitFor(async () => {
+      const ids = await watchingIds();
+      return ids.includes(visibleMovie.Id) ? ids : false;
+    }, 'first account Continue Watching projected');
+    assert.ok(!firstAccountIds.includes(movie.Id), 'the first account hid the target movie');
+    assert.ok(fixture.requests.some(request => request.userId === 'u0'
+      && request.path === '/displaypreferences/00000000-0000-0000-0000-000000000000'));
+
+    await openSwitcher();
+    await press('Right');
+    const row = '#overlayHost.0.#accountRows';
+    await waitFor(async () => (await value(`${row}.rowItemFocused`))?.[1] === 1, 'second account focused');
+    await press('Select');
+    await waitFor(async () => await value('#authController.authenticatedSession.userId') === 'u1', 'second account authenticated');
+    await ready();
+    await waitFor(async () => (await watchingIds()).includes(movie.Id), 'movie available for the second account');
+  });
+
+  it('reopens sign-in when Continue Watching discovers an expired token', async () => {
+    fixture.state('a').resumeStatus = 401;
+
+    await seed([account()], false);
+    await visible('#login');
+
+    assert.ok(fixture.requests.some(request => request.method === 'GET' && request.path === '/useritems/resume'));
+    assert.equal(await value('#homePage.visible'), false);
+  });
+
+  it('reopens sign-in when a Home hide write discovers an expired token', async () => {
+    const movie = { Id: 'fixture-movie', Name: 'Fixture Movie', Type: 'Movie', UserData: { PlaybackPositionTicks: 3000000000 } };
+    Object.assign(fixture.state('a'), { resumeItems: [movie], homeDismissalWriteStatus: 401 });
+    await seed([account()], false);
+    await ready();
+    await focusHomeItem(environment, 'continueWatching', movie.Id);
+    await press('Info');
+    const dialog = '#overlayHost.0';
+    const list = `${dialog}.#optionList`;
+    await waitFor(async () => await value(`${dialog}.subtype()`) === 'MediaActionsDialog'
+      && await focused(list), 'Home Options menu');
+    assert.equal(await value(`${dialog}.options.2.label`), 'Hide from Continue Watching');
+    for (let attempt = 0; attempt < 3 && await value(`${list}.itemFocused`) !== 2; attempt++) {
+      await press('Down');
+    }
+    await waitFor(async () => await value(`${list}.itemFocused`) === 2, 'hide action focused');
+    await press('Select');
+
+    await visible('#login');
+    assert.ok(fixture.requests.some(request => request.method === 'POST' && request.userId === 'u0'
+      && request.path === '/displaypreferences/00000000-0000-0000-0000-000000000000'));
+    assert.equal(await value('#homePage.visible'), false);
   });
 
   it('scrolls six horizontal startup accounts and returns from the footer', async function () {

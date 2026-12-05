@@ -25,22 +25,20 @@ while Recently Added retains its background-loading behavior after initial loadi
 refreshes replace the pending work again; superseded responses remain ineligible
 to commit.
 
-Each task receives `homeQueryId` and `homeSessionKey` in its private request
-snapshot. Response handlers verify the task is still the action's owned node and
-that both values match current Home state. Stale success and failure responses
-therefore cannot render data, clear the spinner, publish an error, or complete a
-newer blocking refresh. The account key is preferred as session identity, with
-normalized server and user ID used when no account key is available.
+HomePage verifies the owned task node, query ID, and session key for its requests.
+HomeWatchingController accepts responses from the task nodes it currently owns
+and replaces those nodes when a watching refresh or account change supersedes
+them. Stale responses cannot render rows or settle newer work.
 
 Core task nodes retain their established IDs while the completed refresh is
 visible so device automation can inspect their terminal states. They are
 detached when superseded. Per-library Latest Media tasks are detached as each
 response completes.
 
-Home and Live TV attach dynamically created tasks beneath their owning page and
-publish the task through `taskCreated`. MainScene observes that event and adds
+Home and Live TV publish dynamically created tasks through `taskCreated`.
+HomePage forwards this event for tasks owned by its watching controller. MainScene observes that event and adds
 the standard authentication-response observer before the task runs. A 401 from
-a dynamic Latest Media or Live TV schedule request therefore expires only the
+a watching, dynamic Latest Media, or Live TV schedule request therefore expires only the
 matching active account through the same path as declarative task nodes.
 
 ## Focus during refreshes
@@ -86,11 +84,11 @@ completion only if Home still owns it. Opening Settings during that refresh leav
 Settings focused when the final response arrives. Explicit navigation back to Home
 continues to use `focusHome`.
 
-Home owns refresh requirements, mutation revisions, and account-scoped raw section
-items. MainScene forwards navigation and normalized changes; it no longer owns a
-playback-row dirty flag. Successful watched, favorite, and playback changes update
-every retained occurrence, including Recently Added. Next Up is a derived view of
-its unfiltered section and Continue Watching, rather than a separately writable cache.
+HomePage owns refresh requirements, mutation revisions, and raw section items for
+its shelves. It forwards the same normalized media changes to HomeWatchingController,
+which owns those responsibilities for the watching shelves. Successful watched,
+favorite, and playback changes update retained cards, including Recently Added.
+Next Up is derived from its raw response and Continue Watching.
 
 Each section request captures the current mutation revision. Completion acknowledges
 only that revision, so changes made after launch remain pending. Older snapshots
@@ -247,8 +245,9 @@ Audiobook bookmarks must fall within the server-configured resume thresholds.
 
 When combining is enabled, recent played episode history participates in the same
 revision, task correlation and refresh completion lifecycle as the video shelves.
-HomePage projects its separate raw datasets through HomeWatching into the existing
-Continue Watching shelf. See [Combined Home Watching Row](combined-home-watching.md)
+HomeWatchingController builds the watching rows from its raw datasets and publishes
+the finished `ContentNode`s to HomePage. HomePage uses the controller's loading
+status alongside its other sections. See [Combined Home Watching Row](combined-home-watching.md)
 for ordering, failure behavior and mode-switch focus restoration.
 
 ### Canonical return focus

@@ -1,0 +1,158 @@
+namespace tests
+
+    @suite("Home watching dismissals")
+    class HomeDismissalsTests extends rooibos.BaseTestSuite
+
+        @describe("Home projection")
+
+        @it("keeps a movie hidden when its resume progress predates the hide")
+        function _()
+            movie = { Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:00Z", PlaybackPositionTicks: 3000000000& } }
+            hidden = { movie: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00.100Z") }
+
+            m.assertEqual(HomeDismissals.Filter([movie], hidden, {}), [])
+            m.assertEqual(movie.UserData.PlaybackPositionTicks, 3000000000&)
+        end function
+
+        @it("shows a resumable movie when Jellyfin records later playback in the same second")
+        function _()
+            movie = { Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:00.2000000Z" } }
+            hidden = { movie: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00.100Z") }
+
+            m.assertEqual(HomeDismissals.Filter([movie], hidden, {}), [movie])
+            m.assertTrue(hidden.DoesExist("movie"))
+        end function
+
+        @it("keeps a hide when the server playback timestamp matches it")
+        function _()
+            movie = { Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:00.100Z" } }
+            hidden = { movie: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00.100Z") }
+
+            m.assertEqual(HomeDismissals.Filter([movie], hidden, {}), [])
+        end function
+
+        @it("shows an unplayed Next Up card once another episode in that series has newer activity")
+        function _()
+            upcoming = { Id: "episode-2", Type: "Episode", SeriesId: "series" }
+            hidden = { series: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z") }
+            activity = { series: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:01:00Z") }
+
+            m.assertEqual(HomeDismissals.Filter([upcoming], hidden, activity), [upcoming])
+        end function
+
+        @it("keeps a series hidden when the later activity belongs to a different series")
+        function _()
+            upcoming = { Id: "episode-2", Type: "Episode", SeriesId: "series" }
+            hidden = { series: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z") }
+            activity = { anotherSeries: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:01:00Z") }
+
+            m.assertEqual(HomeDismissals.Filter([upcoming], hidden, activity), [])
+        end function
+
+        @describe("Series activity selection")
+
+        @it("uses the newest resume date for a tracked series")
+        function _()
+            newer = { Id: "episode-2", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:01:00Z" } }
+            older = { Id: "episode-1", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:00:00Z" } }
+
+            dates = HomeDismissals.ResumeSeriesDates([newer, older], { series: true })
+
+            m.assertEqual(dates, { series: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:01:00Z") })
+        end function
+
+        @it("skips a resumable episode without a recorded playback date")
+        function _()
+            episode = { Id: "episode", Type: "Episode", SeriesId: "series", UserData: {} }
+
+            dates = HomeDismissals.ResumeSeriesDates([episode], { series: true })
+
+            m.assertEqual(dates, {})
+        end function
+
+        @it("returns a single series ID when the series is hidden on both shelves")
+        function _()
+            resumeEpisode = { Id: "episode-1", Type: "Episode", SeriesId: "series" }
+            nextEpisode = { Id: "episode-2", Type: "Episode", SeriesId: "series" }
+            hidden = { watching: { series: 0& }, nextUp: { series: 0& } }
+            attempted = {}
+
+            seriesIds = HomeDismissals.SeriesNeedingActivity([resumeEpisode], [nextEpisode], hidden, attempted)
+
+            m.assertEqual(seriesIds, ["series"])
+            m.assertEqual(attempted, {})
+        end function
+
+        @it("skips series already attempted during the refresh")
+        function _()
+            episode = { Id: "episode", Type: "Episode", SeriesId: "series" }
+            hidden = { watching: {}, nextUp: { series: 1000& } }
+
+            seriesIds = HomeDismissals.SeriesNeedingActivity(invalid, [episode], hidden, { series: true })
+
+            m.assertEqual(seriesIds, [])
+        end function
+
+        @it("checks a hide only against the raw items from its own shelf")
+        function _()
+            episode = { Id: "episode", Type: "Episode", SeriesId: "series" }
+            hidden = { watching: { series: 1000& }, nextUp: {} }
+
+            seriesIds = HomeDismissals.SeriesNeedingActivity(invalid, [episode], hidden, {})
+
+            m.assertEqual(seriesIds, [])
+        end function
+
+        @it("skips hidden movies because their playback dates come from the resume shelf")
+        function _()
+            movie = { Id: "movie", Type: "Movie" }
+            hidden = { watching: { movie: 1000& }, nextUp: {} }
+
+            seriesIds = HomeDismissals.SeriesNeedingActivity([movie], invalid, hidden, {})
+
+            m.assertEqual(seriesIds, [])
+        end function
+
+        @describe("Preference updates")
+
+        @it("saves a two-shelf hide without changing the confirmed maps or unrelated preferences")
+        function _()
+            document = { CustomPrefs: { other: "retain" } }
+            confirmed = HomeDismissals.Read(document)
+            operation = { action: "HideFromNextUpAndContinueWatching", dismissalId: "series", playedAt: 1234& }
+
+            changes = HomeDismissals.ApplyHide(document, confirmed, operation)
+
+            m.assertEqual(confirmed.watching, {})
+            m.assertEqual(confirmed.nextUp, {})
+            m.assertEqual(changes.watching.series, 1234&)
+            m.assertEqual(changes.nextUp.series, 1234&)
+            m.assertEqual(document.CustomPrefs.other, "retain")
+        end function
+
+        @it("uses the current playback cutoff when hiding again after history was cleared")
+        function _()
+            document = { CustomPrefs: { hiddenContinueWatching: Json.Serialize({ movie: 2000& }) } }
+            confirmed = HomeDismissals.Read(document)
+
+            changes = HomeDismissals.ApplyHide(document, confirmed, { action: "HideFromContinueWatching", dismissalId: "movie", playedAt: 0& })
+
+            m.assertEqual(changes.watching.movie, 0&)
+            m.assertEqual(ParseJson(document.CustomPrefs.hiddenContinueWatching).movie, 0&)
+        end function
+
+        @it("leaves both shelves alone when a two-shelf hide encounters one malformed preference")
+        function _()
+            document = { CustomPrefs: { hiddenContinueWatching: "{}", hiddenNextUp: "malformed" } }
+            confirmed = HomeDismissals.Read(document)
+
+            changes = HomeDismissals.ApplyHide(document, confirmed, { action: "HideFromNextUpAndContinueWatching", dismissalId: "series", playedAt: 1234& })
+
+            m.assertInvalid(changes)
+            m.assertEqual(document.CustomPrefs.hiddenContinueWatching, "{}")
+            m.assertEqual(document.CustomPrefs.hiddenNextUp, "malformed")
+        end function
+
+    end class
+
+end namespace

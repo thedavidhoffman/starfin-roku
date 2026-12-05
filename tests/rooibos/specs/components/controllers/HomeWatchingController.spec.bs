@@ -1,0 +1,161 @@
+namespace tests
+
+    @SGNode("HomeWatchingController")
+    @suite("Home watching shelf data")
+    class HomeWatchingControllerTests extends rooibos.BaseTestSuite
+
+        @describe("Watching shelf data and hide actions")
+
+        @it("applies the shared playback cutoff to both separate shelves")
+        function _()
+            movie = { Id: "movie", Type: "Movie" }
+            episode = { Id: "upcoming", Type: "Episode", SeriesId: "series" }
+            hidden = { watching: { movie: 1500& }, nextUp: { series: 1000& } }
+
+            'bs:disable-next-line 1140
+            projection = buildShelfData([movie], [episode], [], false, hidden, { movie: 1500&, series: 1001& })
+
+            m.assertEqual(projection.watching, [])
+            m.assertEqual(projection.nextUp, [episode])
+        end function
+
+        @it("uses newer resume evidence for the whole series before its first lookup")
+        function _()
+            earlier = { Id: "earlier", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T11:59:00Z" } }
+            replay = { Id: "replay", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:01:00Z" } }
+            cutoff = DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z")
+            hidden = { watching: { series: cutoff }, nextUp: {} }
+
+            'bs:disable-next-line 1140
+            projection = buildShelfData([earlier, replay], [], [], false, hidden, {})
+
+            m.assertEqual(projection.watching, [earlier, replay])
+        end function
+
+        @it("uses a confirmed history reset over playback dates from an earlier resume snapshot")
+        function _()
+            episode = { Id: "replay", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:01:00Z" } }
+            cutoff = DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z")
+            hidden = { watching: { series: cutoff }, nextUp: {} }
+
+            'bs:disable-next-line 1140
+            projection = buildShelfData([episode], [], [], false, hidden, { series: 0& })
+
+            m.assertEqual(projection.watching, [])
+        end function
+
+        @it("offers both combined-row actions for a series represented by both sources")
+        function _()
+            running = { Id: "running", Type: "Episode", SeriesId: "series" }
+            upcoming = { Id: "upcoming", Type: "Episode", SeriesId: "series" }
+            'bs:disable-next-line 1140
+            projection = buildShelfData([running], [upcoming], [], true, { watching: {}, nextUp: {} }, {})
+
+            'bs:disable-next-line 1140
+            actions = getHideActions(projection, "continueWatching", running)
+
+            m.assertEqual(projection.watching, [running])
+            m.assertEqual(actions, ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"])
+        end function
+
+        @it("omits the two-shelf action when Next Up is already hidden")
+        function _()
+            running = { Id: "running", Type: "Episode", SeriesId: "series" }
+            upcoming = { Id: "upcoming", Type: "Episode", SeriesId: "series" }
+            'bs:disable-next-line 1140
+            projection = buildShelfData([running], [upcoming], [], true, { watching: {}, nextUp: { series: 1500& } }, {})
+
+            'bs:disable-next-line 1140
+            m.assertEqual(getHideActions(projection, "continueWatching", running), ["HideFromContinueWatching"])
+        end function
+
+        @describe("recency ordering")
+
+        @it("interleaves recent series ahead of older resumed movies")
+        function _()
+            movie = { Id: "movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            episode = { Id: "next", SeriesId: "series" }
+            history = [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
+
+            'bs:disable-next-line 1140
+            result = orderCombined([movie], [episode], history)
+
+            m.assertEqual(result, [episode, movie])
+        end function
+
+        @it("prefers the Next Up item date over series history")
+        function _()
+            episode = { Id: "next", SeriesId: "s", UserData: { LastPlayedDate: "2026-11-09T12:00:00Z" } }
+            movie = { Id: "movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            'bs:disable-next-line 1140
+            result = orderCombined([movie], [episode], [{ SeriesId: "s", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }])
+            m.assertEqual(result, [movie, episode])
+        end function
+
+        @it("uses the latest series date regardless of history ordering")
+        function _()
+            nextItem = { Id: "next", SeriesId: "s" }
+            movie = { Id: "movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            history = [{ SeriesId: "s", UserData: { LastPlayedDate: "2026-11-09T12:00:00Z" } }, { SeriesId: "s", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
+            'bs:disable-next-line 1140
+            m.assertEqual(orderCombined([movie], [nextItem], history), [nextItem, movie])
+        end function
+
+        @it("keeps source order for equal dates")
+        function _()
+            a = { Id: "a", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            b = { Id: "b", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            c = { Id: "c", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            'bs:disable-next-line 1140
+            m.assertEqual(orderCombined([a, b], [c], []), [a, b, c])
+        end function
+
+        @it("puts undated items last in source order")
+        function _()
+            a = { Id: "a" }
+            b = { Id: "b", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }
+            c = { Id: "c" }
+            'bs:disable-next-line 1140
+            m.assertEqual(orderCombined([a, b], [c], []), [b, a, c])
+        end function
+
+        @it("suppresses an identical Next Up item")
+        function _()
+            a = { Id: "a" }
+            'bs:disable-next-line 1140
+            m.assertEqual(filterNextUp([a], [{ Id: "a" }]), [])
+        end function
+
+        @it("suppresses Next Up from a resumable series")
+        function _()
+            a = { Id: "a", SeriesId: "s" }
+            'bs:disable-next-line 1140
+            m.assertEqual(filterNextUp([a], [{ Id: "b", SeriesId: "s" }]), [])
+        end function
+
+        @it("accepts empty shelves and absent history")
+        function _()
+            'bs:disable-next-line 1140
+            m.assertEqual(orderCombined([], [], invalid), [])
+        end function
+
+        @it("does not modify source arrays or infer dates into API objects")
+        function _()
+            a = { Id: "a" }
+            b = { Id: "b", SeriesId: "s", UserData: {} }
+            resumeItems = [a]
+            nextItems = [b]
+            history = [{ SeriesId: "s", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
+
+            'bs:disable-next-line 1140
+            result = orderCombined(resumeItems, nextItems, history)
+
+            m.assertEqual(result, [b, a])
+            m.assertEqual(resumeItems, [a])
+            m.assertEqual(nextItems, [b])
+            m.assertEqual(b.UserData, {})
+        end function
+
+    end class
+
+end namespace

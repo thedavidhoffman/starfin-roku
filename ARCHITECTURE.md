@@ -621,12 +621,11 @@ The timed fallback remains manual. See [Next Item Playback](.docs/feature/next-i
 
 ## Home reconciliation and audio reporting
 
-HomePage owns canonical raw section items, mutation revisions, per-section refresh
-requirements, activation state, and completion sequencing. MainScene routes normalized
-media changes and activation/deactivation; it does not acknowledge Home refreshes or
-maintain a competing dirty flag. HomeShelf owns presentation and item focus only.
-Home-local reconciliation coordinates requests and projection; HomeRefresh supplies
-pure revision bookkeeping. Successful older requests cannot acknowledge newer changes.
+HomePage owns page-wide activation and completion sequencing, plus raw items and
+refresh bookkeeping for its other shelves. HomeWatchingController owns the watching
+requests and reconciliation. Each owner uses HomeRefresh to track revisions and
+reconcile newer media changes into responses. MainScene routes normalized media
+changes and activation events. HomeShelf owns presentation and item focus.
 
 AudioPlayer owns track selection and player observations. The scene-lifetime
 AudioPlaybackReporter owns ordered audio reporting and terminal retry independently
@@ -656,11 +655,12 @@ uses an independent preview.
 
 ### Combined Home watching row
 
-HomePage owns separate Continue Watching, Next Up and recent episode history data.
-HomeWatching provides pure deduplication and stable recency ordering; it never
-mutates API data. RecentPlayedEpisodesTask owns the optional history API request,
-using Home's existing correlated refresh lifecycle. The combined presentation
-reuses HomeShelf. The Home-local HomeFocus helper captures, resolves and restores
+One HomeWatchingController child owns Continue Watching, Next Up, recent episode
+history, and hide preferences. It publishes finished row ContentNodes to HomePage,
+which attaches them to shelves and observes the controller's loading status. Both
+use HomeRowContent to build cards consistently. The controller
+uses RecentPlayedEpisodesTask when the resolved layout combines the two shelves.
+Both presentations reuse HomeShelf. The Home-local HomeFocus helper captures, resolves and restores
 one pending return target across playback and row reconciliation; live native
 shelf focus supersedes deferred state. Source-aware projection retains unaffected
 shelf content in separate mode. SettingsContent owns the lazy Home panel, which

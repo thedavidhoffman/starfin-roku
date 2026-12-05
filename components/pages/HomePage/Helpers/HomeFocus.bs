@@ -25,7 +25,11 @@ sub captureHomeFocus(rowKey = "" as string, itemId = "" as string)
     if selectedShelf = invalid then return
     item = selectedShelf.callFunc("getFocusedItem")
     if item = invalid then return
-    m.homeState.focus.returnTarget = { rowKey: Strings.ToString(selectedShelf.rowContent.rowKey), itemId: Strings.ToString(item.Id) }
+    row = selectedShelf.rowContent
+    shelfKey = Strings.ToString(row.rowKey)
+    target = { rowKey: shelfKey, itemId: Strings.ToString(item.Id) }
+    if shelfKey = HomeLayout.Section.Watching or shelfKey = HomeLayout.Section.NextUp then target.previousRow = row
+    m.homeState.focus.returnTarget = target
 end sub
 
 '-------------------------------------------------------------------------------
@@ -36,21 +40,50 @@ function resolveHomeFocus() as object
     target = m.homeState.focus.returnTarget
     if target <> invalid then
         ' Search only the original row and its alternate watching presentation.
-        watching = target.rowKey = "continueWatching" or target.rowKey = "nextUp"
+        watching = target.rowKey = HomeLayout.Section.Watching or target.rowKey = HomeLayout.Section.NextUp
+        matchingRow = invalid
         for i = 0 to m.homeState.shelfNodes.Count() - 1
             row = m.homeState.shelfNodes[i].rowContent
             sameRow = row.rowKey = target.rowKey
-            if sameRow then result.index = i
-            if sameRow or (watching and (row.rowKey = "continueWatching" or row.rowKey = "nextUp")) then
+            if sameRow then
+                result.index = i
+                matchingRow = row
+            end if
+            if sameRow or (watching and (row.rowKey = HomeLayout.Section.Watching or row.rowKey = HomeLayout.Section.NextUp)) then
                 for each child in row.getChildren(-1, 0)
                     if Strings.ToString(child.raw.Id) = target.itemId then return { index: i, itemId: target.itemId }
                 end for
             end if
         end for
+        if target.previousRow <> invalid and matchingRow <> invalid then
+            result.itemId = getSurvivingHomeFocusItem(target.previousRow, matchingRow, target.itemId)
+        end if
     end if
     if result.index >= m.homeState.shelfNodes.Count() then result.index = m.homeState.shelfNodes.Count() - 1
     if result.index < 0 then result.index = 0
     return result
+end function
+
+'-------------------------------------------------------------------------------
+' getSurvivingHomeFocusItem
+'-------------------------------------------------------------------------------
+function getSurvivingHomeFocusItem(previousRow as object, row as object, selectedId as string) as string
+    surviving = {}
+    for each card in row.getChildren(-1, 0)
+        surviving[Strings.ToString(card.raw.Id)] = true
+    end for
+    previousId = ""
+    passedSelection = false
+    for each card in previousRow.getChildren(-1, 0)
+        itemId = Strings.ToString(card.raw.Id)
+        if itemId = selectedId then
+            passedSelection = true
+        else if surviving.DoesExist(itemId) then
+            if passedSelection then return itemId
+            previousId = itemId
+        end if
+    end for
+    return previousId
 end function
 
 '-------------------------------------------------------------------------------

@@ -18,7 +18,7 @@ The artwork card starts at y=264, preserving a 16px gap between cards.
 
 ## Ordering
 
-HomeWatching is a pure source helper. It excludes Next Up items whose item ID or
+The controller's shelf calculation excludes Next Up items whose item ID or
 series ID is already represented by Continue Watching, then orders the remaining
 items by descending viewing recency. Resumable items use their own LastPlayedDate.
 Next Up uses its own date when present, otherwise its series' newest played episode
@@ -33,15 +33,17 @@ no inferred date. No combined-row cap is added to the existing source limits.
 
 ## Ownership and refresh
 
-HomePage retains separate canonical source datasets and current-session history.
-One projection path renders separate or combined shelves. In separate mode, a
-Next Up response replaces only Next Up; a Continue Watching response also updates
-Next Up filtering. Mode changes update both presentations, while history changes
+HomeWatchingController retains separate source lists, current-session history,
+and hide state. It publishes finished row `ContentNode`s by reference. HomePage
+attaches those nodes to `HomeShelf` and keeps page-level focus. The controller
+and HomePage share the card builder for artwork and metadata.
+In separate mode, a Next Up response replaces only Next Up. A Continue Watching
+response also updates Next Up filtering. Mode changes update both presentations, while history changes
 only affect the combined presentation. Unaffected shelf content is retained.
-History uses Home's
-existing task ownership, query/session correlation and revision tracking; it is
-requested only when combining is effective for the resolved Jellyfin layout. Video progress/watched changes refresh history
-alongside both video sources. Older requests cannot acknowledge newer changes.
+The controller correlates history responses with its current tasks and revisions.
+It requests history when combining is effective for the resolved Jellyfin layout.
+Video progress and watched changes refresh history alongside both video sources.
+Older requests cannot acknowledge newer changes.
 
 Enabling combines retained data immediately and requests history when both sections
 are enabled in the resolved Jellyfin layout. Disabling cancels
@@ -64,7 +66,7 @@ the existing startup focus choice.
 
 ## Coverage and verification
 
-Helper specs cover recency, series inference, duplicates, ties, missing dates and
+Controller specs cover recency, series inference, duplicates, ties, missing dates and
 input immutability. Component specs cover settings persistence/navigation, source
 arrival orders, mode changes, focus, history failures, session changes, stale work
 and playback-driven refresh. Task specs cover request parameters and responses.

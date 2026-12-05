@@ -1,0 +1,220 @@
+import "pkg:/source/Array.bs"
+import "pkg:/source/Format.bs"
+import "pkg:/source/ItemImage.bs"
+import "pkg:/source/JellyfinImage.bs"
+import "pkg:/source/MediaCardContent.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/VideoCardPresentation.bs"
+import "pkg:/source/home-helpers/HomeEpisodeImages.bs"
+import "pkg:/source/home-helpers/HomeLayout.bs"
+
+namespace HomeRowContent
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.Build
+    '---------------------------------------------------------------------------
+    function Build(rowKey as string, title as string, items as object, server as string, episodeImageMode as string, isHomeMediaRow = false as boolean) as object
+        row = CreateObject("roSGNode", "ContentNode")
+        row.title = title
+        row.AddFields({ rowKey: rowKey })
+        imageAspect = GetImageAspect(rowKey)
+
+        for each item in items
+            if not Arrays.IsAssocArray(item) then continue for
+
+            child = row.createChild("ContentNode")
+            imageUrl = __GetItemImageUrl(rowKey, item, imageAspect, server, episodeImageMode)
+            child.HDPosterUrl = imageUrl
+            fields = {
+                imageAspect: imageAspect
+                logoOverlayUrl: __GetLogoOverlayUrl(rowKey, item, imageUrl, imageAspect, server, episodeImageMode)
+                raw: item
+            }
+            rawVideo = LCase(Strings.ToString(item.Type)) = "video"
+            if isHomeMediaRow then fields.tracksPlaybackProgress = rawVideo
+            if isHomeMediaRow or rawVideo then fields.showWatchedIndicator = false
+            child.AddFields(MediaCardContent.Build(item, rowKey <> HomeLayout.Section.Libraries))
+            child.AddFields(fields)
+        end for
+        return row
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.UpdateArtwork
+    '---------------------------------------------------------------------------
+    sub UpdateArtwork(card as object, rowKey as string, server as string, episodeImageMode as string)
+        item = card.raw
+        imageAspect = GetImageAspect(rowKey)
+        imageUrl = __GetItemImageUrl(rowKey, item, imageAspect, server, episodeImageMode)
+        card.setFields({
+            HDPosterUrl: imageUrl
+            logoOverlayUrl: __GetLogoOverlayUrl(rowKey, item, imageUrl, imageAspect, server, episodeImageMode)
+        })
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.GetImageAspect
+    '---------------------------------------------------------------------------
+    function GetImageAspect(rowKey as string) as string
+        if rowKey = HomeLayout.Section.Libraries or rowKey = HomeLayout.Section.Watching or rowKey = HomeLayout.Section.NextUp then return VideoCardPresentation.Type.Thumbnail
+        return VideoCardPresentation.Type.Poster
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetItemImageUrl
+    '---------------------------------------------------------------------------
+    function __GetItemImageUrl(key as string, item as dynamic, imageAspect as string, server as string, episodeImageMode as string) as string
+        if key = HomeLayout.Section.Watching or key = HomeLayout.Section.NextUp then
+            imageUrl = __GetResumeImageUrl(item, imageAspect, server, episodeImageMode)
+            if imageUrl <> "" then return imageUrl
+        end if
+
+        return __GetFallbackImageUrl(item, imageAspect, server)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetLogoOverlayUrl
+    '---------------------------------------------------------------------------
+    function __GetLogoOverlayUrl(key as string, item as dynamic, imageUrl as string, imageAspect as string, server as string, episodeImageMode as string) as string
+        if episodeImageMode <> HomeEpisodeImages.Mode.WithLogo then return ""
+        if key <> HomeLayout.Section.Watching and key <> HomeLayout.Section.NextUp then return ""
+        if not Arrays.IsAssocArray(item) or imageUrl = "" then return ""
+        if LCase(Format.FirstNonEmpty([item.Type], "")) <> "episode" then return ""
+
+        imageSize = __GetImageSize(imageAspect)
+        episodeUrl = ItemImage.GetUrl(server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
+        ' Match the selected artwork so series fallbacks never receive an overlay.
+        if episodeUrl = "" or imageUrl <> episodeUrl then return ""
+
+        logoId = Strings.ToString(item.ParentLogoItemId)
+        logoTag = Strings.ToString(item.ParentLogoImageTag)
+        if logoId = "" or logoTag = "" then return ""
+        return Url.BuildImageUrl(server, logoId, JellyfinImage.Type.Logo, logoTag, 300, 150, { format: "Png" })
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetResumeImageUrl
+    '---------------------------------------------------------------------------
+    function __GetResumeImageUrl(item as dynamic, imageAspect as string, server as string, episodeImageMode as string) as string
+        if Arrays.IsAssocArray(item) = false then return ""
+
+        itemType = LCase(Format.FirstNonEmpty([item.Type], ""))
+        if itemType = "episode" then
+            if episodeImageMode <> HomeEpisodeImages.Mode.Series then
+                imageSize = __GetImageSize(imageAspect)
+                imageUrl = ItemImage.GetUrl(server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
+                if imageUrl <> "" then return imageUrl
+            end if
+            return __GetSeriesThumbnailUrl(item, imageAspect, server)
+        end if
+        if itemType = "movie" or itemType = "video" then return __GetMovieThumbnailUrl(item, imageAspect, server)
+
+        return ""
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetMovieThumbnailUrl
+    '---------------------------------------------------------------------------
+    function __GetMovieThumbnailUrl(item as dynamic, imageAspect as string, server as string) as string
+        imageSize = __GetImageSize(imageAspect)
+        if server = "" then return ""
+
+        imageUrl = ItemImage.GetUrl(server, item, JellyfinImage.Type.Thumb, imageSize.width, imageSize.height)
+        if imageUrl <> "" then return imageUrl
+
+        imageUrl = ItemImage.GetUrl(server, item, JellyfinImage.Type.Backdrop, imageSize.width, imageSize.height)
+        if imageUrl <> "" then return imageUrl
+
+        return ItemImage.GetUrl(server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetSeriesThumbnailUrl
+    '---------------------------------------------------------------------------
+    function __GetSeriesThumbnailUrl(item as dynamic, imageAspect as string, server as string) as string
+        imageSize = __GetImageSize(imageAspect)
+        if server = "" then return ""
+
+        parentThumbId = Format.FirstNonEmpty([item.ParentThumbItemId, item.ParentThumbImageItemId], "")
+        parentThumbTag = Format.FirstNonEmpty([item.ParentThumbImageTag], "")
+        if parentThumbId <> "" and parentThumbTag <> "" then return Url.BuildImageUrl(server, parentThumbId, JellyfinImage.Type.Thumb, parentThumbTag, imageSize.width, imageSize.height)
+
+        seriesId = Format.FirstNonEmpty([item.SeriesId], "")
+        seriesThumbTag = Format.FirstNonEmpty([item.SeriesThumbImageTag], "")
+        if seriesId <> "" and seriesThumbTag <> "" then return Url.BuildImageUrl(server, seriesId, JellyfinImage.Type.Thumb, seriesThumbTag, imageSize.width, imageSize.height)
+
+        parentBackdropId = Format.FirstNonEmpty([item.ParentBackdropItemId], "")
+        parentBackdropTag = __GetParentBackdropImageTag(item)
+        if parentBackdropId <> "" and parentBackdropTag <> "" then return Url.BuildImageUrl(server, parentBackdropId, JellyfinImage.Type.Backdrop, parentBackdropTag, imageSize.width, imageSize.height)
+
+        seriesPrimaryTag = Format.FirstNonEmpty([item.SeriesPrimaryImageTag], "")
+        if seriesId <> "" and seriesPrimaryTag <> "" then return Url.BuildImageUrl(server, seriesId, JellyfinImage.Type.Primary, seriesPrimaryTag, imageSize.width, imageSize.height)
+
+        return ""
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetFallbackImageUrl
+    '---------------------------------------------------------------------------
+    function __GetFallbackImageUrl(item as dynamic, imageAspect as string, server as string) as string
+        if Arrays.IsAssocArray(item) = false then return ""
+
+        if imageAspect = VideoCardPresentation.Type.Poster and LCase(Format.FirstNonEmpty([item.Type], "")) = "episode" then
+            imageUrl = __GetEpisodePosterUrl(item, imageAspect, server)
+            if imageUrl <> "" then return imageUrl
+        end if
+
+        directUrl = Format.FirstNonEmpty([item.ImageURL, item.ImageUrl, item.PrimaryImageUrl], "")
+        if directUrl <> "" then return directUrl
+
+        imageSize = __GetImageSize(imageAspect)
+        if server = "" then return ""
+
+        imageUrl = ItemImage.GetUrl(server, item, JellyfinImage.Type.Primary, imageSize.width, imageSize.height)
+        if imageUrl <> "" then return imageUrl
+
+        parentThumbId = Format.FirstNonEmpty([item.ParentThumbItemId, item.ParentThumbImageItemId], "")
+        parentThumbTag = Format.FirstNonEmpty([item.ParentThumbImageTag], "")
+        if parentThumbId <> "" and parentThumbTag <> "" then return Url.BuildImageUrl(server, parentThumbId, JellyfinImage.Type.Thumb, parentThumbTag, imageSize.width, imageSize.height)
+
+        seriesId = Format.FirstNonEmpty([item.SeriesId], "")
+        seriesTag = Format.FirstNonEmpty([item.SeriesPrimaryImageTag], "")
+        if seriesId <> "" and seriesTag <> "" then return Url.BuildImageUrl(server, seriesId, JellyfinImage.Type.Primary, seriesTag, imageSize.width, imageSize.height)
+
+        return ""
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetEpisodePosterUrl
+    '---------------------------------------------------------------------------
+    function __GetEpisodePosterUrl(item as dynamic, imageAspect as string, server as string) as string
+        imageSize = __GetImageSize(imageAspect)
+        if server = "" then return ""
+
+        seriesId = Format.FirstNonEmpty([item.SeriesId], "")
+        seriesTag = Format.FirstNonEmpty([item.SeriesPrimaryImageTag], "")
+        if seriesId <> "" and seriesTag <> "" then return Url.BuildImageUrl(server, seriesId, JellyfinImage.Type.Primary, seriesTag, imageSize.width, imageSize.height)
+
+        return ""
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetParentBackdropImageTag
+    '---------------------------------------------------------------------------
+    function __GetParentBackdropImageTag(item as dynamic) as string
+        if item = invalid then return ""
+        if item.ParentBackdropImageTags = invalid or item.ParentBackdropImageTags.Count() = 0 then return ""
+
+        return Format.FirstNonEmpty([item.ParentBackdropImageTags[0]], "")
+    end function
+
+    '---------------------------------------------------------------------------
+    ' HomeRowContent.__GetImageSize
+    '---------------------------------------------------------------------------
+    function __GetImageSize(imageAspect as string) as object
+        if imageAspect = VideoCardPresentation.Type.Thumbnail then return { width: 441, height: 249 }
+        return { width: 252, height: 378 }
+    end function
+
+end namespace

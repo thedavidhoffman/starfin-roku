@@ -1,0 +1,59 @@
+import "pkg:/source/Array.bs"
+import "pkg:/source/Encode.bs"
+import "pkg:/source/Json.bs"
+import "pkg:/source/RequestFailure.bs"
+import "pkg:/source/TaskRequest.bs"
+import "pkg:/source/TaskResponse.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+
+' Reads and writes Jellyfin /DisplayPreferences documents scoped by user, client,
+' and preference ID. Features can store server-backed settings as string values
+' in the document's CustomPrefs property bag. Each caller owns its keys and value
+' formats and supplies the complete document when saving.
+
+'-------------------------------------------------------------------------------
+' readPreferences
+'-------------------------------------------------------------------------------
+sub readPreferences()
+    response = requestPreferences("GET")
+    if response.ok = true and not Arrays.IsAssocArray(response.payload) then response = TaskResponse.Failure(invalid, "GET")
+    m.top.response = response
+end sub
+
+'-------------------------------------------------------------------------------
+' writePreferences
+'-------------------------------------------------------------------------------
+sub writePreferences()
+    request = m.top.request
+    document = invalid
+    if request <> invalid then document = request.document
+    if not Arrays.IsAssocArray(document) then
+        m.top.response = { ok: false, action: "POST", failureKind: RequestFailure.Kind.InvalidRequest }
+        return
+    end if
+    m.top.response = requestPreferences("POST", document)
+end sub
+
+'-------------------------------------------------------------------------------
+' requestPreferences
+'-------------------------------------------------------------------------------
+function requestPreferences(method as string, document = invalid as dynamic) as object
+    request = m.top.request
+    try
+        failure = TaskRequest.ValidateRequest(request, method, ["userId", "client", "preferenceId"])
+        if failure <> invalid then return failure
+
+        body = invalid
+        if document <> invalid then body = Json.Serialize(document)
+
+        requestUrl = request.server + "/DisplayPreferences/" + Encode.Url(request.preferenceId)
+        requestUrl += Url.BuildQueryString({ userId: request.userId, client: request.client })
+        result = HttpClient.Request(requestUrl, method, invalid, body, JellyfinAuth.BuildTokenHeaders(request.token), true, 5000)
+        if result.ok <> true then return TaskResponse.Failure(result, method)
+        return TaskResponse.Success(request, method, result.data)
+    catch error
+        return TaskResponse.Failure(invalid, method)
+    end try
+end function

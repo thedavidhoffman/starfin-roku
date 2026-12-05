@@ -1,26 +1,30 @@
 import assert from 'node:assert/strict';
 import { authorizationHeader } from '../support/jellyfin-auth.mjs';
 import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
-import { value, set, press, page, getItem, homeShelfItem, focusHomeItem } from '../support/remote-keys.mjs';
+import { value, set, press, page, getItem, homeShelfItem, focusHomeItem, openMovie, waitForVideo } from '../support/remote-keys.mjs';
 import { waitFor } from '../support/lifecycle.mjs';
 import { startHomeRefreshFixture } from '../support/home-refresh-fixture.mjs';
+
+const dismissalPreferencesPath = '/DisplayPreferences/00000000-0000-0000-0000-000000000000';
+const dismissalPreferencesQuery = { client: 'starfin-home-dismissals' };
 
 // Writes are confined to the test account and restored even after assertion failures.
 describe('Home lifecycle reconciliation', function () {
   this.timeout(240000);
-  let environment, api, snapshots;
+  let environment, api, snapshots, dismissalSnapshot;
 
   beforeEach(async function () {
     environment = await ensureAuthenticated();
     snapshots = new Map();
+    dismissalSnapshot = undefined;
     const [server, token, userId] = await Promise.all(['server', 'token', 'userId'].map(
       field => value(environment, `#authController.authenticatedSession.${field}`)));
     const base = (server.includes('://') ? server : `http://${server}`).replace(/\/$/, '');
-    api = async (path, query = {}, body) => {
+    api = async (path, query = {}, body, method = body === undefined ? 'GET' : 'POST') => {
       const url = new URL(base + path);
       url.search = new URLSearchParams({ userId, ...query });
       const response = await fetch(url, {
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         headers: { Authorization: authorizationHeader(token), 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(30000)
@@ -53,7 +57,18 @@ describe('Home lifecycle reconciliation', function () {
       await press(environment, 'Home');
       const failures = [];
       for (const [id, data] of snapshots) {
-        try { await api(`/UserItems/${id}/UserData`, {}, data); }
+        try {
+          // Jellyfin ignores a null LastPlayedDate on a user-data update.
+          if (!data.LastPlayedDate) await api(`/UserPlayedItems/${id}`, {}, undefined, 'DELETE');
+          const restored = await api(`/UserItems/${id}/UserData`, {}, data);
+          for (const field of ['LastPlayedDate', 'Played', 'PlayCount', 'PlaybackPositionTicks']) {
+            assert.equal(restored[field] ?? null, data[field] ?? null, `Restoring ${field} for ${id}`);
+          }
+        }
+        catch (error) { failures.push(error); }
+      }
+      if (dismissalSnapshot) {
+        try { await api(dismissalPreferencesPath, dismissalPreferencesQuery, dismissalSnapshot); }
         catch (error) { failures.push(error); }
       }
       await relaunchAuthenticatedStarfin();
@@ -65,6 +80,75 @@ describe('Home lifecycle reconciliation', function () {
     assert.ok(item.UserData, 'The fixture requires account-specific user data');
     snapshots.set(item.Id, structuredClone(item.UserData));
   }
+
+  it('saves a Home hide across sessions and restores eligibility after replay from details', async function () {
+    const id = environment.deepLinkCases.movieId;
+    const original = await getItem(environment, id, 'Movie');
+    const companion = await getItem(environment, environment.deepLinkCases.episodeId, 'Episode');
+    assert.ok(companion.SeriesId, 'The companion episode must have a series ID.');
+    const position = Math.floor(original.RunTimeTicks * 0.25);
+    for (const item of [original, companion]) {
+      const resumePosition = Math.floor(item.RunTimeTicks * 0.25);
+      assert.ok(resumePosition > 0, 'Both watching fixtures must have a runtime.');
+      await snapshot(item);
+      await api(`/UserItems/${item.Id}/UserData`, {}, {
+        ...item.UserData, Played: false, PlaybackPositionTicks: resumePosition, LastPlayedDate: new Date().toISOString()
+      });
+    }
+    dismissalSnapshot = await api(dismissalPreferencesPath, dismissalPreferencesQuery);
+    const watchingHides = prefs => JSON.parse(prefs.CustomPrefs.hiddenContinueWatching ?? '{}');
+    const initialHides = watchingHides(dismissalSnapshot);
+    const fixtureDismissals = [id, companion.SeriesId];
+    assert.ok(initialHides && !Array.isArray(initialHides) && typeof initialHides === 'object', 'Expected a map of hide timestamps.');
+    if (fixtureDismissals.some(dismissalId => Object.hasOwn(initialHides, dismissalId))) {
+      const seeded = structuredClone(dismissalSnapshot);
+      for (const dismissalId of fixtureDismissals) delete initialHides[dismissalId];
+      seeded.CustomPrefs.hiddenContinueWatching = JSON.stringify(initialHides);
+      await api(dismissalPreferencesPath, dismissalPreferencesQuery, seeded);
+    }
+
+    await relaunchAuthenticatedStarfin();
+    await waitFor(() => findHomeItem(id, 'continueWatching'), 'movie fixture in Continue Watching');
+    const initialPlayedAt = Date.parse((await getItem(environment, id, 'Movie')).UserData.LastPlayedDate);
+    assert.ok(Number.isFinite(initialPlayedAt), 'Jellyfin has a playback date to use as the hide cutoff.');
+    await focusHomeItem(environment, 'continueWatching', id);
+    await press(environment, 'Info');
+    const dialog = '#overlayHost.0';
+    const list = `${dialog}.#optionList`;
+    await waitFor(async () => await value(environment, `${dialog}.subtype()`) === 'MediaActionsDialog'
+      && await environment.odc.hasFocus({ base: 'scene', keyPath: list }), 'Home Options menu');
+    for (let step = 0; step < 8; step++) {
+      const index = await value(environment, `${list}.itemFocused`);
+      if (index >= 0 && await value(environment, `${dialog}.options.${index}.label`) === 'Hide from Continue Watching') break;
+      await press(environment, 'Down');
+    }
+    const index = await value(environment, `${list}.itemFocused`);
+    assert.equal(await value(environment, `${dialog}.options.${index}.label`), 'Hide from Continue Watching');
+    await press(environment, 'Ok');
+    await waitFor(async () => Object.hasOwn(watchingHides(await api(dismissalPreferencesPath, dismissalPreferencesQuery)), id)
+      && await findHomeItem(companion.Id, 'continueWatching')
+      && await findHomeItem(id, 'continueWatching') === undefined, 'server dismissal and Home projection');
+    assert.equal((await getItem(environment, id, 'Movie')).UserData.PlaybackPositionTicks, position);
+
+    await relaunchAuthenticatedStarfin();
+    await waitFor(() => findHomeItem(companion.Id, 'continueWatching'), 'companion episode in the projected shelf after relaunch');
+    assert.equal(await findHomeItem(id, 'continueWatching'), undefined);
+
+    const hiddenAt = watchingHides(await api(dismissalPreferencesPath, dismissalPreferencesQuery))[id];
+    assert.equal(hiddenAt, initialPlayedAt, 'The hide uses the original Jellyfin playback date.');
+    const { details } = await openMovie(environment);
+    await waitFor(async () => await environment.odc.hasFocus({ base: 'scene', keyPath: `${details}.#mediaToolbar.#resumeButton` }),
+      'Resume focused on movie details');
+    await press(environment, 'Ok');
+    await waitForVideo(environment, id);
+    await waitFor(async () => Date.parse((await getItem(environment, id, 'Movie')).UserData.LastPlayedDate) > hiddenAt,
+      'Jellyfin records newer playback');
+
+    await relaunchAuthenticatedStarfin();
+    await waitFor(() => findHomeItem(id, 'continueWatching'), 'movie restored to Continue Watching after exiting with Roku Home');
+    assert.equal(watchingHides(await api(dismissalPreferencesPath, dismissalPreferencesQuery))[id], hiddenAt,
+      'The original hide timestamp stays stored.');
+  });
 
   async function findHomeItem(id, rowKey) {
     const count = await value(environment, '#shelvesGroup.getChildCount()');
