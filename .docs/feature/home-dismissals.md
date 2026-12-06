@@ -1,6 +1,6 @@
 # Hide media from Home watching shelves
 
-Press `*` on a movie or episode in a Home watching shelf to open its Options menu.
+Press `*` on a movie or episode in a Home watching shelf to open its [Title Actions menu](media-actions.md).
 
 | Home layout | Card | Available hide actions |
 | --- | --- | --- |

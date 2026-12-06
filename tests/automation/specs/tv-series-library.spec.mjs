@@ -130,6 +130,7 @@ describe('Starfin TV series library', function () {
       assert.equal(dialog.results.item.value.Id, seasonCards[seasonIndex].raw.Id);
       assert.equal(dialog.results.options.value.length, 1);
       assert.equal(dialog.results.options.value[0].key, seasonCards[seasonIndex].raw.UserData?.UnplayedItemCount === 0 ? 'MarkAsUnwatched' : 'MarkAsWatched');
+      await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#actionCard-0' }), 'season action card focus');
       await captureEvidence(this, `tv-season-actions-${layout}`);
       // Inspect and dismiss without changing the real season's watched state.
       await environment.ecp.sendKeypress(environment.ecp.Key.Back);

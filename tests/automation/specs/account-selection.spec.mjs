@@ -204,14 +204,14 @@ describe('Starfin startup account selection and switching', function () {
     await focusHomeItem(environment, 'continueWatching', movie.Id);
     await press('Info');
     const dialog = '#overlayHost.0';
-    const list = `${dialog}.#optionList`;
+    const firstAction = `${dialog}.#actionCard-0`;
+    const hideAction = `${dialog}.#actionCard-2`;
     await waitFor(async () => await value(`${dialog}.subtype()`) === 'MediaActionsDialog'
-      && await focused(list), 'Home Options menu');
+      && await focused(firstAction), 'Home Options menu');
     assert.equal(await value(`${dialog}.options.2.label`), 'Hide from Continue Watching');
-    for (let attempt = 0; attempt < 3 && await value(`${list}.itemFocused`) !== 2; attempt++) {
-      await press('Down');
-    }
-    await waitFor(async () => await value(`${list}.itemFocused`) === 2, 'hide action focused');
+    await press('Down');
+    await press('Down');
+    await waitFor(() => focused(hideAction), 'hide action focused');
     await press('Select');
 
     await visible('#login');

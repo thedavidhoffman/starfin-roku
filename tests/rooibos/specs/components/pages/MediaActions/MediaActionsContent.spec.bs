@@ -1,0 +1,194 @@
+namespace tests
+
+    @SGNode("MediaActionsContent")
+    @suite("MediaActionsContent component")
+    class MediaActionsContentTests extends rooibos.BaseTestSuite
+
+        @describe("card rendering")
+
+        @it("places the icon before the label and centers both vertically")
+        function _()
+            m.openCards(2)
+
+            card = m.top.findNode("actionCard-0")
+            icon = card.findNode("actionIcon")
+            actionLabel = card.findNode("actionLabel")
+            m.assertEqual(actionLabel.translation[0] - (icon.translation[0] + icon.width), 27)
+            m.assertEqual(actionLabel.horizAlign, "left")
+            m.assertEqual(icon.translation[1] + icon.height / 2, actionLabel.translation[1] + actionLabel.boundingRect().height / 2)
+        end function
+
+        @it("grows the row when a longer action wraps")
+        function _()
+            content = CreateObject("roSGNode", "MediaActionsContent")
+            options = [
+                { key: "watch", label: "Mark as Watched", icon: "" },
+                { key: "hide", label: "Hide from Next Up & Continue Watching Across Both Shelves", icon: "" }
+            ]
+            content.callFunc("configureActions", { title: "Movie", detail: "", imageUrl: "", options: options })
+
+            shortCard = content.findNode("actionCard-0")
+            longCard = content.findNode("actionCard-1")
+            longLabel = longCard.findNode("actionLabel")
+            m.assertTrue(longCard.findNode("actionSurface").height > shortCard.findNode("actionSurface").height)
+            m.assertEqual(longLabel.translation[0], shortCard.findNode("actionLabel").translation[0])
+            m.assertTrue(longLabel.wrap)
+            m.assertEqual(longLabel.maxLines, 2)
+        end function
+
+        @it("renders a scrolling action as a single line at the normal row height")
+        function _()
+            m.openCards(2, true)
+
+            card = m.top.findNode("actionCard-1")
+            scrollingLabel = card.findNode("scrollingActionLabel")
+            m.assertTrue(scrollingLabel.visible)
+            m.assertEqual(scrollingLabel.translation[0], m.top.findNode("actionCard-0").findNode("actionLabel").translation[0])
+            m.assertFalse(card.findNode("actionLabel").visible)
+            m.assertEqual(card.findNode("actionSurface").height, 72)
+            m.assertEqual(scrollingLabel.repeatCount, 0)
+        end function
+
+        @it("clears the logo and gradient when the next still has no overlay")
+        function _()
+            content = CreateObject("roSGNode", "MediaActionsContent")
+            config = { title: "Episode", detail: "", imageUrl: "pkg:/images/media-card/thumbnail-placeholder-441x249.png", logoOverlayUrl: "pkg:/images/icons/watched-check.png", options: [] }
+            content.callFunc("configureActions", config)
+
+            config.Delete("logoOverlayUrl")
+            content.callFunc("configureActions", config)
+
+            m.assertEqual(content.findNode("logoOverlay").uri, "")
+            m.assertFalse(content.findNode("logoOverlay").visible)
+            m.assertFalse(content.findNode("logoGradient").visible)
+        end function
+
+        @describe("row navigation")
+
+        @it("moves Down to the next action")
+        function _()
+            m.openCards(3)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            m.assertTrue(m.top.findNode("actionCard-1").findNode("focusSurface").visible)
+            m.assertFalse(m.top.findNode("actionCard-0").findNode("focusSurface").visible)
+            selectedCard = m.top.findNode("actionCard-1")
+            previousCard = m.top.findNode("actionCard-0")
+            m.assertEqual(selectedCard.findNode("actionIcon").blendColor, &h0F1A2AFF)
+            m.assertEqual(selectedCard.findNode("actionLabel").color, &h0F1A2AFF)
+            m.assertEqual(previousCard.findNode("actionIcon").blendColor, &hFFFFFFFF)
+            m.assertEqual(previousCard.findNode("actionLabel").color, &hF3F7FBFF)
+        end function
+
+        @it("moves Up to the previous action")
+        function _()
+            m.openCards(3)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("up", true)
+
+            m.assertTrue(m.top.findNode("actionCard-0").findNode("focusSurface").visible)
+        end function
+
+        @it("stops at the last action when pressing Down")
+        function _()
+            m.openCards(2)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            m.assertTrue(m.top.findNode("actionCard-1").findNode("focusSurface").visible)
+        end function
+
+        @it("selects the focused action with OK")
+        function _()
+            m.openCards(4)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertEqual(m.top.actionSelected, "action-1")
+        end function
+
+        @it("starts scrolling when the scrolling action receives focus")
+        function _()
+            m.openCards(2, true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            scrollingLabel = m.top.findNode("actionCard-1").findNode("scrollingActionLabel")
+            m.assertEqual(scrollingLabel.repeatCount, -1)
+            m.assertEqual(scrollingLabel.color, &h0F1A2AFF)
+        end function
+
+        @it("stops scrolling when focus leaves the scrolling action")
+        function _()
+            m.openCards(2, true)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("up", true)
+
+            scrollingLabel = m.top.findNode("actionCard-1").findNode("scrollingActionLabel")
+            m.assertEqual(scrollingLabel.repeatCount, 0)
+            m.assertEqual(scrollingLabel.color, &hF3F7FBFF)
+        end function
+
+        @it("clears the highlight and pauses scrolling when a message takes focus")
+        function _()
+            m.openCards(2, true)
+            row = m.top.findNode("actionCard-1")
+            row.setFocus(true)
+            message = m.top.getScene().createChild("MessageDialog")
+
+            message.callFunc("openMessage")
+
+            m.assertTrue(message.isInFocusChain())
+            m.assertFalse(row.findNode("focusSurface").visible)
+            m.assertEqual(row.findNode("scrollingActionLabel").repeatCount, 0)
+            m.top.getScene().removeChild(message)
+        end function
+
+        @it("restores the highlight and scrolling when focus returns directly to the row")
+        function _()
+            m.openCards(2, true)
+            row = m.top.findNode("actionCard-1")
+            row.setFocus(true)
+            message = m.top.getScene().createChild("MessageDialog")
+            message.callFunc("openMessage")
+            message.callFunc("closeDialog")
+
+            row.setFocus(true)
+
+            m.assertTrue(row.findNode("focusSurface").visible)
+            m.assertEqual(row.findNode("scrollingActionLabel").repeatCount, -1)
+            m.top.getScene().removeChild(message)
+        end function
+
+        private sub openCards(cardCount as integer, scrollLast = false as boolean)
+            options = []
+            for index = 0 to cardCount - 1
+                options.push({
+                    key: "action-" + index.ToStr()
+                    label: "Action " + index.ToStr()
+                    icon: ""
+                    scrollLabel: scrollLast and index = cardCount - 1
+                })
+            end for
+            m.top.callFunc("configureActions", { title: "Movie", detail: "", imageUrl: "", options: options })
+            m.top.callFunc("focusActions")
+        end sub
+
+    end class
+
+end namespace

@@ -73,18 +73,18 @@ Each `images/themes/{blue,black,grey}/` directory contains:
 - `background.png`: the fullscreen gradient.
 - `square-button-background.png`: the 64px SquareButton tile.
 - `header-menu-fill.9.png` and `header-menu-glass.9.png`: menu master assets.
-- `dialog-panel.9.png`: dialog master, retaining the original white border.
+- `dialog-panel.9.png`: dialog master, with the standard subdued outline.
 - `fhd/` and `hd/`: resolution-specific copies of all three nine-patch assets.
 
 `images/themes/pure-black/` contains only the dialog master and its FHD/HD
-variants. Their interiors are exact `#000000`, with the existing white border,
+variants. Their interiors are exact `#000000`, with a subdued grey border,
 alpha mask, rounded corners, and nine-patch stretch markers preserved. Imagegen
 provided the black interior variant; production normalization retains the original
 geometry and border coverage while enforcing the exact black fill. No fullscreen
 image or duplicate Black control assets are needed.
 
 Shared focus graphics, icons, and masks stay in their existing directories.
-Blue assets were moved unchanged. All consumers of moved assets were updated,
+Blue assets originally moved unchanged. All consumers of moved assets were updated,
 including the MainScene backdrop and the header navigation glass. Up Next uses
 MainScene's background rather than a separate backdrop.
 
@@ -152,26 +152,25 @@ explicitly requested device tests; compilation does not verify those behaviors.
 The shared Dialog component reads global.theme on initialization and observes
 changes. Theme.DialogPanelUri resolves the active theme and resolution. Updating
 the panel URI preserves content, layout, visibility, and focus; subclasses inherit
-this behavior. Blue uses the original unchanged panel. Black uses #191919 and
-Grey uses #3D3D3D. White border pixels, alpha, corners, and stretch markers are
-preserved from the original; only the interior and its border blending change.
+this behavior. All four themes use the thin, subdued outline introduced for Title Actions.
+Blue uses a navy fill, Black uses #191919, Grey uses #3D3D3D, and Pure Black uses #000000.
 
-Assets are saved as images/themes/{blue,black,grey}/dialog-panel.9.png and the
+Assets are saved as images/themes/{blue,black,grey,pure-black}/dialog-panel.9.png and the
 corresponding fhd/hd variants. Built-in image generation supplied the neutral
 interior samples, which were applied to the original pixel geometry.
 
-Black prompt:
+Original Black panel prompt:
 
 > Use case: precise-object-edit. Asset type: Roku dialog nine-patch panel. Create a BLACK theme equivalent of this existing dialog frame. Change ONLY the navy interior to uniform neutral #181818. Preserve the white border, rounded corners, transparency and original geometry. No new shapes, gradients, textures, shadows, text or highlights. The final production asset will reuse the original exact border/mask and use your interior material. Output PNG.
 
-Grey prompt:
+Original Grey panel prompt:
 
 > Use case: precise-object-edit. Asset type: Roku dialog nine-patch panel. Create a GREY theme equivalent of this existing dialog frame. Change ONLY the navy interior to uniform neutral #383838. Preserve the white border, rounded corners, transparency and original geometry. No new shapes, gradients, textures, shadows, text or highlights. The final production asset will reuse the original exact border/mask and use your interior material. Output PNG.
 
 Pure Black coverage includes preference persistence, live preview and cancellation,
 initial and changed backgrounds, reused control styling, and HD/FHD dialog selection.
 
-Asset tests compare alpha, stretch markers, white border pixels, and center fills
+Asset tests compare alpha, stretch markers, subdued border colors, and center fills
 at every resolution. Dialog tests cover initialization, live changes, and preserving
 an open dialog's content and focus. These SceneGraph tests require a device run
 to verify runtime behavior; test compilation alone is insufficient.

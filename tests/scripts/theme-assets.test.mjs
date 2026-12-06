@@ -55,19 +55,28 @@ for (const theme of ['black', 'grey']) {
   }
 }
 
-for (const theme of ['black', 'grey']) {
+const dialogColors = {
+  blue: { border: [124, 153, 186], fill: [4, 26, 61] },
+  black: { border: [117, 117, 117], fill: [25, 25, 25] },
+  grey: { border: [151, 151, 151], fill: [61, 61, 61] },
+  'pure-black': { border: [110, 110, 110], fill: [0, 0, 0] }
+};
+
+for (const [theme, { border, fill }] of Object.entries(dialogColors)) {
   for (const profile of profiles) {
-    test(`${theme}/${profile}dialog preserves the white border and uses a neutral interior`, async () => {
-      const original = await sharp(`images/themes/blue/${profile}dialog-panel.9.png`).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-      const variant = await sharp(`images/themes/${theme}/${profile}dialog-panel.9.png`).ensureAlpha().raw().toBuffer();
-      for (let i = 0; i < original.data.length; i += 4) {
-        if (original.data[i] === 255 && original.data[i + 1] === 255 && original.data[i + 2] === 255) {
-          assert.deepEqual(variant.subarray(i, i + 4), original.data.subarray(i, i + 4));
-        }
-      }
-      const center = (Math.floor(original.info.height / 2) * original.info.width + Math.floor(original.info.width / 2)) * 4;
-      const expected = theme === 'black' ? 25 : 61;
-      assert.deepEqual([...variant.subarray(center, center + 4)], [expected, expected, expected, 255]);
+    test(`${theme}/${profile}dialog has a thin subdued outline and the theme fill`, async () => {
+      const panel = await sharp(`images/themes/${theme}/${profile}dialog-panel.9.png`).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const { width, height } = panel.info;
+      const pixel = (y) => {
+        const offset = (y * width + Math.floor(width / 2)) * 4;
+        return [...panel.data.subarray(offset, offset + 4)];
+      };
+      const rim = pixel(2);
+      assert.ok(rim[3] >= 180);
+      // HD resampling can round partially transparent color channels.
+      assert.ok(border.every((channel, index) => Math.abs(channel - rim[index]) <= 2));
+      assert.deepEqual(pixel(profile === 'hd/' ? 4 : 5), [...fill, 255]);
+      assert.deepEqual(pixel(Math.floor(height / 2)), [...fill, 255]);
     });
   }
 }
@@ -86,7 +95,7 @@ for (const [theme, fill] of [['black', 38], ['grey', 74]]) {
 }
 
 for (const profile of profiles) {
-  test(`pure-black/${profile}dialog retains its mask and border with a black interior`, async () => {
+  test(`pure-black/${profile}dialog retains its mask and nine-patch markers with a black interior`, async () => {
     const original = await sharp(`images/themes/black/${profile}dialog-panel.9.png`).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const variant = await sharp(`images/themes/pure-black/${profile}dialog-panel.9.png`).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     assert.equal(variant.info.width, original.info.width);
@@ -97,8 +106,8 @@ for (const profile of profiles) {
         const i = (y * width + x) * 4;
         assert.equal(variant.data[i + 3], original.data[i + 3], `alpha at ${x},${y}`);
         const pixel = original.data.subarray(i, i + 4);
-        if (x === 0 || y === 0 || x === width - 1 || y === height - 1 || (pixel[0] === 255 && pixel[1] === 255 && pixel[2] === 255)) {
-          assert.deepEqual(variant.data.subarray(i, i + 4), pixel, `border or marker at ${x},${y}`);
+        if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+          assert.deepEqual(variant.data.subarray(i, i + 4), pixel, `marker at ${x},${y}`);
         } else if (pixel[0] === 25 && pixel[1] === 25 && pixel[2] === 25 && pixel[3] === 255) {
           assert.deepEqual([...variant.data.subarray(i, i + 4)], [0, 0, 0, 255], `interior at ${x},${y}`);
         }

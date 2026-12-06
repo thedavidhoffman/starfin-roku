@@ -19,7 +19,7 @@ namespace tests
 
             m.top.callFunc("openMediaActions")
 
-            m.assertEqual(m.top.dialogTitle, "Movie")
+            m.assertEqual(m.top.title, "Movie")
         end function
 
         @it("uses the generic title when the media name is empty")
@@ -30,7 +30,7 @@ namespace tests
 
             m.top.callFunc("openMediaActions")
 
-            m.assertEqual(m.top.dialogTitle, "Media Actions")
+            m.assertEqual(m.top.title, "Media Actions")
         end function
 
         @it("offers Mark as Watched for an unwatched item")
@@ -137,6 +137,217 @@ namespace tests
             m.assertEqual(m.top.options.Count(), 2)
         end function
 
+        @describe("card presentation")
+
+        @it("centers the episode artwork above the title and context")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            item = m.createEpisode()
+            item.SeriesName = "Series"
+            item.ParentIndexNumber = 1
+            item.IndexNumber = 10
+            dialog.item = item
+            dialog.itemImageUrl = "http://server/episode.jpg"
+
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            artwork = content.findNode("titleArtwork")
+            mediaTitle = content.findNode("mediaTitle")
+            detail = content.findNode("mediaDetail")
+            m.assertEqual(artwork.uri, "http://server/episode.jpg")
+            m.assertFalse(content.findNode("logoOverlay").visible)
+            m.assertFalse(content.findNode("logoGradient").visible)
+            m.assertTrue(artwork.visible)
+            artworkMask = content.findNode("titleArtworkMask")
+            m.assertEqual(artworkMask.translation[0] * 2 + artwork.width, mediaTitle.width)
+            m.assertEqual(artwork.loadDisplayMode, "scaleToZoom")
+            m.assertEqual(artwork.width * 9, artwork.height * 16)
+            m.assertEqual(mediaTitle.text, "Episode")
+            m.assertEqual(mediaTitle.translation[1], artwork.height + 12)
+            m.assertEqual(mediaTitle.horizAlign, "center")
+            m.assertEqual(detail.horizAlign, "center")
+            m.assertEqual(detail.width, mediaTitle.width)
+            m.assertTrue(detail.translation[1] >= mediaTitle.translation[1] + mediaTitle.boundingRect().height)
+            m.assertEqual(detail.text, "Series • S1 E10")
+        end function
+
+        @it("reserves the artwork space without showing a loading placeholder")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createMovie()
+            dialog.itemImageUrl = "http://server/movie-thumb.jpg"
+
+            dialog.callFunc("openMediaActions")
+
+            artwork = dialog.findNode("titleArtwork")
+            m.assertEqual(artwork.uri, dialog.itemImageUrl)
+            m.assertEqual(artwork.loadingBitmapUri, "")
+            m.assertEqual(artwork.failedBitmapUri, "pkg:/images/media-card/thumbnail-placeholder-441x249.png")
+            m.assertTrue(dialog.findNode("mediaTitle").translation[1] >= artwork.height)
+        end function
+
+        @it("fits the full movie poster after displaying episode artwork")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createEpisode()
+            dialog.itemImageUrl = "http://server/episode.jpg"
+            dialog.callFunc("openMediaActions")
+
+            dialog.item = m.createMovie()
+            dialog.itemImageUrl = "http://server/poster.jpg"
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("titleArtwork").loadDisplayMode, "scaleToFit")
+        end function
+
+        @it("uses the full header width when artwork is missing")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createMovie()
+
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            mediaTitle = content.findNode("mediaTitle")
+            m.assertFalse(content.findNode("titleArtwork").visible)
+            m.assertEqual(mediaTitle.translation, [0, 0])
+            m.assertEqual(mediaTitle.width, dialog.dialogWidth - 2 * dialog.contentMargin)
+        end function
+
+        @it("makes room for a wrapping title above the cards")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            item = m.createMovie()
+            dialog.item = item
+            dialog.callFunc("openMediaActions")
+            compactHeight = dialog.dialogHeight
+
+            item.Name = "A long movie title that wraps onto the next line of the dialog and leaves room for the action cards below it"
+            dialog.item = item
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            mediaTitle = content.findNode("mediaTitle")
+            card = content.findNode("actionCard-0")
+            m.assertTrue(mediaTitle.wrap)
+            m.assertEqual(mediaTitle.maxLines, 2)
+            m.assertTrue(dialog.dialogHeight > compactHeight)
+            m.assertEqual(card.translation[1], mediaTitle.boundingRect().height + 24)
+        end function
+
+        @it("places the first action after the visible detail line")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            item = m.createMovie()
+            item.ProductionYear = 1982
+            dialog.item = item
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            detail = content.findNode("mediaDetail")
+            card = content.findNode("actionCard-0")
+            m.assertTrue(detail.visible)
+            m.assertEqual(card.translation[1], detail.translation[1] + detail.height + 24)
+        end function
+
+        @it("places the title actions header 26 pixels below the panel edge")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createMovie()
+
+            dialog.callFunc("openMediaActions")
+
+            m.assertEqual(dialog.findNode("content").translation[1] - dialog.findNode("panel").translation[1], 26)
+        end function
+
+        @it("returns dialog focus to the previously selected action")
+        function _()
+            dialog = m.top.getScene().createChild("MediaActionsDialog")
+            dialog.item = m.createMovie()
+            dialog.callFunc("openMediaActions")
+            row = dialog.findNode("actionCard-1")
+            row.setFocus(true)
+            message = m.top.getScene().createChild("MessageDialog")
+            message.callFunc("openMessage")
+            message.callFunc("closeDialog")
+
+            dialog.callFunc("focusContent")
+
+            m.assertTrue(row.hasFocus())
+            m.assertTrue(row.findNode("focusSurface").visible)
+            m.top.getScene().removeChild(message)
+            m.top.getScene().removeChild(dialog)
+        end function
+
+        @it("uses the standard themed dialog panel")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createMovie()
+
+            dialog.callFunc("openMediaActions")
+
+            m.assertTrue(Instr(1, dialog.findNode("panel").uri, "/dialog-panel.9.png") > 0)
+        end function
+
+        @it("stacks six full-width actions and highlights the first row")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            item = m.createEpisode()
+            item.SeriesId = "series-1"
+            item.SeasonId = "season-1"
+            dialog.item = item
+            dialog.homeDismissalActions = ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"]
+
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            cards = content.findNode("actionCards")
+            m.assertEqual(cards.getChildCount(), 6)
+            for rowIndex = 0 to cards.getChildCount() - 1
+                card = cards.getChild(rowIndex)
+                m.assertEqual(card.translation[0], 0)
+                m.assertEqual(card.findNode("actionSurface").width, dialog.dialogWidth - 2 * dialog.contentMargin)
+                if rowIndex > 0 then
+                    previousCard = cards.getChild(rowIndex - 1)
+                    m.assertEqual(card.translation[1], previousCard.translation[1] + previousCard.findNode("actionSurface").height + 12)
+                end if
+            end for
+            m.assertTrue(cards.getChild(0).findNode("focusSurface").visible)
+            m.assertFalse(cards.getChild(1).findNode("focusSurface").visible)
+            m.assertEqual(cards.getChild(5).findNode("scrollingActionLabel").text, "Hide from Next Up & Continue Watching")
+        end function
+
+        @it("keeps the same artwork layout for five and six actions")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            item = m.createEpisode()
+            item.SeriesId = "series-1"
+            item.SeasonId = "season-1"
+            dialog.item = item
+            dialog.itemImageUrl = "http://server/episode.jpg"
+            dialog.homeDismissalActions = ["HideFromNextUpAndContinueWatching"]
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("actionCards").getChildCount(), 5)
+            m.assertEqual(dialog.dialogWidth, 720)
+            m.assertEqual(content.findNode("titleArtwork").width, 512)
+            m.assertEqual(content.findNode("titleArtwork").height, 288)
+            firstRowTop = content.findNode("actionCard-0").translation[1]
+
+            dialog.homeDismissalActions = ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"]
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("actionCards").getChildCount(), 6)
+            m.assertEqual(dialog.dialogWidth, 720)
+            m.assertEqual(content.findNode("titleArtwork").width, 512)
+            m.assertEqual(content.findNode("titleArtwork").height, 288)
+            m.assertEqual(content.findNode("actionCard-0").translation[1], firstRowTop)
+        end function
+
         @describe("action events")
 
         @it("renders both allowed Home actions with their shelf labels")
@@ -151,13 +362,29 @@ namespace tests
             m.top.homeDismissalActions = []
         end function
 
+        @it("uses the same slashed-eye icon for both Home hide actions")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createEpisode()
+            dialog.homeDismissalActions = ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"]
+
+            dialog.callFunc("openMediaActions")
+
+            content = dialog.callFunc("getContentComponent")
+            hideWatchingIcon = content.findNode("actionCard-2").findNode("actionIcon")
+            hideBothIcon = content.findNode("actionCard-3").findNode("actionIcon")
+            m.assertEqual(hideWatchingIcon.uri, "pkg:/images/media-actions/hide.png")
+            m.assertEqual(hideBothIcon.uri, hideWatchingIcon.uri)
+        end function
+
         @it("emits a selected Home hide action")
         function _()
             m.top.item = m.createMovie()
             m.top.homeDismissalActions = ["HideFromContinueWatching"]
             m.top.callFunc("openMediaActions")
 
-            m.top.selectedOption = m.top.options[2]
+            content = m.top.callFunc("getContentComponent")
+            content.actionSelected = m.top.options[2].key
 
             m.assertEqual(m.top.mediaActionSelected.action, "HideFromContinueWatching")
             m.assertEqual(m.top.mediaActionSelected.itemId, "movie-1")
@@ -188,7 +415,8 @@ namespace tests
             dialog.watchedOnly = true
 
             dialog.callFunc("openMediaActions")
-            dialog.selectedOption = dialog.options[0]
+            content = dialog.callFunc("getContentComponent")
+            content.actionSelected = dialog.options[0].key
 
             m.assertEqual(dialog.options.Count(), 1)
             m.assertEqual(dialog.options[0].key, "MarkAsUnwatched")
@@ -202,11 +430,13 @@ namespace tests
             m.top.itemImageUrl = "http://server/movie.jpg"
             m.top.callFunc("openMediaActions")
 
-            m.top.selectedOption = { key: "MarkAsWatched" }
+            content = m.top.callFunc("getContentComponent")
+            content.actionSelected = "MarkAsWatched"
 
             m.assertEqual(m.top.mediaActionSelected.itemId, "movie-1")
             m.assertEqual(m.top.mediaActionSelected.action, "MarkAsWatched")
             m.assertEqual(m.top.mediaActionSelected.itemImageUrl, "http://server/movie.jpg")
+            m.assertTrue(m.top.closeRequested)
         end function
 
         @it("ignores unsupported selected actions")
@@ -215,7 +445,8 @@ namespace tests
             m.top.callFunc("openMediaActions")
             m.top.mediaActionSelected = invalid
 
-            m.top.selectedOption = { key: "Unsupported" }
+            content = m.top.callFunc("getContentComponent")
+            content.actionSelected = "Unsupported"
 
             m.assertInvalid(m.top.mediaActionSelected)
         end function
@@ -228,9 +459,22 @@ namespace tests
             m.top.callFunc("openMediaActions")
             m.top.mediaActionSelected = invalid
 
-            m.top.selectedOption = { key: "MarkAsWatched" }
+            content = m.top.callFunc("getContentComponent")
+            content.actionSelected = "MarkAsWatched"
 
             m.assertInvalid(m.top.mediaActionSelected)
+        end function
+
+        @it("closes without emitting an action when dismissed")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createMovie()
+            dialog.callFunc("openMediaActions")
+
+            dialog.callFunc("closeDialog")
+
+            m.assertTrue(dialog.closeRequested)
+            m.assertInvalid(dialog.mediaActionSelected)
         end function
 
         function createMovie() as object

@@ -1,0 +1,177 @@
+import "pkg:/source/Remote.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/MaskAssets.bs"
+import "pkg:/source/ResolutionProfile.bs"
+import "pkg:/source/ResolutionAssets.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    m.headerLogo.poster.observeField("loadStatus", "updateHeaderLogoGradient")
+    m.layout = { width: 668, minimumRowHeight: 72, rowGap: 12, headerGap: 24 }
+    artworkMask = m.top.findNode("titleArtworkMask")
+    MaskAssets.Apply(artworkMask, "title-actions-artwork-mask.png", [m.artwork.width, m.artwork.height], [341, 192])
+    artworkMask.translation = [(m.layout.width - m.artwork.width) / 2, 0]
+    m.actionState = { options: [], selectedIndex: 0 }
+    m.cards.observeField("focusedChild", "onActionFocusChanged")
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.artwork = m.top.findNode("titleArtwork")
+    m.headerLogo = { poster: m.top.findNode("logoOverlay"), gradient: m.top.findNode("logoGradient") }
+    m.title = m.top.findNode("mediaTitle")
+    m.detail = m.top.findNode("mediaDetail")
+    m.cards = m.top.findNode("actionCards")
+end sub
+
+'-------------------------------------------------------------------------------
+' configureActions
+'-------------------------------------------------------------------------------
+function configureActions(config as object) as object
+    m.actionState = { options: config.options, selectedIndex: 0 }
+    childCount = m.cards.getChildCount()
+    if childCount > 0 then m.cards.removeChildrenIndex(childCount, 0)
+
+    rowTop = renderHeader(config) + m.layout.headerGap
+    for index = 0 to config.options.Count() - 1
+        card = CreateObject("roSGNode", "MediaActionCard")
+        card.id = "actionCard-" + index.ToStr()
+        card.translation = [0, rowTop]
+        m.cards.appendChild(card)
+        rowTop += renderActionCard(card, config.options[index]) + m.layout.rowGap
+    end for
+
+    return { width: m.layout.width, height: rowTop - m.layout.rowGap }
+end function
+
+'-------------------------------------------------------------------------------
+' renderActionCard
+'-------------------------------------------------------------------------------
+function renderActionCard(card as object, option as object) as float
+    icon = card.findNode("actionIcon")
+    icon.uri = option.icon
+    label = card.findNode("actionLabel")
+    labelWidth = m.layout.width - label.translation[0] - 24
+    if option.scrollLabel = true then
+        label.visible = false
+        label = card.findNode("scrollingActionLabel")
+        label.maxWidth = labelWidth
+        label.visible = true
+    else
+        label.width = labelWidth
+    end if
+    label.font.size = 34
+    label.text = option.label
+
+    labelHeight = label.height
+    if option.scrollLabel <> true then labelHeight = label.boundingRect().height
+    rowHeight = m.layout.minimumRowHeight
+    if labelHeight + 16 > rowHeight then rowHeight = labelHeight + 16
+    label.translation = [label.translation[0], (rowHeight - labelHeight) / 2]
+    icon.translation = [icon.translation[0], (rowHeight - icon.height) / 2]
+
+    surface = card.findNode("actionSurface")
+    surface.width = m.layout.width
+    surface.height = rowHeight
+    focusSurface = card.findNode("focusSurface")
+    focusSurface.width = m.layout.width
+    focusSurface.height = rowHeight
+    return rowHeight
+end function
+
+'-------------------------------------------------------------------------------
+' renderHeader
+'-------------------------------------------------------------------------------
+function renderHeader(config as object) as float
+    m.artwork.loadDisplayMode = config.cropEpisodeArtwork = true ? "scaleToZoom" : "scaleToFit"
+    m.artwork.uri = config.imageUrl
+    m.artwork.visible = config.imageUrl <> ""
+
+    logoUrl = Strings.ToString(config.logoOverlayUrl)
+    if not m.artwork.visible then logoUrl = ""
+    m.headerLogo.poster.visible = logoUrl <> ""
+    m.headerLogo.poster.uri = logoUrl
+    updateHeaderLogoGradient()
+
+    titleTop = 0
+    if m.artwork.visible then titleTop = m.artwork.height + 12
+    m.title.translation = [0, titleTop]
+    m.title.width = m.layout.width
+    m.title.text = config.title
+    headerBottom = titleTop + m.title.boundingRect().height
+    m.detail.width = m.title.width
+    m.detail.text = config.detail
+    m.detail.visible = config.detail <> ""
+    if m.detail.visible then
+        detailTop = headerBottom + 4
+        m.detail.translation = [0, detailTop]
+        headerBottom = detailTop + m.detail.height
+    end if
+
+    return headerBottom
+end function
+
+'-------------------------------------------------------------------------------
+' updateHeaderLogoGradient
+'-------------------------------------------------------------------------------
+sub updateHeaderLogoGradient()
+    logo = m.headerLogo.poster
+    m.headerLogo.gradient.visible = logo.uri <> "" and logo.loadStatus = "ready"
+end sub
+
+'-------------------------------------------------------------------------------
+' focusActions
+'-------------------------------------------------------------------------------
+sub focusActions()
+    if m.cards.getChildCount() > 0 then m.cards.getChild(m.actionState.selectedIndex).setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' onActionFocusChanged
+'-------------------------------------------------------------------------------
+sub onActionFocusChanged()
+    for index = 0 to m.cards.getChildCount() - 1
+        card = m.cards.getChild(index)
+        focused = card.hasFocus()
+        if focused then m.actionState.selectedIndex = index
+        setCardFocused(card, focused)
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' setCardFocused
+'-------------------------------------------------------------------------------
+sub setCardFocused(card as object, focused as boolean)
+    card.findNode("focusSurface").visible = focused
+    card.findNode("actionIcon").blendColor = focused ? &h0F1A2AFF : &hFFFFFFFF
+    textColor = focused ? &h0F1A2AFF : &hF3F7FBFF
+    card.findNode("actionLabel").color = textColor
+    scrollingLabel = card.findNode("scrollingActionLabel")
+    scrollingLabel.color = textColor
+    if scrollingLabel.visible then scrollingLabel.repeatCount = focused ? -1 : 0
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press or m.cards.getChildCount() = 0 then return false
+
+    index = m.actionState.selectedIndex
+    if key = Remote.Key.Up then
+        if index > 0 then m.cards.getChild(index - 1).setFocus(true)
+    else if key = Remote.Key.Down then
+        if index < m.actionState.options.Count() - 1 then m.cards.getChild(index + 1).setFocus(true)
+    else if key = Remote.Key.OK or key = Remote.Key.Select then
+        m.top.actionSelected = m.actionState.options[index].key
+    else
+        return false
+    end if
+
+    return true
+end function

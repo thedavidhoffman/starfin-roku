@@ -25,6 +25,8 @@ foreach ($theme in @("blue", "black", "grey")) {
     }
 }
 
+$assets += @{ Source = "dialog-panel.9.png"; Name = "dialog-panel.9.png"; Directory = "images\themes\pure-black" }
+
 function Test-IsMarkerPixel([System.Drawing.Color]$Pixel) {
     return $Pixel.A -eq 255 -and $Pixel.R -eq 0 -and $Pixel.G -eq 0 -and $Pixel.B -eq 0
 }

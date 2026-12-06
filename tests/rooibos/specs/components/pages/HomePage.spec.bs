@@ -426,6 +426,55 @@ namespace tests
             m.assertEqual(m.node.homeState.rows.nextUp.getChild(0).raw.Id, "other")
         end function
 
+        @it("uses the selected poster item's Thumb in Title Actions")
+        function _()
+            item = { Id: "movie", Type: "Movie", ImageTags: { Primary: "poster", Thumb: "thumb" }, BackdropImageTags: ["backdrop"] }
+            request = m.openLatestPosterActions(item)
+
+            m.assertTrue(Instr(1, request.itemImageUrl, "/Items/movie/Images/Thumb?tag=thumb") > 0)
+            m.assertTrue(request.fitArtwork)
+            m.assertTrue(Instr(1, m.node.homeState.rows["latest:video"].getChild(0).HDPosterUrl, "/Images/Primary?tag=poster") > 0)
+        end function
+
+        @it("uses the displayed episode poster when the item has no landscape art")
+        function _()
+            item = { Id: "episode", Type: "Episode", SeriesId: "series", SeriesPrimaryImageTag: "poster", ImageTags: { Primary: "still" } }
+            request = m.openLatestPosterActions(item)
+
+            m.assertTrue(Instr(1, request.itemImageUrl, "/Items/series/Images/Primary?tag=poster") > 0)
+            m.assertTrue(request.fitArtwork)
+        end function
+
+        private function openLatestPosterActions(item as object) as object
+            m.node.homeState.rowOrder = ["latest:video"]
+            'bs:disable-next-line 1140
+            addRow("latest:video", "Recently Added", [item])
+            'bs:disable-next-line 1140
+            renderRows()
+            'bs:disable-next-line 1140
+            focusShelf(0, item.Id)
+            'bs:disable-next-line 1140
+            m.assertTrue(openFocusedMediaActions())
+            return m.top.overlayRequested
+        end function
+
+        @it("passes the focused episode still and series logo to Title Actions")
+        function _()
+            episode = { Id: "episode", Type: "Episode", SeriesId: "series", ImageTags: { Primary: "still" }, ParentLogoItemId: "series", ParentLogoImageTag: "logo" }
+            m.watching.state.items.continueWatching = [episode]
+            m.node.watchingController.callFunc("refreshWatchingRows")
+            'bs:disable-next-line 1140
+            focusShelf(0, "episode")
+
+            'bs:disable-next-line 1140
+            m.assertTrue(openFocusedMediaActions())
+
+            card = m.node.homeState.shelfNodes[0].rowContent.getChild(0)
+            m.assertTrue(card.logoOverlayUrl <> "")
+            m.assertEqual(m.top.overlayRequested.logoOverlayUrl, card.logoOverlayUrl)
+            m.assertEqual(m.top.overlayRequested.itemImageUrl, card.HDPosterUrl)
+        end function
+
         @it("preserves a hide action when the original card disappears before Options closes")
         function _()
             getGlobalAa().holdHomeDismissals = true

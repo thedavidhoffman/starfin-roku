@@ -1,21 +1,50 @@
 import "pkg:/source/WatchedAction.bs"
 import "pkg:/source/String.bs"
+import "pkg:/source/Format.bs"
+import "pkg:/source/MediaCardContent.bs"
+import "pkg:/source/MediaMetadataFormatting.bs"
 import "pkg:/source/home-helpers/HomeDismissals.bs"
+
 '-------------------------------------------------------------------------------
 ' openMediaActions
 '-------------------------------------------------------------------------------
 sub openMediaActions()
-    m.top.dialogTitle = getMediaTitle()
-    m.top.closeOnSelect = true
-    m.top.allowDefaultSelection = false
-    m.top.selectedKey = ""
-    m.top.emptyText = ""
+    m.top.title = getMediaTitle()
+    m.top.showTitle = false
+    m.top.contentMargin = 26
+    m.top.untitledContentTop = m.top.contentMargin
+    m.top.closeOnContentSelected = false
+    m.top.mediaActionSelected = invalid
     m.top.options = getMediaActionOptions()
+    m.top.contentComponentName = "MediaActionsContent"
 
-    m.top.callFunc("openOptions")
-    m.top.unobserveField("selectedOption")
-    m.top.observeField("selectedOption", "onMediaActionSelected")
+    content = m.top.callFunc("getContentComponent")
+    content.unobserveField("actionSelected")
+    dimensions = content.callFunc("configureActions", {
+        title: m.top.title
+        detail: getMediaDetail()
+        imageUrl: m.top.itemImageUrl
+        logoOverlayUrl: m.top.logoOverlayUrl
+        cropEpisodeArtwork: isTVEpisode() and not m.top.fitArtwork
+        options: m.top.options
+    })
+    m.top.dialogWidth = dimensions.width + 2 * m.top.contentMargin
+    m.top.callFunc("fitContentHeight", dimensions.height)
+    content.observeField("actionSelected", "onMediaActionSelected")
+
+    m.top.callFunc("openDialog")
+    focusContent()
 end sub
+
+'-------------------------------------------------------------------------------
+' focusContent
+'-------------------------------------------------------------------------------
+function focusContent() as boolean
+    content = m.top.callFunc("getContentComponent")
+    if content = invalid then return false
+    content.callFunc("focusActions")
+    return true
+end function
 
 '-------------------------------------------------------------------------------
 ' getMediaActionOptions
@@ -25,13 +54,20 @@ function getMediaActionOptions() as object
     if m.top.item <> invalid and LCase(Strings.ToString(m.top.item.Type)) = "season" then return [getWatchedOption()]
     options = [getWatchedOption(), getFavoriteOption()]
     if isTVEpisode() then
-        if Strings.ToString(m.top.item.SeriesId) <> "" then options.Push({ key: "GoToSeries", label: "Go to Series" })
-        if Strings.ToString(m.top.item.SeasonId) <> "" then options.Push({ key: "GoToSeason", label: "Go to Season" })
+        if Strings.ToString(m.top.item.SeriesId) <> "" then options.Push({ key: "GoToSeries", label: "Go to Series", icon: "pkg:/images/icons/media-toolbar/series-tv-light.png" })
+        if Strings.ToString(m.top.item.SeasonId) <> "" then options.Push({ key: "GoToSeason", label: "Go to Season", icon: "pkg:/images/icons/media-toolbar/season-light.png" })
     end if
     if m.top.homeDismissalActions <> invalid then
         for each action in m.top.homeDismissalActions
-            if action = HomeDismissals.Action.HideWatching then options.Push({ key: action, label: "Hide from Continue Watching" })
-            if action = HomeDismissals.Action.HideBoth then options.Push({ key: action, label: "Hide from Next Up & Continue Watching" })
+            if action = HomeDismissals.Action.HideWatching then options.Push({ key: action, label: "Hide from Continue Watching", icon: "pkg:/images/media-actions/hide.png" })
+            if action = HomeDismissals.Action.HideBoth then
+                options.Push({
+                    key: action
+                    label: "Hide from Next Up & Continue Watching"
+                    icon: "pkg:/images/media-actions/hide.png"
+                    scrollLabel: true
+                })
+            end if
         end for
     end if
 
@@ -58,13 +94,36 @@ function getMediaTitle() as string
 end function
 
 '-------------------------------------------------------------------------------
+' getMediaDetail
+'-------------------------------------------------------------------------------
+function getMediaDetail() as string
+    item = m.top.item
+    if item = invalid then return ""
+
+    if isTVEpisode() then
+        seriesTitle = Strings.Trim(item.SeriesName)
+        seasonNumber = Strings.ToString(item.ParentIndexNumber)
+        episodeNumber = Strings.ToString(item.IndexNumber)
+        if seasonNumber = "" or episodeNumber = "" then return seriesTitle
+        episodeCode = "S" + seasonNumber + " E" + episodeNumber
+        if seriesTitle = "" then return episodeCode
+        return seriesTitle + MediaMetadataFormatting.BulletSeparator() + episodeCode
+    end if
+
+    mediaType = LCase(Strings.ToString(item.Type))
+    if mediaType = "series" then return MediaCardContent.GetSeriesYearRange(item)
+    if mediaType = "season" then return Strings.Trim(item.SeriesName)
+    return Format.FirstNonEmpty([item.ProductionYear, item.AlbumArtist], "")
+end function
+
+'-------------------------------------------------------------------------------
 ' getWatchedOption
 '-------------------------------------------------------------------------------
 function getWatchedOption() as object
     isWatched = m.top.item <> invalid and m.top.item.UserData <> invalid and m.top.item.UserData.Played = true
     if m.top.item <> invalid and LCase(Strings.ToString(m.top.item.Type)) = "season" and m.top.item.UserData <> invalid then isWatched = m.top.item.UserData.UnplayedItemCount = 0
-    if isWatched then return { key: WatchedAction.Command.MarkAsUnwatched, label: "Mark as Unwatched" }
-    return { key: WatchedAction.Command.MarkAsWatched, label: "Mark as Watched" }
+    if isWatched then return { key: WatchedAction.Command.MarkAsUnwatched, label: "Mark as Unwatched", icon: "pkg:/images/icons/media-toolbar/mark-as-unwatched-light.png" }
+    return { key: WatchedAction.Command.MarkAsWatched, label: "Mark as Watched", icon: "pkg:/images/icons/media-toolbar/mark-as-watched-light.png" }
 end function
 
 '-------------------------------------------------------------------------------
@@ -72,20 +131,18 @@ end function
 '-------------------------------------------------------------------------------
 function getFavoriteOption() as object
     isFavorite = m.top.item <> invalid and m.top.item.UserData <> invalid and m.top.item.UserData.IsFavorite = true
-    if isFavorite then return { key: "RemoveFromFavorites", label: "Remove from Favorites" }
-    return { key: "AddToFavorites", label: "Add to Favorites" }
+    if isFavorite then return { key: "RemoveFromFavorites", label: "Remove from Favorites", icon: "pkg:/images/media-actions/favorite-filled.png" }
+    return { key: "AddToFavorites", label: "Add to Favorites", icon: "pkg:/images/media-actions/favorite.png" }
 end function
 
 '-------------------------------------------------------------------------------
 ' onMediaActionSelected
 '-------------------------------------------------------------------------------
 sub onMediaActionSelected(event as object)
-    option = event.getData()
-    if option = invalid then return
-    if m.top.item = invalid then return
+    action = Strings.ToString(event.getData())
+    if m.top.item = invalid or m.top.mediaActionSelected <> invalid then return
 
     itemId = Strings.ToString(m.top.item.Id)
-    action = Strings.ToString(option.key)
     if itemId = "" or isSupportedAction(action) <> true then return
 
     m.top.mediaActionSelected = {
@@ -94,17 +151,15 @@ sub onMediaActionSelected(event as object)
         item: m.top.item
         itemImageUrl: m.top.itemImageUrl
     }
+    m.top.callFunc("closeDialog")
 end sub
 
 '-------------------------------------------------------------------------------
 ' isSupportedAction
 '-------------------------------------------------------------------------------
 function isSupportedAction(action as string) as boolean
-    if action = HomeDismissals.Action.HideWatching or action = HomeDismissals.Action.HideBoth then
-        for each option in m.top.options
-            if option.key = action then return true
-        end for
-        return false
-    end if
-    return action = WatchedAction.Command.MarkAsWatched or action = WatchedAction.Command.MarkAsUnwatched or action = "AddToFavorites" or action = "RemoveFromFavorites" or action = "GoToSeries" or action = "GoToSeason"
+    for each option in m.top.options
+        if option.key = action then return true
+    end for
+    return false
 end function

@@ -114,16 +114,14 @@ describe('Home lifecycle reconciliation', function () {
     await focusHomeItem(environment, 'continueWatching', id);
     await press(environment, 'Info');
     const dialog = '#overlayHost.0';
-    const list = `${dialog}.#optionList`;
+    const firstAction = `${dialog}.#actionCard-0`;
+    const hideAction = `${dialog}.#actionCard-2`;
     await waitFor(async () => await value(environment, `${dialog}.subtype()`) === 'MediaActionsDialog'
-      && await environment.odc.hasFocus({ base: 'scene', keyPath: list }), 'Home Options menu');
-    for (let step = 0; step < 8; step++) {
-      const index = await value(environment, `${list}.itemFocused`);
-      if (index >= 0 && await value(environment, `${dialog}.options.${index}.label`) === 'Hide from Continue Watching') break;
-      await press(environment, 'Down');
-    }
-    const index = await value(environment, `${list}.itemFocused`);
-    assert.equal(await value(environment, `${dialog}.options.${index}.label`), 'Hide from Continue Watching');
+      && await environment.odc.hasFocus({ base: 'scene', keyPath: firstAction }), 'Home Options menu');
+    assert.equal(await value(environment, `${dialog}.options.2.label`), 'Hide from Continue Watching');
+    await press(environment, 'Down');
+    await press(environment, 'Down');
+    await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: hideAction }), 'hide action focused');
     await press(environment, 'Ok');
     await waitFor(async () => Object.hasOwn(watchingHides(await api(dismissalPreferencesPath, dismissalPreferencesQuery)), id)
       && await findHomeItem(companion.Id, 'continueWatching')
