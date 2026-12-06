@@ -1,0 +1,161 @@
+namespace tests
+
+    @SGNode("MediaDeleteConfirmationDialog")
+    @suite("Media delete confirmation")
+    class MediaDeleteConfirmationDialogTests extends rooibos.BaseTestSuite
+
+        @describe("destructive action confirmation")
+
+        @it("identifies the movie")
+        function _()
+            m.top.item = { Name: "Blade Runner", Type: "Movie" }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertTrue(m.top.showTitle)
+            m.assertEqual(m.top.title, "Delete from server?")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete “Blade Runner”? This permanently removes the media files from your server.")
+        end function
+
+        @it("identifies the episode, number and show")
+        function _()
+            m.top.item = { Name: "The Rock Quarry Story", Type: "Episode", SeriesName: "The Flintstones", ParentIndexNumber: 2, IndexNumber: 6 }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete “The Rock Quarry Story” (S2 E6) from “The Flintstones”? This permanently removes the media files from your server.")
+        end function
+
+        @it("omits an incomplete episode code")
+        function _()
+            m.top.item = { Name: "Pilot", Type: "Episode", SeriesName: "The Show", IndexNumber: 1 }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete “Pilot” from “The Show”? This permanently removes the media files from your server.")
+        end function
+
+        @it("retains the episode code when the show title is missing")
+        function _()
+            m.top.item = { Name: "Pilot", Type: "Episode", ParentIndexNumber: 0, IndexNumber: 1 }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete “Pilot” (S0 E1)? This permanently removes the media files from your server.")
+        end function
+
+        @it("names the season, show and included episodes")
+        function _()
+            m.top.item = { Name: "Season 2", Type: "Season", SeriesName: "The Flintstones" }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete Season 2 of “The Flintstones” and all its episodes? This permanently removes the media files from your server.")
+        end function
+
+        @it("uses the named season when the show title is missing")
+        function _()
+            m.top.item = { Name: "Specials", Type: "Season" }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete Specials and all its episodes? This permanently removes the media files from your server.")
+        end function
+
+        @it("names the series and the full scope of deletion")
+        function _()
+            m.top.item = { Name: "The Flintstones", Type: "Series" }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete “The Flintstones” and all its seasons and episodes? This permanently removes the media files from your server.")
+        end function
+
+        @it("uses the generic warning for a playlist")
+        function _()
+            m.top.item = { Name: "Adventure Favorites", Type: "Playlist" }
+
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("deleteMessage").text, "Delete “Adventure Favorites”? This action is permanent.")
+        end function
+
+        @it("keeps the buttons below the scrollable message for a long episode title")
+        function _()
+            longTitle = "Pilot"
+            for index = 1 to 80
+                longTitle += " extended episode"
+            end for
+            m.top.item = { Name: longTitle, Type: "Episode", SeriesName: "The Show", ParentIndexNumber: 1, IndexNumber: 2 }
+            m.top.callFunc("openConfirmation")
+
+            content = m.top.callFunc("getContentComponent")
+            title = content.findNode("deleteMessage")
+            viewport = content.findNode("messageViewport")
+            m.assertTrue(title.wrap)
+            m.assertTrue(title.boundingRect().height > viewport.clippingRect[3])
+            m.assertTrue(viewport.clippingRect[3] <= content.findNode("cancel").translation[1])
+            m.assertTrue(content.findNode("deleteButton").translation[1] + content.findNode("deleteButton").buttonHeight <= content.contentHeight)
+        end function
+
+        @it("enters pending state when Delete is confirmed")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaDeleteConfirmationDialog")
+            dialog.item = { Id: "a", Name: "Movie" }
+            dialog.callFunc("openConfirmation")
+            content = dialog.callFunc("getContentComponent")
+
+            content.decision = true
+
+            m.assertTrue(dialog.confirmed)
+            m.assertTrue(content.pending)
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("ignores a second decision after admission")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaDeleteConfirmationDialog")
+            dialog.item = { Id: "a", Name: "Movie" }
+            dialog.callFunc("openConfirmation")
+            content = dialog.callFunc("getContentComponent")
+
+            content.decision = true
+            dialog.confirmed = false
+            content.decision = true
+
+            m.assertTrue(content.pending)
+            m.assertFalse(dialog.confirmed)
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("initially focuses Cancel")
+        function _()
+            m.top.item = { Name: "Movie", Type: "Movie" }
+
+            m.top.callFunc("openConfirmation")
+
+            m.assertTrue(m.top.callFunc("getContentComponent").findNode("cancel").hasFocus())
+        end function
+
+        @it("closes without requesting deletion on Cancel")
+        function _()
+            m.top.item = { Id: "episode", Name: "Pilot", Type: "Episode" }
+            m.top.callFunc("openConfirmation")
+
+            m.top.callFunc("getContentComponent").decision = false
+
+            m.assertFalse(m.top.confirmed)
+            m.assertTrue(m.top.closeRequested)
+        end function
+
+    end class
+
+end namespace

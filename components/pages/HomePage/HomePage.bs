@@ -1,3 +1,4 @@
+import "pkg:/components/pages/MediaActions/MediaItemObserver.bs"
 import "pkg:/source/home-helpers/HomeLayout.bs"
 import "pkg:/components/pages/DvdPlayer/Helpers/HomeEntry.bs"
 import "pkg:/components/pages/HomePage/Helpers/HomeLayoutLoading.bs"
@@ -81,6 +82,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    m.global.observeFieldScoped("mediaItemChanged", "onMediaItemChanged")
     m.top.observeField("dvdPresentation", "onDvdPresentationChanged")
     m.top.observeField("settings", "onSettingsChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
@@ -246,7 +248,7 @@ sub activate(fullRefresh = false as boolean)
     m.homeState.sync.attempted = {}
     m.homeState.sync.failedReports = {}
     m.homeState.refresh.messagesSuppressed = false
-    if fullRefresh or m.homeState.sync.loaded <> true then
+    if fullRefresh or m.homeState.sync.deletedMediaDirty = true or m.homeState.sync.loaded <> true then
         m.top.visible = true
         refreshHomeData(false)
         focusHome()
@@ -306,6 +308,7 @@ sub refreshHomeData(blocking = false as boolean)
     end if
 
     invalidateHomeRequests()
+    m.homeState.sync.deletedMediaDirty = false
     m.homeState.sync.revision++
     m.homeState.sync.attempted = {}
     m.top.ready = false
@@ -1351,4 +1354,33 @@ sub publishHomeHideFailure()
     refresh = m.homeState.refresh
     if refresh.messagesSuppressed or refresh.initial or refresh.blocking or m.homeState.layout.loading then return
     if m.watchingController.callFunc("takeHideFailure") then AppMessage.Show("Couldn't hide this title. Please try again.")
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshAfterDeletion
+'-------------------------------------------------------------------------------
+sub refreshAfterDeletion(active as boolean)
+    if not active then
+        m.homeState.sync.deletedMediaDirty = true
+        return
+    end if
+    restoreShelfFocus = m.top.isInFocusChain()
+    captureHomeFocus()
+    target = m.homeState.focus.returnTarget
+    index = m.homeState.focusedShelfIndex
+    if target <> invalid and index >= 0 and index < m.homeState.shelfNodes.Count() then target.previousRow = m.homeState.shelfNodes[index].rowContent
+    refreshHomeData(false)
+    m.homeState.focus.returnTarget = target
+    if restoreShelfFocus then m.top.setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' applyPublishedItemChange
+'-------------------------------------------------------------------------------
+sub applyPublishedItemChange(change as object, removal as boolean)
+    if removal then
+        refreshAfterDeletion(m.top.visible and m.homeState.sync.active)
+    else
+        recordMediaChange(change)
+    end if
 end sub

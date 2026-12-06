@@ -1,3 +1,5 @@
+import "pkg:/source/ResolutionProfile.bs"
+
 namespace tests
 
     @SGNode("MediaActionsContent")
@@ -6,47 +8,61 @@ namespace tests
 
         @describe("card rendering")
 
-        @it("places the icon before the label and centers both vertically")
+        @it("uses the danger row only for Delete and returns its action key")
         function _()
-            m.openCards(2)
+            options = [{ key: "MarkAsWatched", label: "Mark as Watched", icon: "" }, { key: "DeleteItem", label: "Delete", icon: "" }]
+            m.top.callFunc("configureActions", { title: "Movie", detail: "", imageUrl: "", options: options })
+            m.top.callFunc("focusActions")
 
-            card = m.top.findNode("actionCard-0")
-            icon = card.findNode("actionIcon")
-            actionLabel = card.findNode("actionLabel")
-            m.assertEqual(actionLabel.translation[0] - (icon.translation[0] + icon.width), 27)
-            m.assertEqual(actionLabel.horizAlign, "left")
-            m.assertEqual(icon.translation[1] + icon.height / 2, actionLabel.translation[1] + actionLabel.boundingRect().height / 2)
+            m.assertEqual(m.top.findNode("actionCard-0").subtype(), "DialogOptionButton")
+            row = m.top.findNode("actionCard-1")
+            m.assertEqual(row.subtype(), "DialogDangerOptionButton")
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            m.assertTrue(row.hasFocus())
+            m.assertTrue(row.findNode("focusSurface").visible)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.assertEqual(m.top.actionSelected, "DeleteItem")
         end function
 
-        @it("grows the row when a longer action wraps")
+        @it("rounds the visible edges of a centered portrait using the decoded aspect ratio")
         function _()
-            content = CreateObject("roSGNode", "MediaActionsContent")
-            options = [
-                { key: "watch", label: "Mark as Watched", icon: "" },
-                { key: "hide", label: "Hide from Next Up & Continue Watching Across Both Shelves", icon: "" }
-            ]
-            content.callFunc("configureActions", { title: "Movie", detail: "", imageUrl: "", options: options })
+            m.top.callFunc("configureActions", { title: "Specials", detail: "", fitArtwork: true, imageUrl: "", options: [] })
+            poster = m.node.artwork
+            m.node.artwork = { width: 512, height: 288, bitmapWidth: 300, bitmapHeight: 400, loadStatus: "ready" }
 
-            shortCard = content.findNode("actionCard-0")
-            longCard = content.findNode("actionCard-1")
-            longLabel = longCard.findNode("actionLabel")
-            m.assertTrue(longCard.findNode("actionSurface").height > shortCard.findNode("actionSurface").height)
-            m.assertEqual(longLabel.translation[0], shortCard.findNode("actionLabel").translation[0])
-            m.assertTrue(longLabel.wrap)
-            m.assertEqual(longLabel.maxLines, 2)
+            'bs:disable-next-line 1140
+            updateArtworkMask()
+
+            mask = m.top.findNode("titleArtworkMask")
+            m.assertTrue(Instr(1, mask.maskUri, "/season-poster-mask.png") > 0)
+            expectedWidth = 216
+            if ResolutionProfile.IsHd() then expectedWidth = 144
+            m.assertEqual(mask.maskSize[0], expectedWidth)
+            m.assertEqual(mask.translation[0], 148)
+            m.assertEqual(m.node.artwork.translation[0], -148)
+            m.node.artwork = poster
         end function
 
-        @it("renders a scrolling action as a single line at the normal row height")
+        @it("restores the landscape mask when a portrait is replaced")
         function _()
-            m.openCards(2, true)
+            m.top.callFunc("configureActions", { title: "Movie", detail: "", fitArtwork: true, imageUrl: "", options: [] })
+            poster = m.node.artwork
+            m.node.artwork = { width: 512, height: 288, bitmapWidth: 200, bitmapHeight: 300, loadStatus: "ready" }
+            'bs:disable-next-line 1140
+            updateArtworkMask()
+            m.node.artwork.bitmapWidth = 600
 
-            card = m.top.findNode("actionCard-1")
-            scrollingLabel = card.findNode("scrollingActionLabel")
-            m.assertTrue(scrollingLabel.visible)
-            m.assertEqual(scrollingLabel.translation[0], m.top.findNode("actionCard-0").findNode("actionLabel").translation[0])
-            m.assertFalse(card.findNode("actionLabel").visible)
-            m.assertEqual(card.findNode("actionSurface").height, 72)
-            m.assertEqual(scrollingLabel.repeatCount, 0)
+            'bs:disable-next-line 1140
+            updateArtworkMask()
+
+            mask = m.top.findNode("titleArtworkMask")
+            m.assertTrue(Instr(1, mask.maskUri, "/title-actions-artwork-mask.png") > 0)
+            m.assertEqual(mask.translation[0], 0)
+            m.assertEqual(m.node.artwork.translation[0], 0)
+            m.node.artwork = poster
         end function
 
         @it("clears the logo and gradient when the next still has no overlay")
@@ -173,6 +189,19 @@ namespace tests
             m.assertTrue(row.findNode("focusSurface").visible)
             m.assertEqual(row.findNode("scrollingActionLabel").repeatCount, -1)
             m.top.getScene().removeChild(message)
+        end function
+
+        @it("scrolls the last action into view and restores the top on Up")
+        function _()
+            m.openCards(15)
+            cards = m.top.findNode("actionCards")
+            cards.getChild(14).setFocus(true)
+
+            m.assertTrue(cards.translation[1] < 0)
+            m.assertTrue(cards.getChild(14).hasFocus())
+
+            cards.getChild(0).setFocus(true)
+            m.assertEqual(cards.translation[1], 0)
         end function
 
         private sub openCards(cardCount as integer, scrollLast = false as boolean)

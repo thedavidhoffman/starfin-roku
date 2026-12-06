@@ -1,3 +1,4 @@
+import "pkg:/components/pages/MediaActions/MediaItemObserver.bs"
 import "pkg:/source/UnwatchedEpisodeCount.bs"
 import "pkg:/source/RemotePlayback.bs"
 import "pkg:/source/String.bs"
@@ -52,6 +53,7 @@ sub init()
     m.pageState = {
         request: invalid
         watchRefresh: {
+            afterDeletion: false
             loaded: false
             pending: false
             active: false
@@ -140,6 +142,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    m.global.observeFieldScoped("mediaItemChanged", "onMediaItemChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     m.episodeCountRefresh.observeField("response", "onEpisodeCountsRefreshed")
     m.videoLibraryTask.observeField("response", "onVideoLibraryResponse")
@@ -370,4 +373,33 @@ sub ensurePlaylistSpecializationInitialized()
     end if
     m.top.callFunc("specializationInitialize")
     m.playlistSpecializationInitialized = true
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshAfterDeletion
+'-------------------------------------------------------------------------------
+sub refreshAfterDeletion(itemId as string)
+    m.pageState.watchRefresh.afterDeletion = true
+    if m.pageState.watchRefresh.active then
+        m.pageState.watchRefresh.pending = true
+        return
+    end if
+    refreshLoadedLibraryRange()
+end sub
+
+'-------------------------------------------------------------------------------
+' applyPublishedItemChange
+'-------------------------------------------------------------------------------
+sub applyPublishedItemChange(change as object, removal as boolean)
+    if removal then
+        if not MediaState.ContainsItem(m.pageState.allItems, change.itemId) then return
+        if m.top.visible and m.pageState.lifecycle.isActive then
+            refreshAfterDeletion(change.itemId)
+        else
+            m.pageState.watchRefresh.afterDeletion = true
+            m.pageState.watchRefresh.pending = true
+        end if
+    else
+        m.top.mediaStateChange = change
+    end if
 end sub

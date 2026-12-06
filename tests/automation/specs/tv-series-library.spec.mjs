@@ -123,16 +123,31 @@ describe('Starfin TV series library', function () {
       await waitFor(async () => await environment.odc.isInFocusChain({ base: 'scene', keyPath: '#seasonsGrid' }), 'season grid focus');
       await environment.ecp.sendKeypress(environment.ecp.Key.Option);
       await waitFor(async () => (await environment.odc.getValue({ base: 'scene', keyPath: '#overlayHost.0.subtype()' })).value === 'MediaActionsDialog', 'season actions to open');
+      await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#actionCard-0' }), 'season action card focus');
       const dialog = await environment.odc.getValues({ requests: {
         item: { base: 'scene', keyPath: '#overlayHost.0.item' },
+        showDelete: { base: 'scene', keyPath: '#overlayHost.0.showDeleteInTitleOptions' },
         options: { base: 'scene', keyPath: '#overlayHost.0.options' }
       }});
       assert.equal(dialog.results.item.value.Id, seasonCards[seasonIndex].raw.Id);
-      assert.equal(dialog.results.options.value.length, 1);
+      const deleteOption = dialog.results.options.value.find(option => option.key === 'DeleteItem');
+      const allowed = dialog.results.item.value.CanDelete;
+      if (!dialog.results.showDelete.value || typeof allowed === 'boolean') {
+        assert.equal(Boolean(deleteOption), dialog.results.showDelete.value && allowed === true);
+      }
+      assert.equal(dialog.results.options.value.length, deleteOption ? 2 : 1);
       assert.equal(dialog.results.options.value[0].key, seasonCards[seasonIndex].raw.UserData?.UnplayedItemCount === 0 ? 'MarkAsUnwatched' : 'MarkAsWatched');
-      await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#actionCard-0' }), 'season action card focus');
       await captureEvidence(this, `tv-season-actions-${layout}`);
-      // Inspect and dismiss without changing the real season's watched state.
+      if (deleteOption) {
+        assert.equal(dialog.results.options.value[1].key, 'DeleteItem');
+        await environment.ecp.sendKeypress(environment.ecp.Key.Down);
+        await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#actionCard-1' }), 'Delete focused');
+        await environment.ecp.sendKeypress(environment.ecp.Key.Ok);
+        await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#confirmationOverlayHost.0.#cancel' }), 'Cancel focused');
+        await environment.ecp.sendKeypress(environment.ecp.Key.Back);
+        await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#actionCard-1' }), 'focus returned to Delete');
+      }
+      // Dismiss without changing the season on the connected server.
       await environment.ecp.sendKeypress(environment.ecp.Key.Back);
       await waitFor(async () => (await environment.odc.getValue({ base: 'scene', keyPath: '#overlayHost.getChildCount()' })).value === 0, 'season actions to close');
       const focus = await environment.odc.getValues({ requests: {

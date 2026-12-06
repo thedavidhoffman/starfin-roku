@@ -1,0 +1,79 @@
+import "pkg:/source/api/HttpClient.bs"
+
+namespace tests
+
+    @SGNode("MediaDeletionTask")
+    @suite("Media deletion requests")
+    class MediaDeletionTaskTests extends rooibos.BaseTestSuite
+
+        @describe("item-scoped server requests")
+
+        @it("only accepts permission for the requested item")
+        function _()
+            m.top.request = m.requestFor("GetDeletePermission")
+            m.stubCall(HttpClient.Request, { ok: true, data: { Items: [{ Id: "other", CanDelete: true }] } })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.canDelete)
+        end function
+
+        @it("accepts an explicit grant on the requested item")
+        function _()
+            m.top.request = m.requestFor("GetDeletePermission")
+            m.stubCall(HttpClient.Request, { ok: true, data: { Items: [{ Id: "item-1", CanDelete: true }] } })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.canDelete)
+        end function
+
+        @it("deletes the exact item and accepts an empty success response")
+        function _()
+            m.top.request = m.requestFor("DeleteItem")
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                getGlobalAa().mediaDeleteRequest = { url: requestUrl, method: method }
+                return { ok: true, status: 204 }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(getGlobalAa().mediaDeleteRequest.method, "DELETE")
+            m.assertEqual(getGlobalAa().mediaDeleteRequest.url, "http://example.invalid/Items/item-1")
+            m.assertTrue(m.top.response.ok)
+        end function
+
+        @it("preserves the HTTP timeout for uncertain deletion outcomes")
+        function _()
+            m.top.request = m.requestFor("DeleteItem")
+            m.stubCall(HttpClient.Request, { ok: false, status: 0, failureKind: "timeout" })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.failureKind, "timeout")
+        end function
+
+        @it("retains the server error when permission has changed")
+        function _()
+            m.top.request = m.requestFor("DeleteItem")
+            m.stubCall(HttpClient.Request, { ok: false, status: 403, errorMessage: "Forbidden" })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.status, 403)
+            m.assertEqual(m.top.response.errorMessage, "Forbidden")
+        end function
+
+        private function requestFor(action as string) as object
+            return { server: "http://example.invalid", token: "token", userId: "user-1", itemId: "item-1", action: action }
+        end function
+
+    end class
+
+end namespace

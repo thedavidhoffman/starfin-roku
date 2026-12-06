@@ -1,3 +1,4 @@
+import "pkg:/components/pages/MediaActions/MediaItemObserver.bs"
 import "pkg:/source/RemotePlayback.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Remote.bs"
@@ -59,6 +60,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    m.global.observeFieldScoped("mediaItemChanged", "onMediaItemChanged")
     m.musicLibraryTask.observeField("response", "onMusicLibraryResponse")
     m.musicArtistsTask.observeField("response", "onMusicArtistsResponse")
     m.musicFilterOptionsTask.observeField("response", "onMusicFilterOptionsResponse")
@@ -223,8 +225,8 @@ sub activate()
     AsyncLifecycle.BeginFromField(m.state.lifecycle, m.state.context, "libraryId")
     if m.state.refreshPending then
         m.state.refreshPending = false
-        reloadMusicLibrary()
-        focusAlbums()
+        m.top.setFocus(true)
+        refreshCurrentMusicBrowse()
         return
     end if
     if m.state.loadingUi.foreground.kind <> "" then
@@ -362,3 +364,31 @@ function playFocusedMedia() as boolean
     m.top.playbackSelected = selection
     return true
 end function
+
+'-------------------------------------------------------------------------------
+' refreshCurrentMusicBrowse
+'-------------------------------------------------------------------------------
+sub refreshCurrentMusicBrowse()
+    m.state.loadingUi.foreground.deletedIndex = getActiveGrid().itemFocused
+    if isArtistBrowseMode() then
+        startArtistQuery()
+    else
+        reloadMusicLibrary()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' applyPublishedItemChange
+'-------------------------------------------------------------------------------
+sub applyPublishedItemChange(change as object, removal as boolean)
+    if not MediaState.ContainsItem(m.state.content.albums.items, change.itemId) and not MediaState.ContainsItem(m.state.content.artists.items, change.itemId) then return
+    if removal then
+        if m.top.visible and m.state.lifecycle.isActive then
+            refreshCurrentMusicBrowse()
+        else
+            m.state.refreshPending = true
+        end if
+    else
+        applyMediaStateChange(change)
+    end if
+end sub

@@ -1,0 +1,47 @@
+import "pkg:/source/MediaDeletion.bs"
+import "pkg:/source/RequestFailure.bs"
+import "pkg:/source/TaskRequest.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/Encode.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    try
+        failure = TaskRequest.ValidateRequest(request, "mediaDeletion", ["userId", "itemId", "action"])
+        if failure <> invalid then
+            m.top.response = failure
+            return
+        end if
+        headers = JellyfinAuth.BuildTokenHeaders(request.token)
+        if request.action = MediaDeletion.Command.Permission then
+            query = { UserId: request.userId, Ids: request.itemId, Fields: "CanDelete", Recursive: true, EnableImages: false, EnableTotalRecordCount: false }
+            result = HttpClient.Request(request.server + "/Items" + Url.BuildQueryString(query), "GET", invalid, invalid, headers)
+            allowed = false
+            if result.ok = true and result.data <> invalid and type(result.data.Items) = "roArray" then
+                for each item in result.data.Items
+                    if item.Id = request.itemId and item.CanDelete = true then allowed = true
+                end for
+            end if
+            m.top.response = { ok: result.ok, canDelete: allowed }
+        else if request.action = MediaDeletion.Command.Delete then
+            result = HttpClient.Request(request.server + "/Items/" + Encode.Url(request.itemId), "DELETE", invalid, invalid, headers)
+            m.top.response = { ok: result.ok, status: result.status, failureKind: result.failureKind, errorMessage: result.errorMessage }
+        else
+            m.top.response = { ok: false, errorMessage: "Unknown media deletion request." }
+        end if
+    catch error
+        m.top.response = { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "Unable to confirm the server response." }
+    end try
+end sub

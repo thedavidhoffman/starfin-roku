@@ -44,6 +44,40 @@ namespace tests
             m.global.showUnwatchedEpisodeCount = m.originalCountMode
         end function
 
+        @describe("episode deletion refresh")
+
+        @it("requests fresh episodes when a second delete arrives during the first reload")
+        function _()
+            request = m.createRequest()
+            m.top.loadRequest = request
+            m.top.visible = true
+            AsyncLifecycle.Begin(m.node.pageState.lifecycle, request.seasonId)
+            m.node.pageState.episodes = [{ Id: "a" }, { Id: "b" }]
+            change = { server: request.server, userId: request.userId, action: "deleted", itemType: "Episode", seasonId: request.seasonId, itemId: "a" }
+            m.global.mediaItemChanged = change
+            first = m.node.pageState.detailsLoad.latestRequestId
+            m.assertEqual(m.node.pageState.episodes.Count(), 0)
+
+            change.itemId = "b"
+            m.global.mediaItemChanged = change
+
+            m.assertTrue(m.node.pageState.detailsLoad.latestRequestId > first)
+            m.assertEqual(m.node.pageState.detailsLoad.pending.request.requestId, m.node.pageState.detailsLoad.latestRequestId)
+        end function
+
+        @it("remembers the episode position for the refreshed season")
+        function _()
+            m.top.loadRequest = m.createRequest()
+            m.node.pageState.episodes = [{ Id: "first" }, { Id: "second" }]
+
+            m.top.visible = true
+            AsyncLifecycle.Begin(m.node.pageState.lifecycle, m.top.loadRequest.seasonId)
+            m.global.mediaItemChanged = { server: m.top.loadRequest.server, userId: m.top.loadRequest.userId, itemId: "second", action: "deleted" }
+
+            m.assertFalse(m.node.pageState.episodesLoaded)
+            m.assertEqual(m.node.pageState.deletedEpisodeIndex, 1)
+        end function
+
         @describe("vertical summary targeting")
 
         @it("targets an episode by ID and type with the summary visible")

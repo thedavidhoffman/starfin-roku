@@ -1,100 +1,84 @@
 import "pkg:/source/WatchedAction.bs"
-import "pkg:/source/String.bs"
 import "pkg:/source/TaskControl.bs"
-
-' MediaActionsController consolidates media action handlers so they do not need
-' to be duplicated across each page that supports media actions.
+import "pkg:/source/MediaDeletion.bs"
+import "pkg:/source/RequestFailure.bs"
+import "pkg:/source/TimerControl.bs"
 
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    m.state = {
-        activeRequest: invalid
-        tasks: {
-            watched: m.top.findNode("watchedTask")
-            favorite: m.top.findNode("favoriteItemTask")
-        }
-    }
-    m.state.tasks.watched.observeField("response", "onActionTaskResponse")
-    m.state.tasks.favorite.observeField("response", "onActionTaskResponse")
+    m.state = { sequence: 0, active: [] }
 end sub
 
 '-------------------------------------------------------------------------------
-' onActionRequestChanged
+' executeAction
 '-------------------------------------------------------------------------------
-sub onActionRequestChanged()
-    request = m.top.actionRequest
-    if request = invalid then return
-
-    task = getTaskForAction(Strings.ToString(request.action))
-    if task = invalid then
-        m.state.activeRequest = invalid
-        m.top.actionFailed = {
-            itemId: Strings.ToString(request.itemId)
-            errorMessage: "Unsupported media action."
-        }
-        return
+function executeAction(request as object) as integer
+    componentName = ""
+    if request.action = MediaDeletion.Command.Delete then
+        componentName = "MediaDeletionTask"
+    else if request.action = WatchedAction.Command.MarkAsWatched or request.action = WatchedAction.Command.MarkAsUnwatched then
+        componentName = "WatchedTask"
+    else if request.action = "AddToFavorites" or request.action = "RemoveFromFavorites" then
+        componentName = "FavoriteItemTask"
+    else
+        return 0
     end if
 
-    m.state.activeRequest = request
+    m.state.sequence++
+    task = CreateObject("roSGNode", componentName)
+    deadline = m.top.createChild("Timer")
+    operation = { id: m.state.sequence, request: request, task: task, deadline: deadline }
     task.request = request
+    task.observeFieldScoped("response", "onOperationFinished")
+    deadline.duration = 65
+    deadline.observeFieldScoped("fire", "onOperationFinished")
+    m.state.active.Push(operation)
+    deadline.control = TimerControl.Command.Start
     task.control = TaskControl.Command.Run
-end sub
-
-'-------------------------------------------------------------------------------
-' getTaskForAction
-'-------------------------------------------------------------------------------
-function getTaskForAction(action as string) as dynamic
-    if action = WatchedAction.Command.MarkAsWatched or action = WatchedAction.Command.MarkAsUnwatched then return m.state.tasks.watched
-    if action = "AddToFavorites" or action = "RemoveFromFavorites" then return m.state.tasks.favorite
-    return invalid
+    return operation.id
 end function
 
 '-------------------------------------------------------------------------------
-' cancelActiveAction
+' onOperationFinished
 '-------------------------------------------------------------------------------
-sub cancelActiveAction()
-    m.state.activeRequest = invalid
-    m.state.tasks.watched.control = TaskControl.Command.Stop
-    m.state.tasks.favorite.control = TaskControl.Command.Stop
+sub onOperationFinished(event as object)
+    sender = event.getRoSGNode()
+    for index = 0 to m.state.active.Count() - 1
+        operation = m.state.active[index]
+        expired = operation.deadline.isSameNode(sender)
+        if expired or operation.task.isSameNode(sender) then
+            response = event.getData()
+            if expired then response = { ok: false, failureKind: RequestFailure.Kind.Timeout }
+            if response = invalid then return
+            m.state.active.Delete(index)
+            operation.task.unobserveFieldScoped("response")
+            operation.deadline.unobserveFieldScoped("fire")
+            operation.deadline.control = TimerControl.Command.Stop
+            m.top.removeChild(operation.deadline)
+            if expired then operation.task.control = TaskControl.Command.Stop
+            publishOutcome(operation, response)
+            return
+        end if
+    end for
 end sub
 
 '-------------------------------------------------------------------------------
-' onActionTaskResponse
+' publishOutcome
 '-------------------------------------------------------------------------------
-sub onActionTaskResponse(event as object)
-    response = event.getData()
-    if response = invalid then return
-    request = m.state.activeRequest
-    if request = invalid then return
-    if Strings.ToString(response.itemId) <> Strings.ToString(request.itemId) then return
-    if Strings.ToString(response.action) <> Strings.ToString(request.action) then return
-    m.state.activeRequest = invalid
-
-    if response.ok <> true then
-        failure = {}
-        failure.Append(response)
-        failure.itemId = Strings.ToString(response.itemId)
-        failure.errorMessage = Strings.ToString(response.errorMessage, "Unable to update media state.")
-        m.top.actionFailed = failure
-        return
-    end if
-
-    result = getMediaStateResult(Strings.ToString(response.action))
-    if result = invalid then
-        m.top.actionFailed = {
-            itemId: Strings.ToString(response.itemId)
-            errorMessage: "Unable to resolve media action result."
-        }
-        return
-    end if
-
-    m.top.mediaStateChanged = {
-        itemId: Strings.ToString(response.itemId)
-        action: result.action
-        value: result.value
+sub publishOutcome(operation as object, response as object)
+    request = operation.request
+    context = {
+        action: request.action, itemId: request.itemId, item: request.item
+        server: request.server, userId: request.userId, sessionGeneration: request.sessionGeneration
     }
+    outcome = { operationId: operation.id, request: context, response: response }
+    if response.ok = true and request.action <> MediaDeletion.Command.Delete then
+        outcome.change = getMediaStateResult(request.action)
+        outcome.change.itemId = request.itemId
+    end if
+    m.top.actionCompleted = outcome
 end sub
 
 '-------------------------------------------------------------------------------

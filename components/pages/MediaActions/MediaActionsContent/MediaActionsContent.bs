@@ -1,3 +1,5 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/MediaDeletion.bs"
 import "pkg:/source/Remote.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/MaskAssets.bs"
@@ -10,10 +12,10 @@ import "pkg:/source/ResolutionAssets.bs"
 sub init()
     initReferences()
     m.headerLogo.poster.observeField("loadStatus", "updateHeaderLogoGradient")
-    m.layout = { width: 668, minimumRowHeight: 72, rowGap: 12, headerGap: 24 }
-    artworkMask = m.top.findNode("titleArtworkMask")
-    MaskAssets.Apply(artworkMask, "title-actions-artwork-mask.png", [m.artwork.width, m.artwork.height], [341, 192])
-    artworkMask.translation = [(m.layout.width - m.artwork.width) / 2, 0]
+    m.layout = { width: m.artwork.width, rowGap: 12, headerGap: 24 }
+    m.layout.fitArtwork = false
+    m.artwork.observeField("loadStatus", "updateArtworkMask")
+    updateArtworkMask()
     m.actionState = { options: [], selectedIndex: 0 }
     m.cards.observeField("focusedChild", "onActionFocusChanged")
 end sub
@@ -22,10 +24,12 @@ end sub
 ' initReferences
 '-------------------------------------------------------------------------------
 sub initReferences()
+    m.artworkMask = m.top.findNode("titleArtworkMask")
     m.artwork = m.top.findNode("titleArtwork")
     m.headerLogo = { poster: m.top.findNode("logoOverlay"), gradient: m.top.findNode("logoGradient") }
     m.title = m.top.findNode("mediaTitle")
     m.detail = m.top.findNode("mediaDetail")
+    m.viewport = m.top.findNode("actionViewport")
     m.cards = m.top.findNode("actionCards")
 end sub
 
@@ -33,64 +37,43 @@ end sub
 ' configureActions
 '-------------------------------------------------------------------------------
 function configureActions(config as object) as object
+    restoreFocus = m.cards.isInFocusChain()
     m.actionState = { options: config.options, selectedIndex: 0 }
     childCount = m.cards.getChildCount()
     if childCount > 0 then m.cards.removeChildrenIndex(childCount, 0)
 
     rowTop = renderHeader(config) + m.layout.headerGap
+    m.layout.rowsTop = rowTop
+    m.cards.translation = [0, 0]
     for index = 0 to config.options.Count() - 1
-        card = CreateObject("roSGNode", "MediaActionCard")
+        option = config.options[index]
+        componentName = option.key = MediaDeletion.Command.Delete ? "DialogDangerOptionButton" : "DialogOptionButton"
+        card = CreateObject("roSGNode", componentName)
         card.id = "actionCard-" + index.ToStr()
         card.translation = [0, rowTop]
         m.cards.appendChild(card)
-        rowTop += renderActionCard(card, config.options[index]) + m.layout.rowGap
+        card.callFunc("configureOption", option, m.layout.width)
+        rowTop += card.rowHeight + m.layout.rowGap
     end for
 
-    return { width: m.layout.width, height: rowTop - m.layout.rowGap }
-end function
-
-'-------------------------------------------------------------------------------
-' renderActionCard
-'-------------------------------------------------------------------------------
-function renderActionCard(card as object, option as object) as float
-    icon = card.findNode("actionIcon")
-    icon.uri = option.icon
-    label = card.findNode("actionLabel")
-    labelWidth = m.layout.width - label.translation[0] - 24
-    if option.scrollLabel = true then
-        label.visible = false
-        label = card.findNode("scrollingActionLabel")
-        label.maxWidth = labelWidth
-        label.visible = true
-    else
-        label.width = labelWidth
-    end if
-    label.font.size = 34
-    label.text = option.label
-
-    labelHeight = label.height
-    if option.scrollLabel <> true then labelHeight = label.boundingRect().height
-    rowHeight = m.layout.minimumRowHeight
-    if labelHeight + 16 > rowHeight then rowHeight = labelHeight + 16
-    label.translation = [label.translation[0], (rowHeight - labelHeight) / 2]
-    icon.translation = [icon.translation[0], (rowHeight - icon.height) / 2]
-
-    surface = card.findNode("actionSurface")
-    surface.width = m.layout.width
-    surface.height = rowHeight
-    focusSurface = card.findNode("focusSurface")
-    focusSurface.width = m.layout.width
-    focusSurface.height = rowHeight
-    return rowHeight
+    height = rowTop - m.layout.rowGap
+    if height < m.layout.rowsTop then height = m.layout.rowsTop
+    if height > 980 then height = 980
+    m.layout.rowsBottom = height
+    m.viewport.clippingRect = [0, m.layout.rowsTop, m.layout.width, height - m.layout.rowsTop]
+    if restoreFocus then focusActions()
+    return { width: m.layout.width, height: height }
 end function
 
 '-------------------------------------------------------------------------------
 ' renderHeader
 '-------------------------------------------------------------------------------
 function renderHeader(config as object) as float
+    m.layout.fitArtwork = config.fitArtwork = true
     m.artwork.loadDisplayMode = config.cropEpisodeArtwork = true ? "scaleToZoom" : "scaleToFit"
     m.artwork.uri = config.imageUrl
     m.artwork.visible = config.imageUrl <> ""
+    updateArtworkMask()
 
     logoUrl = Strings.ToString(config.logoOverlayUrl)
     if not m.artwork.visible then logoUrl = ""
@@ -117,6 +100,28 @@ function renderHeader(config as object) as float
 end function
 
 '-------------------------------------------------------------------------------
+' updateArtworkMask
+'-------------------------------------------------------------------------------
+sub updateArtworkMask()
+    maskWidth = m.artwork.width
+    maskImage = "title-actions-artwork-mask.png"
+    if m.layout.fitArtwork and m.artwork.loadStatus = "ready" then
+        bitmapWidth = m.artwork.bitmapWidth
+        bitmapHeight = m.artwork.bitmapHeight
+        if bitmapWidth > 0 and bitmapWidth < bitmapHeight then
+            maskWidth = m.artwork.height * bitmapWidth / bitmapHeight
+            maskImage = "season-poster-mask.png"
+        end if
+    end if
+
+    hdWidth = Number.ToInteger(maskWidth * 2 / 3 + 0.5)
+    MaskAssets.Apply(m.artworkMask, maskImage, [maskWidth, m.artwork.height], [hdWidth, 192])
+    m.artworkMask.translation = [(m.layout.width - maskWidth) / 2, 0]
+    ' Keep the fitted bitmap centered in its original decode box as the mask narrows.
+    m.artwork.translation = [(maskWidth - m.artwork.width) / 2, 0]
+end sub
+
+'-------------------------------------------------------------------------------
 ' updateHeaderLogoGradient
 '-------------------------------------------------------------------------------
 sub updateHeaderLogoGradient()
@@ -138,22 +143,17 @@ sub onActionFocusChanged()
     for index = 0 to m.cards.getChildCount() - 1
         card = m.cards.getChild(index)
         focused = card.hasFocus()
-        if focused then m.actionState.selectedIndex = index
-        setCardFocused(card, focused)
+        if focused then
+            m.actionState.selectedIndex = index
+            offset = m.cards.translation[1]
+            rowTop = card.translation[1]
+            rowBottom = rowTop + card.rowHeight
+            if rowBottom + offset > m.layout.rowsBottom then offset = m.layout.rowsBottom - rowBottom
+            if rowTop + offset < m.layout.rowsTop then offset = m.layout.rowsTop - rowTop
+            m.cards.translation = [0, offset]
+        end if
+        card.callFunc("setFocusVisual", focused)
     end for
-end sub
-
-'-------------------------------------------------------------------------------
-' setCardFocused
-'-------------------------------------------------------------------------------
-sub setCardFocused(card as object, focused as boolean)
-    card.findNode("focusSurface").visible = focused
-    card.findNode("actionIcon").blendColor = focused ? &h0F1A2AFF : &hFFFFFFFF
-    textColor = focused ? &h0F1A2AFF : &hF3F7FBFF
-    card.findNode("actionLabel").color = textColor
-    scrollingLabel = card.findNode("scrollingActionLabel")
-    scrollingLabel.color = textColor
-    if scrollingLabel.visible then scrollingLabel.repeatCount = focused ? -1 : 0
 end sub
 
 '-------------------------------------------------------------------------------

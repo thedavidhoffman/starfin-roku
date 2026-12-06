@@ -165,6 +165,10 @@ sub onMusicArtistsResponse()
         end if
         updateTitleLabel(m.state.content.artists.load.totalCount)
         if letterSelectionCommitted then finalizeMusicLetterSelection()
+        if needsMoreDeletionFocusItems(m.state.content.artists, startIndex) then
+            loadArtistPage(m.state.content.artists.load.nextStartIndex)
+            return
+        end if
         blockingEnded = false
         if m.state.loadingUi.foreground.kind = "artists" and (m.state.content.artists.items.Count() > 0 or m.state.content.artists.load.hasMore <> true) then blockingEnded = finishForegroundLoad("artists")
         if blockingEnded then focusAlbums()
@@ -285,6 +289,10 @@ sub onMusicLibraryResponse()
     end if
     if letterSelectionCommitted then finalizeMusicLetterSelection()
     rememberCommittedMusicFilterView()
+    if needsMoreDeletionFocusItems(m.state.content.albums, startIndex) then
+        loadAlbumPage(m.state.content.albums.load.nextStartIndex)
+        return
+    end if
     blockingEnded = false
     if m.state.loadingUi.foreground.kind = "albums" and (m.state.content.albums.items.Count() > 0 or m.state.content.albums.load.hasMore <> true) then blockingEnded = finishForegroundLoad("albums")
     if blockingEnded then
@@ -563,7 +571,7 @@ sub startArtistQuery()
     m.state.content.artists.load.hasMore = false
     m.state.content.artists.load.queryId = m.state.content.artists.load.queryId + 1
     AsyncLifecycle.Begin(m.state.lifecycle, request.libraryId)
-    AppMessage.Dismiss()
+    if m.state.loadingUi.foreground.deletedIndex = invalid then AppMessage.Dismiss()
     m.log.write("Artist load started libraryId=" + Strings.ToString(request.libraryId))
     renderArtists()
     queueForegroundLoad("artists")
@@ -573,7 +581,7 @@ end sub
 ' queueForegroundLoad
 '-------------------------------------------------------------------------------
 sub queueForegroundLoad(kind as string)
-    hideForegroundControls()
+    if m.state.loadingUi.foreground.deletedIndex = invalid then hideForegroundControls()
     Spinner.Show(0)
 
     startForegroundLoad(kind)
@@ -604,6 +612,7 @@ end sub
 ' showForegroundControls
 '-------------------------------------------------------------------------------
 sub showForegroundControls()
+    if not m.state.loadingUi.foreground.controlsHidden then return
     restoreFilterVisible = m.state.loadingUi.foreground.restoreFilterVisible
     m.state.loadingUi.foreground.controlsHidden = false
     m.state.loadingUi.foreground.restoreFilterVisible = false
@@ -665,8 +674,13 @@ function finishForegroundLoad(kind as string) as boolean
     m.log.write("Foreground load completed kind=" + kind + " libraryId=" + getLibraryId() + " elapsedMs=" + elapsedMs.ToStr())
     m.state.loadingUi.foreground.kind = ""
     m.state.loadingUi.foreground.startedAt = invalid
-    showForegroundControls()
     Spinner.Hide()
+    if m.state.loadingUi.foreground.controlsHidden then
+        showForegroundControls()
+    else if not getActiveGrid().isInFocusChain() and not m.top.hasFocus() then
+        m.state.loadingUi.foreground.Delete("deletedIndex")
+        return false
+    end if
     return true
 end function
 
@@ -676,4 +690,13 @@ end function
 function getLibraryId() as string
     if m.state.context = invalid then return ""
     return Strings.ToString(m.state.context.libraryId)
+end function
+
+'-------------------------------------------------------------------------------
+' needsMoreDeletionFocusItems
+'-------------------------------------------------------------------------------
+function needsMoreDeletionFocusItems(collection as object, startIndex as integer) as boolean
+    index = m.state.loadingUi.foreground.deletedIndex
+    if index = invalid then return false
+    return index >= collection.items.Count() and collection.load.hasMore and collection.load.nextStartIndex > startIndex
 end function

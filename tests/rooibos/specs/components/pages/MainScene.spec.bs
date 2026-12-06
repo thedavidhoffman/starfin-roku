@@ -75,7 +75,6 @@ namespace tests
             task = m.node.homePage.taskCreated
             m.assertEqual(task.functionName, "writePreferences")
             m.assertEqual(ParseJson(task.request.document.CustomPrefs.hiddenContinueWatching).movie, 1000&)
-            m.assertInvalid(m.node.mediaActionState.activeRequest)
         end function
 
         @it("does not open the DVD browser when discovery is unavailable")
@@ -1593,26 +1592,118 @@ namespace tests
             m.assertFalse(m.node.homePage.callFunc("getRefreshSnapshot").required.DoesExist("nextUp"))
         end function
 
-        @it("invalidates Home after a successful season watched action")
+        @it("logs and blocks a delete sent through the Title Options close handler")
         function _()
-            m.node.mediaActionState.activeRequest = { sourcePage: "tvShow", item: { Id: "season-1", Type: "Season" } }
-            m.node.mediaActionsController.mediaStateChanged = { itemId: "season-1", action: "watched", value: true }
+            collector = CreateObject("roSGNode", "LogService")
+            originalLog = m.node.log
+            originalController = m.node.mediaActionsController
+            m.node.log = new Logger("MainScene", collector)
+            controller = { called: false, callFunc: function(methodName, request)
+                m.called = true
+            end function }
+            m.node.mediaActionsController = controller
+            overlay = CreateObject("roSGNode", "MediaActionsDialog")
+            overlay.mediaActionSelected = { action: "DeleteItem", itemId: "movie-1" }
 
             'bs:disable-next-line 1140
-            navHandleMediaStateChanged()
+            navHandleMediaActionsOverlayClosed({ request: { sourcePage: "home" }, overlay: overlay })
+
+            m.node.mediaActionsController = originalController
+            m.node.log = originalLog
+            m.assertFalse(controller.called)
+            entries = collector.callFunc("getSnapshot")
+            m.assertEqual(entries.Count(), 1)
+            m.assertTrue(Instr(1, entries[0], "Ignored unexpected Title Options close action=DeleteItem itemId=movie-1") > 0)
+        end function
+
+        @it("ignores a deletion result from a previous authenticated session")
+        function _()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MainScene", collector)
+            m.node.mediaActionsController.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.sessionGeneration - 1, action: "DeleteItem", sourcePage: "home", item: { Id: "a", Name: "Old movie" } }
+                response: { ok: true }
+            }
+
+            m.assertEqual(collector.callFunc("getSnapshot").Count(), 0)
+        end function
+
+        @it("leaves a newer confirmation in place when an older deletion completes")
+        function _()
+            owner = m.node.overlayHost.callFunc("openOverlay", {
+                id: "mediaActions", componentName: "MediaActionsDialog", openFunction: "openMediaActions"
+                item: { Id: "b", Type: "Movie", Name: "Second movie" }
+            })
+            dialog = m.node.confirmationOverlayHost.callFunc("openOverlay", {
+                id: "mediaDeleteConfirmation", componentName: "MediaDeleteConfirmationDialog", openFunction: "openConfirmation"
+                item: owner.item
+            })
+            dialog.operationId = 2
+            dialog.callFunc("getContentComponent").pending = true
+
+            m.node.mediaActionsController.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.sessionGeneration, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a" } }
+                response: { ok: true }
+            }
+
+            m.assertTrue(m.node.confirmationOverlayHost.getChild(0).isSameNode(dialog))
+            m.assertTrue(dialog.callFunc("getContentComponent").pending)
+            m.assertTrue(m.node.overlayHost.getChild(0).isSameNode(owner))
+            m.assertEqual(m.node.deferredDeletionRefreshes.Count(), 1)
+            m.node.confirmationOverlayHost.callFunc("closeOverlay", false)
+            m.node.overlayHost.callFunc("closeOverlay")
+        end function
+
+        @it("accounts for a confirmed deletion after the confirmation has been removed")
+        function _()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MainScene", collector)
+            m.node.mediaActionsController.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.sessionGeneration, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a", Name: "Old movie" } }
+                response: { ok: true }
+            }
+
+            entries = collector.callFunc("getSnapshot")
+            m.assertEqual(entries.Count(), 1)
+            m.assertTrue(Instr(1, entries[0], "Deleted") > 0)
+        end function
+
+        @it("publishes a reconciliation request for an uncertain delete")
+        function _()
+            m.stubCall(AppMessage.Show, invalid)
+            m.node.mediaActionsController.actionCompleted = {
+                operationId: 11
+                request: { sessionGeneration: m.node.sessionGeneration, server: "http://server", userId: "user", action: "DeleteItem", itemId: "movie", item: { Name: "Movie" } }
+                response: { ok: false, failureKind: "timeout" }
+            }
+
+            m.assertEqual(m.global.mediaItemChanged.action, "reconcile")
+            m.assertEqual(m.global.mediaItemChanged.itemId, "movie")
+        end function
+
+        @it("invalidates Home after a successful season watched action")
+        function _()
+            m.node.mediaActionsController.actionCompleted = {
+                request: { sessionGeneration: m.node.sessionGeneration, server: "http://server", userId: "user", sourcePage: "tvShow", item: { Id: "season-1", Type: "Season" } }
+                change: { itemId: "season-1", action: "watched", value: true }
+                response: { ok: true }
+            }
 
             m.assertTrue(m.node.homePage.callFunc("getRefreshSnapshot").required.DoesExist("nextUp"))
         end function
 
-        @it("routes episode list watched results to the season page")
+        @it("keeps another server's item change out of Home")
         function _()
-            page = CreateObject("roSGNode", "TVSeason")
-            m.node.tvSeasonPage = page
+            m.node.mediaActionsController.actionCompleted = {
+                request: { sessionGeneration: m.node.sessionGeneration, server: "http://other", userId: "user", item: { Type: "Season" } }
+                change: { itemId: "season-1", action: "watched", value: true }
+                response: { ok: true }
+            }
 
-            'bs:disable-next-line 1140
-            routeMediaStateChange("tvSeason", { itemId: "episode-1", action: "watched", value: true })
-
-            m.assertEqual(page.watchedStateChange, { itemId: "episode-1", isWatched: true })
+            m.assertFalse(m.node.homePage.callFunc("getRefreshSnapshot").required.DoesExist("nextUp"))
         end function
 
         @it("cancels episode actions without reactivating the season page")
@@ -1632,7 +1723,6 @@ namespace tests
 
             m.assertFalse(getGlobalAa().episodeActionsActivatedSurface)
             m.assertTrue(page.isInFocusChain())
-            m.assertInvalid(m.node.mediaActionState.activeRequest)
         end function
 
         @it("opens episode list watched actions through the overlay host")
@@ -1663,17 +1753,11 @@ namespace tests
         function _()
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("MainScene", collector)
-            m.node.mediaActionState.activeRequest = {
-                sourcePage: ""
-                item: { Id: "movie-1", Name: "Alien" }
+            m.node.mediaActionsController.actionCompleted = {
+                request: { sessionGeneration: m.node.sessionGeneration, sourcePage: "", item: { Id: "movie-1", Name: "Alien" } }
+                change: { action: "favorite", value: true }
+                response: { ok: true }
             }
-            m.node.mediaActionsController.mediaStateChanged = {
-                action: "favorite"
-                value: true
-            }
-
-            'bs:disable-next-line 1140
-            navHandleMediaStateChanged()
 
             entries = collector.callFunc("getSnapshot")
             m.assertEqual(entries.Count(), 1)
@@ -1684,8 +1768,10 @@ namespace tests
         function _()
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("MainScene", collector)
-            m.node.mediaActionState.activeRequest = { itemId: "movie-1" }
-            m.node.mediaActionsController.actionFailed = { errorMessage: "Update failed." }
+            m.node.mediaActionsController.actionCompleted = {
+                request: { sessionGeneration: m.node.sessionGeneration, itemId: "movie-1" }
+                response: { ok: false, errorMessage: "Update failed." }
+            }
 
             entries = collector.callFunc("getSnapshot")
             m.assertEqual(entries.Count(), 1)

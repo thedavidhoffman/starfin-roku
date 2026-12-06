@@ -36,6 +36,40 @@ namespace tests
             m.top.closeRequested = false
         end function
 
+        @describe("season deletion refresh")
+
+        @it("requests fresh seasons when a second delete arrives during the first reload")
+        function _()
+            request = m.createRequest()
+            m.top.loadRequest = request
+            m.top.visible = true
+            AsyncLifecycle.Begin(m.node.pageState.lifecycle, request.itemId)
+            m.node.pageState.seasons = [{ Id: "a" }, { Id: "b" }]
+            change = { server: request.server, userId: request.userId, action: "deleted", itemType: "Season", seriesId: request.itemId, itemId: "a" }
+            m.global.mediaItemChanged = change
+            first = m.node.pageState.detailsLoad.latestRequestId
+            m.assertEqual(m.node.pageState.seasons.Count(), 0)
+
+            change.itemId = "b"
+            m.global.mediaItemChanged = change
+
+            m.assertTrue(m.node.pageState.detailsLoad.latestRequestId > first)
+            m.assertEqual(m.node.pageState.detailsLoad.pending.request.requestId, m.node.pageState.detailsLoad.latestRequestId)
+        end function
+
+        @it("remembers the season grid position across the reload")
+        function _()
+            m.top.loadRequest = m.node.pageState.request
+            index = m.node.seasonsGrid.itemFocused
+
+            m.top.visible = true
+            m.node.pageState.seasons = [{ Id: "season-1" }]
+            AsyncLifecycle.Begin(m.node.pageState.lifecycle, "series-1")
+            m.global.mediaItemChanged = { server: m.top.loadRequest.server, userId: m.top.loadRequest.userId, itemId: "season-1", action: "deleted" }
+
+            m.assertEqual(m.node.pageState.deletedSeasonIndex, index)
+        end function
+
         @describe("declarative component contract")
 
         @it("declares the mediaShell node")
@@ -357,6 +391,7 @@ namespace tests
             m.assertEqual(m.top.overlayRequested.sourcePage, "tvShow")
             m.assertEqual(m.top.overlayRequested.item.Id, "season-1")
             m.assertEqual(m.top.overlayRequested.item.Type, "Season")
+            m.assertTrue(m.top.overlayRequested.fitArtwork)
             m.assertEqual(m.top.overlayRequested.server, "http://server")
             m.assertEqual(m.top.overlayRequested.token, "token")
             m.assertEqual(m.top.overlayRequested.userId, "user")
@@ -447,6 +482,23 @@ namespace tests
         end function
 
         @describe("playback target refresh")
+
+        @it("reloads playback on return after deletion invalidates the hidden series")
+        function _()
+            toolbar = m.top.findNode("videoToolbar")
+            toolbar.resumeItem = m.createEpisode("deleted")
+            m.top.callFunc("deactivate")
+
+            m.top.callFunc("invalidatePlaybackTargets")
+            m.assertInvalid(toolbar.resumeItem)
+            m.top.callFunc("activate")
+            request = m.node.pageState.taskPool.nodes[0].request
+            m.assertTrue(request.playbackOnly)
+            'bs:disable-next-line 1140
+            handleTVShowResponse(m.refreshResponse(request.requestId))
+
+            m.assertEqual(toolbar.playItem.Id, "next-episode")
+        end function
 
         @it("refreshes cached targets without replacing season content or focus")
         function _()

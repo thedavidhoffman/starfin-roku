@@ -4,6 +4,14 @@
 sub beginWatchStatusRefresh()
     state = m.pageState.watchRefresh
     if state.active or state.loaded <> true or isWatchStatusBrowseActive() <> true then return
+    refreshLoadedLibraryRange()
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshLoadedLibraryRange
+'-------------------------------------------------------------------------------
+sub refreshLoadedLibraryRange()
+    state = m.pageState.watchRefresh
     state.pending = false
     state.active = true
     state.items = []
@@ -16,7 +24,7 @@ sub beginWatchStatusRefresh()
     m.pageState.isLoading = true
     m.pageState.paging.queryId++
     beginBrowseTransition("items", true)
-    AppMessage.Dismiss()
+    if not state.afterDeletion then AppMessage.Dismiss()
     Spinner.Show(0)
     loadVideoLibraryPage(0)
     m.filterRefreshTimer.duration = 125
@@ -56,6 +64,11 @@ sub handleWatchStatusRefreshResponse(response as object)
         return
     end if
 
+    if state.afterDeletion and state.pending then
+        refreshLoadedLibraryRange()
+        return
+    end if
+
     ' Publish the replacement range only after every required page succeeds.
     m.filterRefreshTimer.control = TimerControl.Command.Stop
     m.filterRefreshTimer.duration = 0.2
@@ -75,6 +88,9 @@ sub handleWatchStatusRefreshResponse(response as object)
     end for
     if focusIndex >= m.pageState.allItems.Count() then focusIndex = m.pageState.allItems.Count() - 1
     if focusIndex < 0 then focusIndex = 0
+    if state.afterDeletion and not m.itemsGrid.isInFocusChain() and not m.top.hasFocus() then
+        m.pageState.browseTransition.focusApplied = true
+    end if
     rebuildVideoLibraryItemNodeCache()
     renderItems(m.pageState.allItems)
     updateTitleLabel(m.pageState.paging.totalCount)
@@ -82,6 +98,7 @@ sub handleWatchStatusRefreshResponse(response as object)
     m.pageState.browseTransition.restoreFocusIndex = focusIndex
     markBrowseTransitionItemsReady()
     state.active = false
+    state.afterDeletion = false
     Spinner.Hide()
     requestNextVideoLibraryPageIfNeeded()
 end sub
@@ -92,6 +109,7 @@ end sub
 sub cancelWatchStatusRefresh()
     state = m.pageState.watchRefresh
     state.pending = false
+    state.afterDeletion = false
     if state.active <> true then return
     m.videoLibraryTask.control = TaskControl.Command.Stop
     m.filterRefreshTimer.control = TimerControl.Command.Stop
@@ -111,12 +129,16 @@ end sub
 '-------------------------------------------------------------------------------
 sub failWatchStatusRefresh(message as string)
     focusIndex = m.pageState.watchRefresh.focusIndex
+    afterDeletion = m.pageState.watchRefresh.afterDeletion
     cancelWatchStatusRefresh()
+    m.pageState.watchRefresh.afterDeletion = afterDeletion
     m.pageState.watchRefresh.pending = true
-    if m.pageState.allItems.Count() > 0 then
-        focusVideoLibraryItem(focusIndex)
-    else
-        focusBrowseByButton()
+    if not afterDeletion or m.itemsGrid.isInFocusChain() or m.top.hasFocus() then
+        if m.pageState.allItems.Count() > 0 then
+            focusVideoLibraryItem(focusIndex)
+        else
+            focusBrowseByButton()
+        end if
     end if
     AppMessage.Show(message)
 end sub

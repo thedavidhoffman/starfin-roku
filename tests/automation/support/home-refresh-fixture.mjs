@@ -34,7 +34,16 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
       : path === '/useritems/resume' ? (query.mediatypes === 'Audio' ? 'continueListening' : 'continueWatching')
       : path === '/items' && query.filters === 'IsPlayed' ? 'recentPlayedEpisodes'
       : path === '/livetv/programs/recommended' ? 'liveTvOnNow' : undefined;
-    requests.push({ path, query: Object.fromEntries(url.searchParams), section });
+    requests.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), section });
+    if (request.method === 'GET' && path === '/items' && query.fields === 'CanDelete' && query.ids) {
+      const item = latestItems.find(entry => entry.Id === query.ids);
+      return send(response, 200, { Items: item ? [{ Id: item.Id, CanDelete: true }] : [] });
+    }
+    if (request.method === 'DELETE' && ['/items/delete-fixture-movie', '/items/surviving-fixture-movie'].includes(path)) {
+      if (pending.has(path)) return send(response, 409, {});
+      pending.set(path, response);
+      return;
+    }
     if (hold && ['continueWatching', 'nextUp'].includes(section)) {
       pending.set(section, response);
       response.on('close', () => {
@@ -71,6 +80,14 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
       if (!response) throw new Error(`Home fixture has no pending ${section} request`);
       pending.delete(section);
       send(response, status, status === 200 ? { Items: [] } : { error: 'Controlled Home refresh failure' });
+    },
+    finishDelete(status, itemId = 'delete-fixture-movie') {
+      const path = '/items/' + itemId;
+      const response = pending.get(path);
+      if (!response) throw new Error('No pending fixture deletion');
+      pending.delete(path);
+      if (status === 204) latestItems = latestItems.filter(item => item.Id !== itemId);
+      send(response, status, {});
     },
     async close() {
       server.closeAllConnections();

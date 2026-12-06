@@ -140,6 +140,12 @@ Playback continues to use Jellyfin's resolved subtitle default.
 - Group related component state under a named state object rather than adding
   several unrelated `m.*` variables.
 
+Title Options submits each watched, favorite, and confirmed delete to
+MediaActionsController. The controller retains independent tasks until their
+response or deadline. MainScene handles session changes and dialog presentation.
+Pages observe the global `mediaItemChanged` field and update their own content
+for matching server and user IDs. See [Title Actions](.docs/feature/media-actions.md).
+
 ## Theme state and rendering
 
 The theme preference remains in SettingsStore's per-account registry data.

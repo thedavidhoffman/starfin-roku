@@ -3,10 +3,12 @@
 Press `*` while focused on a title card in Home, Search, the video or music
 library, a series' season grid, or a season's episode list to open the shared
 Title Actions dialog. A centered, rounded 512 × 288 frame sits above the title
-for every menu length. On Home poster rows, Title Options uses the selected
+for every menu length. On Home poster rows and in all Movie and TV library layouts, Title Options uses the selected
 item's Thumb, then its first Backdrop, then the displayed card artwork. The
 image fits inside the header at its original proportions. The choice uses the
-metadata already on the card. Home landscape rows keep their artwork and logo.
+metadata already on the card. Season cards on the series page carry their displayed
+poster into the dialog. Fitted portrait posters are centered, with the rounded
+mask sized to the loaded image's proportions. Home landscape rows keep their artwork and logo.
 Episode stills on those landscape rows fill the 16:9 frame with the same centered
 crop used on Home watching cards. When the focused Home card includes a series
 logo overlay, the dialog uses that logo over the lower-left of the still. The
@@ -18,25 +20,77 @@ is missing, the title moves to the top of the dialog. When an image URL is
 present, the header reserves its space and shows the panel background until
 the image loads. The placeholder appears only if the image fails to load.
 
-The panel is 720 pixels wide for every menu length, with 26-pixel insets.
-It uses the shared dialog panel with the active theme's fill and subdued outline. The focused action
+The panel is 564 pixels wide, with 26-pixel insets around the 512-pixel artwork frame and action stack.
+The panel fits its contents up to a content height of 980 pixels. Seven single-line actions fit under a
+single-line episode title. When content exceeds that height, the action list scrolls to reveal the focused row.
+It uses the shared dialog panel with the active theme's fill and subdued outline. A focused standard action
 has a solid white fill with a dark icon and dark text. When focus moves, the
 previous row returns to its dark fill with a light icon and label.
 Actions appear in one vertical stack of full-width
-rows, with a 27-pixel gap between the icon box and the label. Long labels can wrap onto a second
-line. **Hide from Next Up & Continue Watching** uses the slashed-eye icon and
-scrolls its single-line label while focused. The first action starts focused.
+rows, with a 28-pixel left inset and a 27-pixel gap between the icon box and the label. Long labels can wrap onto a second
+line. **Remove from Favorites** and both Home hide actions use single-line labels
+that truncate at rest and scroll on focus. The first action starts focused.
 Up and Down move through the actions. When a message takes focus, the selected
 row loses its highlight and pauses scrolling. Dismissing the message restores
 focus to that row.
-OK invokes one action and closes the dialog. Back closes it without taking an
+OK invokes the focused action. Delete opens a confirmation over Title Actions. Other actions close the dialog. Back closes it without taking an
 action and returns focus to the originating view.
 
 Action availability is based on the selected item and where the dialog was
-opened. Season cards and watched-only callers retain a single watched action.
+opened. Season cards and watched-only callers offer the watched action and can also offer Delete.
 Home watching cards can also expose the actions described in
 [Hide Media from Home Watching Shelves](home-dismissals.md).
 
 The dialog owns action availability and emits the existing item/action payload
-before closing. MediaActionsContent owns the header, cards, and remote focus.
+before closing. MediaActionsContent owns the header, row order, and remote navigation.
+DialogOptionButton centers the icon vertically and gives wrapped and scrolling
+labels the full row height with a 3-pixel downward offset to visually align the lettering with the icon.
+Delete uses DialogDangerOptionButton with the same resting appearance and a
+solid red highlight with a white icon and label when focused.
 OverlayHost and MainScene retain their existing routing and focus-return roles.
+
+## Delete from server
+
+**Settings > Device > General > Show Delete in Title Options** defaults to Off for all accounts on the Roku. MainScene includes the current device preference in each Title Options request. Off hides Delete and skips its permission lookup. After enabling it and closing Settings,
+Delete appears last when Jellyfin grants the signed-in user `CanDelete` for the
+selected item. Browsing requests omit the permission field. If the title already includes
+`CanDelete`, Title Options opens immediately using that value. Otherwise, with Delete
+enabled, the dialog waits for the selected item's permission check to finish before opening.
+A grant shows Delete on the first opening. A denial or lookup failure opens the menu with the other actions.
+Back during the wait cancels opening the menu. Longer action lists scroll under the header as focus moves.
+
+The confirmation heading is **Delete from server?** The question and warning share one regular-weight paragraph. Episode questions include the episode code and series name when available. Season and series questions identify the included episodes or seasons. The paragraph wraps naturally and the dialog grows with it. For unusually long titles, Up and Down scroll the paragraph while the buttons stay visible. Other item types use the warning “This action is permanent.”
+
+Cancel starts focused. The confirmation's Delete button shows white text on
+the standard dark background at rest and a solid red background on focus. Cancel
+and Back return to Title Actions before submission. Confirming immediately disables
+the buttons and sends one authenticated `DELETE /Items/{id}`. While progress is
+visible, Back dismisses both dialogs. The controller keeps the request alive, so
+another item can be confirmed while the first deletion is pending.
+
+Only the confirmation can submit a delete. After handling navigation and Home hide
+actions, the Title Options close handler forwards only watched and favorite commands.
+It logs and ignores any unexpected command, including `DeleteItem`.
+
+MediaActionsController starts a fresh task for each watched, favorite, or delete
+action and retains it in an array until it responds or reaches its 65-second
+deadline. Results are matched to the originating task. A late response after a
+deadline has no effect. MainScene checks the session before publishing item
+changes. Pages handle changes for their server and user. Watched and favorite
+changes apply in completion order. Rapid opposite toggles can temporarily show
+a different state until the page reloads.
+
+Successful deletion closes its own confirmation if still open. A timeout or
+lost response reports an uncertain result and refreshes from Jellyfin. Neither
+case retries the delete. Page refreshes wait for an unrelated Title Actions
+dialog to close so the refresh cannot take its focus. In Search, the refresh
+uses the query that produced the visible results and preserves any keyboard draft.
+A background deletion refresh preserves focus on the Home header or library controls.
+When the grid owns focus, deletion restores the nearest available position. Music
+reloads the current album or artist browse mode on return. TV season and series
+pages use the deleted item's parent ID to refresh again if another deletion
+finishes while the previous list is reloading.
+A failed post-delete video library reload retries on activation before paging.
+Deleting an episode invalidates the matching series page’s cached playback targets.
+If deletion fails, the user sees an acknowledgment over Title Actions. An authorization failure also
+removes Delete for the rest of that dialog session.

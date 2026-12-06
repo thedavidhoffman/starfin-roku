@@ -20,6 +20,60 @@ namespace tests
             m.node.top.letterGridRequested = invalid
         end function
 
+        @describe("music deletion refresh")
+
+        @it("marks a hidden library dirty after one of its albums is deleted")
+        function _()
+            m.top.loadRequest = { server: "http://server", userId: "user" }
+            m.top.visible = false
+            m.node.state.content.albums.items = [{ Id: "album" }]
+
+            m.global.mediaItemChanged = { server: "http://server", userId: "user", action: "deleted", itemId: "album" }
+
+            m.assertTrue(m.node.state.refreshPending)
+        end function
+
+        @it("refreshes artists after a hidden artist deletion and reactivation")
+        function _()
+            m.top.loadRequest = { server: "http://server", userId: "user", libraryId: "music" }
+            m.node.state.browse.selection.optionKey = LibraryBrowse.Option.Artist
+            m.top.visible = false
+            m.node.state.content.artists.items = [{ Id: "artist" }]
+            m.global.mediaItemChanged = { server: "http://server", userId: "user", action: "deleted", itemId: "artist" }
+
+            m.top.visible = true
+            m.top.callFunc("activate")
+
+            m.assertEqual(m.node.state.loadingUi.foreground.kind, "artists")
+            m.assertEqual(m.node.musicArtistsTask.request.pageStartIndex, 0)
+            m.assertFalse(m.node.state.refreshPending)
+        end function
+
+        @it("preserves Sort focus through a deletion-triggered music reload")
+        function _()
+            m.top.loadRequest = { server: "http://server", userId: "user", libraryId: "music" }
+            sortButton = m.top.findNode("sortButton")
+            m.node.state.loadingUi.foreground.controlsHidden = false
+            sortButton.visible = true
+            sortButton.setFocus(true)
+            'bs:disable-next-line 1140
+            refreshCurrentMusicBrowse()
+
+            m.assertTrue(sortButton.visible)
+            'bs:disable-next-line 1140
+            m.assertFalse(finishForegroundLoad("albums"))
+            m.assertTrue(sortButton.isInFocusChain())
+        end function
+
+        @it("continues paging when the deleted album was beyond the first page")
+        function _()
+            m.node.state.loadingUi.foreground.deletedIndex = 100
+            albums = { items: [{ Id: "first" }], load: { hasMore: true, nextStartIndex: 1 } }
+
+            'bs:disable-next-line 1140
+            m.assertTrue(needsMoreDeletionFocusItems(albums, 0))
+        end function
+
         @describe("album artist rendering")
 
         @it("prefers the primary album artist string")

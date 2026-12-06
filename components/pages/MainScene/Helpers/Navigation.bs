@@ -1,8 +1,22 @@
+import "pkg:/source/MediaDeletion.bs"
+import "pkg:/source/WatchedAction.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/MediaOptionsSession.bs"
 import "pkg:/source/home-helpers/HomeVideoPlayback.bs"
 import "pkg:/source/RequestFailure.bs"
 import "pkg:/source/home-helpers/HomeDismissals.bs"
+
+'-------------------------------------------------------------------------------
+' openPageOverlay
+'-------------------------------------------------------------------------------
+sub openPageOverlay(request as object)
+    if request.id = "mediaActions" then
+        request.eventFields = ["deleteRequested"]
+        request.sessionGeneration = m.sessionGeneration
+        request.showDeleteInTitleOptions = SettingsStore.GetSettingValue(m.settings, SettingsStore.Key.ShowDeleteInTitleOptions) = SettingsStore.Toggle.On
+    end if
+    m.overlayHost.callFunc("openOverlay", request)
+end sub
 
 '-------------------------------------------------------------------------------
 ' navHandleHomeOverlayRequested
@@ -11,7 +25,7 @@ sub navHandleHomeOverlayRequested()
     request = m.homePage.overlayRequested
     if request = invalid then return
 
-    m.overlayHost.callFunc("openOverlay", request)
+    openPageOverlay(request)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -112,6 +126,7 @@ sub navHandleOverlayClosed()
     closed = m.overlayHost.closed
     if closed = invalid then return
 
+    refreshDeferredDeletions()
     request = closed.request
     if request <> invalid and request.id = DvdMenu.Overlay.Filters then
         if m.dvdPlayerPage <> invalid then m.dvdPlayerPage.callFunc("handleFilterClosed", request)
@@ -213,6 +228,7 @@ sub navHandleOverlayClosed()
     end if
 
     if request <> invalid and request.id = "mediaActions" then
+        clearConfirmation()
         navHandleMediaActionsOverlayClosed(closed)
         return
     end if
@@ -260,6 +276,11 @@ sub navHandleOverlayEventRaised()
 
     if raised.request.id = Trailers.Overlay.Picker and raised.field = "authenticationRequired" then
         authHandleFeatureAuthenticationRequired(raised.value)
+        return
+    end if
+
+    if raised.request.id = "mediaActions" and raised.field = "deleteRequested" then
+        routeMediaDeleteConfirmation(raised.value, raised.request)
         return
     end if
 
@@ -343,22 +364,23 @@ sub navHandleMediaActionsOverlayClosed(closed as object)
         return
     end if
 
-    if m.mediaActionState.activeRequest <> invalid then
-        AppMessage.Show("A media action is already in progress.")
+    isWatchedAction = selection.action = WatchedAction.Command.MarkAsWatched or selection.action = WatchedAction.Command.MarkAsUnwatched
+    isFavoriteAction = selection.action = "AddToFavorites" or selection.action = "RemoveFromFavorites"
+    if not isWatchedAction and not isFavoriteAction then
+        m.log.write("Ignored unexpected Title Options close action=" + Strings.ToString(selection.action) + " itemId=" + Strings.ToString(selection.itemId))
         return
     end if
 
     actionRequest = {
         action: selection.action
+        sessionGeneration: request.sessionGeneration
         itemId: selection.itemId
         server: request.server
         token: request.token
         userId: request.userId
-        sourcePage: request.sourcePage
         item: selection.item
     }
-    m.mediaActionState.activeRequest = actionRequest
-    m.mediaActionsController.actionRequest = actionRequest
+    m.mediaActionsController.callFunc("executeAction", actionRequest)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -431,18 +453,26 @@ sub prepareMediaActionNavigation(sourcePage as string)
 end sub
 
 '-------------------------------------------------------------------------------
-' navHandleMediaStateChanged
+' onMediaActionCompleted
 '-------------------------------------------------------------------------------
-sub navHandleMediaStateChanged()
-    change = m.mediaActionsController.mediaStateChanged
-    request = m.mediaActionState.activeRequest
-    m.mediaActionState.activeRequest = invalid
-    if change = invalid or request = invalid then return
-
-    itemType = ""
-    if request.item <> invalid then itemType = Strings.ToString(request.item.Type)
-    recordHomeMediaChange(change, itemType)
-    routeMediaStateChange(Strings.ToString(request.sourcePage), change)
+sub onMediaActionCompleted(event as object)
+    outcome = event.getData()
+    request = outcome.request
+    if m.session = invalid then return
+    if request.sessionGeneration <> m.sessionGeneration then return
+    if request.action = MediaDeletion.Command.Delete then
+        handleDeletionOutcome(outcome)
+        return
+    end if
+    if outcome.response.ok <> true then
+        failure = outcome.response
+        message = (failure.failureKind <> invalid ? "Unable to update media state. " : "") + RequestFailure.GetDisplayMessage(failure, "Unable to update media state.")
+        AppMessage.Show(message)
+        m.log.activity("Media action failed itemId=" + request.itemId + ": " + Strings.ToString(failure.errorMessage, message))
+        return
+    end if
+    change = outcome.change
+    publishMediaItemChange(change, request)
     activityAction = "Updated"
     if change.action = "watched" and change.value = true then activityAction = "Marked as watched"
     if change.action = "watched" and change.value <> true then activityAction = "Marked as unwatched"
@@ -452,36 +482,17 @@ sub navHandleMediaStateChanged()
 end sub
 
 '-------------------------------------------------------------------------------
-' navHandleMediaActionFailed
+' publishMediaItemChange
 '-------------------------------------------------------------------------------
-sub navHandleMediaActionFailed()
-    failure = m.mediaActionsController.actionFailed
-    request = m.mediaActionState.activeRequest
-    m.mediaActionState.activeRequest = invalid
-    if failure = invalid then return
-
-    message = (failure.failureKind <> invalid ? "Unable to update media state. " : "") + RequestFailure.GetDisplayMessage(failure, "Unable to update media state.")
-    AppMessage.Show(message)
-    itemId = Strings.ToString(failure.itemId)
-    if itemId = "" and request <> invalid then itemId = Strings.ToString(request.itemId)
-    m.log.activity("Media action failed itemId=" + itemId + ": " + Strings.ToString(failure.errorMessage, message))
-end sub
-
-'-------------------------------------------------------------------------------
-' routeMediaStateChange
-'-------------------------------------------------------------------------------
-sub routeMediaStateChange(sourcePage as string, change as object)
-    if sourcePage = "search" and m.searchPage <> invalid then
-        m.searchPage.callFunc("applyMediaStateChange", change)
-    else if sourcePage = "tvShow" and m.tvShowPage <> invalid then
-        m.tvShowPage.mediaStateChange = change
-    else if sourcePage = "tvSeason" and m.tvSeasonPage <> invalid then
-        m.tvSeasonPage.callFunc("applyMediaStateChange", change)
-    else if sourcePage = "videoLibrary" and m.videoLibraryPage <> invalid then
-        m.videoLibraryPage.mediaStateChange = change
-    else if sourcePage = "musicLibrary" and m.musicLibraryPage <> invalid then
-        m.musicLibraryPage.callFunc("applyMediaStateChange", change)
+sub publishMediaItemChange(change as object, request as object)
+    change.server = request.server
+    change.userId = request.userId
+    if request.item <> invalid then
+        change.itemType = request.item.Type
+        change.seriesId = request.item.SeriesId
+        change.seasonId = request.item.SeasonId
     end if
+    m.global.mediaItemChanged = change
 end sub
 
 '-------------------------------------------------------------------------------
@@ -705,6 +716,8 @@ end sub
 ' navShowLoginRoute
 '-------------------------------------------------------------------------------
 sub navShowLoginRoute()
+    m.sessionGeneration++
+    m.deferredDeletionRefreshes = []
     m.dvdDiscovery.callFunc("reset")
     clearStatus()
     m.login.visible = true
@@ -746,8 +759,6 @@ sub resetDynamicPages()
     clearStatus()
     m.homePage.callFunc("suppressRefreshMessages")
     themeAudioStop()
-    m.mediaActionsController.callFunc("cancelActiveAction")
-    m.mediaActionState.activeRequest = invalid
     if m.liveTvPage <> invalid then m.liveTvPage.callFunc("deactivate")
     if m.musicLibraryPage <> invalid then m.musicLibraryPage.callFunc("deactivate")
     if m.musicArtistPage <> invalid then m.musicArtistPage.callFunc("deactivate")
@@ -818,4 +829,17 @@ end sub
 '-------------------------------------------------------------------------------
 sub syncUnwatchedEpisodeCount(settings as dynamic)
     m.global.showUnwatchedEpisodeCount = SettingsStore.GetSettingValue(settings, SettingsStore.Key.ShowUnwatchedEpisodeCount)
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshDeferredDeletions
+'-------------------------------------------------------------------------------
+sub refreshDeferredDeletions()
+    if m.deferredDeletionRefreshes.Count() > 0 and m.overlayHost.getChildCount() = 0 then
+        deferred = m.deferredDeletionRefreshes
+        m.deferredDeletionRefreshes = []
+        for each update in deferred
+            if m.session <> invalid and update.request.sessionGeneration = m.sessionGeneration then publishMediaItemChange(update.change, update.request)
+        end for
+    end if
 end sub

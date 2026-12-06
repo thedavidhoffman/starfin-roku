@@ -14,6 +14,7 @@ $SourceRoot = [System.IO.Path]::GetFullPath($SourceRoot)
 $OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
 $assets = @(
     @{ Source = "header-button-focused.9.png"; Name = "header-button-focused.9.png" },
+    @{ Source = "danger-focused.9.png"; Name = "danger-focused.9.png" },
     @{ Source = "primary_focused.9.png"; Name = "primary-focused.9.png" },
     @{ Source = "primary_unfocused.9.png"; Name = "primary-unfocused.9.png" }
 )

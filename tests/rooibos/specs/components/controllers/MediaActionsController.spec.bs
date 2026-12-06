@@ -6,20 +6,6 @@ namespace tests
 
         @describe("MediaActionsController behavior")
 
-        @it("initializes and routes supported actions to their tasks")
-        function _()
-            m.assertNotInvalid(m.node.state.tasks.watched)
-            m.assertNotInvalid(m.node.state.tasks.favorite)
-            'bs:disable-next-line 1140
-            watchedTask = getTaskForAction("MarkAsWatched")
-            'bs:disable-next-line 1140
-            favoriteTask = getTaskForAction("RemoveFromFavorites")
-            m.assertTrue(watchedTask.isSameNode(m.node.state.tasks.watched))
-            m.assertTrue(favoriteTask.isSameNode(m.node.state.tasks.favorite))
-            'bs:disable-next-line 1140
-            m.assertInvalid(getTaskForAction("Unsupported"))
-        end function
-
         @it("maps media actions to state changes")
         function _()
             'bs:disable-next-line 1140
@@ -34,69 +20,105 @@ namespace tests
             m.assertInvalid(getMediaStateResult("Unsupported"))
         end function
 
-        @it("rejects unsupported action requests without starting a task")
+        @it("ignores an unsupported action")
         function _()
-            m.top.actionRequest = { action: "Unsupported", itemId: "item-1" }
-            'bs:disable-next-line 1140
-            onActionRequestChanged()
-
-            m.assertInvalid(m.node.state.activeRequest)
-            m.assertEqual(m.top.actionFailed, {
-                itemId: "item-1"
-                errorMessage: "Unsupported media action."
-            })
+            m.assertEqual(m.top.callFunc("executeAction", { action: "Unsupported" }), 0)
+            m.assertEqual(m.node.state.active.Count(), 0)
         end function
 
-        @it("publishes correlated successful and failed task responses")
+        @it("delivers two independent deletes in completion order")
         function _()
-            m.node.state.activeRequest = { action: "MarkAsWatched", itemId: "item-1" }
-            successEvent = {
-                data: { ok: true, action: "MarkAsWatched", itemId: "item-1" }
-                getData: function() as dynamic
-                    return m.data
-                end function
+            first = m.top.callFunc("executeAction", { action: "DeleteItem", itemId: "a" })
+            second = m.top.callFunc("executeAction", { action: "DeleteItem", itemId: "b" })
+            m.assertTrue(second > first)
+            m.assertEqual(m.node.state.active.Count(), 2)
 
-            }
-            'bs:disable-next-line 1140
-            onActionTaskResponse(successEvent)
-            m.assertInvalid(m.node.state.activeRequest)
-            m.assertEqual(m.top.mediaStateChanged, {
-                itemId: "item-1"
-                action: "watched"
-                value: true
-            })
-            m.node.state.activeRequest = { action: "AddToFavorites", itemId: "item-2" }
-            failureEvent = {
-                data: { ok: false, action: "AddToFavorites", itemId: "item-2", failureKind: "accessDenied", status: 403, authExpired: false, responseText: "diagnostic body", errorMessage: "Denied" }
-                getData: function() as dynamic
-                    return m.data
-                end function
+            m.finish(m.node.state.active[1].task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.operationId, second)
+            m.assertEqual(m.top.actionCompleted.request.itemId, "b")
+            m.assertEqual(m.node.state.active.Count(), 1)
 
-            }
-            'bs:disable-next-line 1140
-            onActionTaskResponse(failureEvent)
-            m.assertEqual(m.top.actionFailed, failureEvent.data)
+            m.finish(m.node.state.active[0].task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.operationId, first)
+            m.assertEqual(m.top.actionCompleted.request.itemId, "a")
+            m.assertEqual(m.node.state.active.Count(), 0)
         end function
 
-        @it("ignores stale responses and cancels active work")
+        @it("a watched timeout and late response leave a pending favorite and delete alone")
         function _()
-            request = { action: "MarkAsWatched", itemId: "current-item" }
-            m.node.state.activeRequest = request
-            staleEvent = {
-                data: { ok: true, action: "MarkAsWatched", itemId: "stale-item" }
+            watched = m.top.callFunc("executeAction", { action: "MarkAsWatched", itemId: "a" })
+            m.top.callFunc("executeAction", { action: "AddToFavorites", itemId: "a" })
+            m.top.callFunc("executeAction", { action: "DeleteItem", itemId: "b" })
+            expired = m.node.state.active[0]
+
+            m.finish(expired.deadline, true)
+            m.finish(expired.task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.operationId, watched)
+            m.assertEqual(m.top.actionCompleted.response.failureKind, "timeout")
+            m.assertEqual(m.node.state.active.Count(), 2)
+
+            m.finish(m.node.state.active[0].task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.change, { action: "favorite", itemId: "a", value: true })
+            m.finish(m.node.state.active[0].task, { ok: true })
+            m.assertEqual(m.node.state.active.Count(), 0)
+        end function
+
+        @it("ignores a late delete success after its deadline")
+        function _()
+            first = m.top.callFunc("executeAction", { action: "DeleteItem", itemId: "a" })
+            expired = m.node.state.active[0]
+            m.finish(expired.deadline, true)
+            second = m.top.callFunc("executeAction", { action: "DeleteItem", itemId: "b" })
+
+            m.finish(expired.task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.operationId, first)
+            m.assertEqual(m.top.actionCompleted.response.failureKind, "timeout")
+            m.assertEqual(m.node.state.active[0].id, second)
+
+            m.finish(m.node.state.active[0].task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.request.itemId, "b")
+        end function
+
+        @it("publishes opposite favorite changes in response order")
+        function _()
+            m.top.callFunc("executeAction", { action: "AddToFavorites", itemId: "movie" })
+            m.top.callFunc("executeAction", { action: "RemoveFromFavorites", itemId: "movie" })
+
+            m.finish(m.node.state.active[1].task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.change, { itemId: "movie", action: "favorite", value: false })
+            m.finish(m.node.state.active[0].task, { ok: true })
+            m.assertEqual(m.top.actionCompleted.change, { itemId: "movie", action: "favorite", value: true })
+        end function
+
+        @it("delivers a favorite failure without publishing changed state")
+        function _()
+            id = m.top.callFunc("executeAction", { action: "RemoveFromFavorites", itemId: "movie" })
+            failure = { ok: false, status: 403, errorMessage: "Denied" }
+
+            m.finish(m.node.state.active[0].task, failure)
+
+            m.assertEqual(m.top.actionCompleted.operationId, id)
+            m.assertEqual(m.top.actionCompleted.request.itemId, "movie")
+            m.assertEqual(m.top.actionCompleted.response, failure)
+            m.assertInvalid(m.top.actionCompleted.change)
+        end function
+
+        function finish(sender as object, data as dynamic)
+            'bs:disable-next-line 1140
+            onOperationFinished(m.eventFrom(sender, data))
+        end function
+
+        function eventFrom(node as object, data as dynamic) as object
+            return {
+                node: node
+                data: data
                 getData: function() as dynamic
                     return m.data
                 end function
-
+                getRoSGNode: function() as object
+                    return m.node
+                end function
             }
-            'bs:disable-next-line 1140
-            onActionTaskResponse(staleEvent)
-            m.assertEqual(m.node.state.activeRequest, request)
-            'bs:disable-next-line 1140
-            cancelActiveAction()
-            m.assertInvalid(m.node.state.activeRequest)
-            m.assertEqual(m.node.state.tasks.watched.control, "stop")
-            m.assertEqual(m.node.state.tasks.favorite.control, "stop")
         end function
 
     end class

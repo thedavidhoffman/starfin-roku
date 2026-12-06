@@ -114,6 +114,25 @@ namespace tests
             m.assertEqual(m.top.options[2].key, "GoToSeries")
         end function
 
+        @it("keeps Remove from Favorites on one line and scrolls it on focus")
+        function _()
+            item = m.createMovie()
+            item.UserData.IsFavorite = true
+            m.top.item = item
+
+            m.top.callFunc("openMediaActions")
+
+            row = m.top.findNode("actionCard-1")
+            label = row.findNode("scrollingActionLabel")
+            m.assertEqual(row.rowHeight, 72)
+            m.assertTrue(label.visible)
+            m.assertEqual(label.text, "Remove from Favorites")
+            m.assertEqual(label.repeatCount, 0)
+
+            row.setFocus(true)
+            m.assertEqual(label.repeatCount, -1)
+        end function
+
         @it("adds a season action for an episode with a season")
         function _()
             item = m.createEpisode()
@@ -316,6 +335,7 @@ namespace tests
             end for
             m.assertTrue(cards.getChild(0).findNode("focusSurface").visible)
             m.assertFalse(cards.getChild(1).findNode("focusSurface").visible)
+            m.assertTrue(cards.getChild(4).findNode("scrollingActionLabel").visible)
             m.assertEqual(cards.getChild(5).findNode("scrollingActionLabel").text, "Hide from Next Up & Continue Watching")
         end function
 
@@ -332,9 +352,11 @@ namespace tests
 
             content = dialog.callFunc("getContentComponent")
             m.assertEqual(content.findNode("actionCards").getChildCount(), 5)
-            m.assertEqual(dialog.dialogWidth, 720)
+            m.assertEqual(dialog.dialogWidth, 564)
             m.assertEqual(content.findNode("titleArtwork").width, 512)
             m.assertEqual(content.findNode("titleArtwork").height, 288)
+            lastRow = content.findNode("actionCard-4")
+            m.assertEqual(dialog.dialogHeight, lastRow.translation[1] + lastRow.rowHeight + 52)
             firstRowTop = content.findNode("actionCard-0").translation[1]
 
             dialog.homeDismissalActions = ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"]
@@ -342,10 +364,58 @@ namespace tests
 
             content = dialog.callFunc("getContentComponent")
             m.assertEqual(content.findNode("actionCards").getChildCount(), 6)
-            m.assertEqual(dialog.dialogWidth, 720)
+            m.assertEqual(dialog.dialogWidth, 564)
             m.assertEqual(content.findNode("titleArtwork").width, 512)
             m.assertEqual(content.findNode("titleArtwork").height, 288)
             m.assertEqual(content.findNode("actionCard-0").translation[1], firstRowTop)
+        end function
+
+        @it("shows the entire Delete row on opening the seven-action episode menu")
+        function _()
+            dialog = m.openFullEpisodeMenu("My Fair Cousin Itt")
+            deleteRow = dialog.findNode("actionCard-6")
+            clip = dialog.findNode("actionViewport").clippingRect
+
+            m.assertEqual(deleteRow.subtype(), "DialogDangerOptionButton")
+            m.assertEqual(dialog.findNode("actionCards").translation[1], 0)
+            m.assertTrue(deleteRow.translation[1] + deleteRow.rowHeight <= clip.y + clip.height)
+            m.assertEqual(dialog.dialogHeight, deleteRow.translation[1] + deleteRow.rowHeight + 52)
+            m.top.getScene().removeChild(dialog)
+        end function
+
+        @it("scrolls Delete fully into view below a wrapped episode title")
+        function _()
+            dialog = m.openFullEpisodeMenu("The Mysterious Disappearance of My Fair Cousin Itt")
+            cards = dialog.findNode("actionCards")
+            deleteRow = cards.getChild(6)
+            clip = dialog.findNode("actionViewport").clippingRect
+
+            deleteRow.setFocus(true)
+
+            rowTop = deleteRow.translation[1] + cards.translation[1]
+            m.assertTrue(cards.translation[1] < 0)
+            m.assertTrue(rowTop >= clip.y)
+            m.assertTrue(rowTop + deleteRow.rowHeight <= clip.y + clip.height)
+            m.top.getScene().removeChild(dialog)
+        end function
+
+        private function openFullEpisodeMenu(episodeTitle as string) as object
+            dialog = m.top.getScene().createChild("MediaActionsDialog")
+            item = m.createEpisode()
+            item.Name = episodeTitle
+            item.SeriesName = "The Addams Family"
+            item.SeriesId = "series-1"
+            item.SeasonId = "season-2"
+            item.ParentIndexNumber = 2
+            item.IndexNumber = 1
+            item.CanDelete = true
+            dialog.showDeleteInTitleOptions = true
+            dialog.session = { server: "http://example.invalid", token: "token", userId: "user" }
+            dialog.item = item
+            dialog.itemImageUrl = "pkg:/images/media-card/thumbnail-placeholder-441x249.png"
+            dialog.homeDismissalActions = ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"]
+            dialog.callFunc("openMediaActions")
+            return dialog
         end function
 
         @describe("action events")
@@ -475,6 +545,146 @@ namespace tests
 
             m.assertTrue(dialog.closeRequested)
             m.assertInvalid(dialog.mediaActionSelected)
+        end function
+
+        @describe("deletion permission and confirmation")
+
+        @it("hides Delete by default even when the selected item grants permission")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.session = { server: "http://example.invalid", token: "token", userId: "user" }
+            dialog.item = { Id: "season-1", Type: "Season", CanDelete: true }
+            dialog.callFunc("openMediaActions")
+            dialog.callFunc("getContentComponent").actionSelected = "DeleteItem"
+
+            m.assertEqual(dialog.options.Count(), 1)
+            m.assertInvalid(dialog.deleteRequested)
+        end function
+
+        @it("skips the permission lookup when Delete is off")
+        function _()
+            m.top.session = { server: "http://example.invalid", token: "token", userId: "user" }
+            m.top.item = { Id: "season-1", Type: "Season" }
+
+            m.top.callFunc("openMediaActions")
+
+            m.assertInvalid(m.node.deletion.permissionTask)
+            m.top.session = invalid
+        end function
+
+        @it("waits for the permission response and shows Delete on the first opening")
+        function _()
+            lookup = m.openMenuWithUnknownPermission()
+
+            m.assertEqual(m.top.opacity, 0)
+            for each child in m.top.getChildren(-1, 0)
+                m.assertNotEqual(child.subtype(), "Timer")
+            end for
+            m.assertEqual(lookup.request.itemId, "season-1")
+            m.assertEqual(lookup.request.action, "GetDeletePermission")
+            lookup.response = { ok: true, canDelete: true }
+
+            m.assertEqual(m.top.opacity, 1)
+            m.assertEqual(m.top.options[1].key, "DeleteItem")
+            m.assertInvalid(m.node.deletion.permissionTask)
+        end function
+
+        @it("opens without Delete when the lookup fails")
+        function _()
+            lookup = m.openMenuWithUnknownPermission()
+            lookup.response = { ok: false }
+
+            m.assertEqual(m.top.opacity, 1)
+            m.assertEqual(m.top.options.Count(), 1)
+            m.assertInvalid(m.node.deletion.permissionTask)
+        end function
+
+        @it("opens with the other actions when the permission lookup denies Delete")
+        function _()
+            lookup = m.openMenuWithUnknownPermission()
+            lookup.response = { ok: true, canDelete: false }
+
+            m.assertEqual(m.top.opacity, 1)
+            m.assertEqual(m.top.options.Count(), 1)
+            m.assertInvalid(m.node.deletion.permissionTask)
+        end function
+
+        @it("Back cancels opening and a late response leaves the dialog closed")
+        function _()
+            lookup = m.openMenuWithUnknownPermission()
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+            lookup.response = { ok: true, canDelete: true }
+
+            m.assertTrue(m.top.closeRequested)
+            m.assertFalse(m.top.findNode("dialog").visible)
+            m.assertInvalid(m.node.deletion.permissionTask)
+        end function
+
+        @it("ignores Delete when the selected item denies permission")
+        function _()
+            dialog = m.openDeletionDialog(false)
+
+            dialog.callFunc("getContentComponent").actionSelected = "DeleteItem"
+
+            m.assertEqual(dialog.options.Count(), 1)
+            m.assertInvalid(dialog.deleteRequested)
+        end function
+
+        @it("requests confirmation for the selected season while keeping Title Actions open")
+        function _()
+            dialog = m.openDeletionDialog(true)
+            m.assertEqual(dialog.options[1].label, "Delete")
+
+            dialog.callFunc("getContentComponent").actionSelected = "DeleteItem"
+
+            m.assertEqual(dialog.deleteRequested.itemId, "season-1")
+            m.assertFalse(dialog.closeRequested)
+            m.assertInvalid(dialog.mediaActionSelected)
+        end function
+
+        @it("returns to the Delete row after Cancel")
+        function _()
+            dialog = m.openDeletionDialog(true)
+            content = dialog.callFunc("getContentComponent")
+            row = content.findNode("actionCard-1")
+            row.setFocus(true)
+            content.actionSelected = "DeleteItem"
+
+            dialog.callFunc("resolveDeletion", invalid)
+
+            m.assertTrue(row.hasFocus())
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("removes Delete when the server revokes permission")
+        function _()
+            dialog = m.openDeletionDialog(true)
+            content = dialog.callFunc("getContentComponent")
+            content.actionSelected = "DeleteItem"
+
+            dialog.callFunc("resolveDeletion", { ok: false, status: 403, errorMessage: "Forbidden" })
+
+            m.assertEqual(dialog.options.Count(), 1)
+            m.assertFalse(dialog.closeRequested)
+            m.assertInvalid(dialog.mediaActionSelected)
+        end function
+
+        private function openMenuWithUnknownPermission() as object
+            m.top.showDeleteInTitleOptions = true
+            m.top.session = { server: "http://example.invalid", token: "token", userId: "user" }
+            m.top.item = { Id: "season-1", Type: "Season" }
+            m.top.callFunc("openMediaActions")
+            return m.node.deletion.permissionTask
+        end function
+
+        private function openDeletionDialog(allowed as boolean) as object
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.showDeleteInTitleOptions = true
+            dialog.session = { server: "http://example.invalid", token: "token", userId: "user" }
+            dialog.item = { Id: "season-1", Name: "Season 1", Type: "Season", CanDelete: allowed }
+            dialog.callFunc("openMediaActions")
+            return dialog
         end function
 
         function createMovie() as object

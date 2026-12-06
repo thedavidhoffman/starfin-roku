@@ -1,0 +1,134 @@
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/Remote.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    initHandlers()
+    m.prompt.scrollLimit = 0
+    renderTarget()
+    onPendingChanged()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.prompt = { message: m.top.findNode("deleteMessage"), viewport: m.top.findNode("messageViewport"), progress: m.top.findNode("pendingLabel") }
+    m.buttons = { cancel: m.top.findNode("cancel"), deleteButton: m.top.findNode("deleteButton") }
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.top.observeField("item", "renderTarget")
+    m.top.observeField("pending", "onPendingChanged")
+    m.buttons.cancel.observeField("buttonSelected", "onCancel")
+    m.buttons.deleteButton.observeField("buttonSelected", "onDelete")
+end sub
+
+'-------------------------------------------------------------------------------
+' focusCancel
+'-------------------------------------------------------------------------------
+sub focusCancel()
+    m.buttons.cancel.hasFocusVisual = true
+    m.buttons.deleteButton.hasFocusVisual = false
+    m.buttons.cancel.setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' onCancel
+'-------------------------------------------------------------------------------
+sub onCancel()
+    if not m.top.pending then m.top.decision = false
+end sub
+
+'-------------------------------------------------------------------------------
+' onDelete
+'-------------------------------------------------------------------------------
+sub onDelete()
+    if not m.top.pending then m.top.decision = true
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if m.top.pending then
+        if press and key = Remote.Key.Back then m.top.decision = false
+        return true
+    end if
+    if not press then return false
+    if (key = Remote.Key.Down or key = Remote.Key.Up) and m.prompt.scrollLimit > 0 then
+        offset = -m.prompt.message.translation[1] + (key = Remote.Key.Down ? 48 : -48)
+        if offset < 0 then offset = 0
+        if offset > m.prompt.scrollLimit then offset = m.prompt.scrollLimit
+        m.prompt.message.translation = [0, -offset]
+    else if key = Remote.Key.Back then
+        onCancel()
+    else if key = Remote.Key.Left then
+        focusCancel()
+    else if key = Remote.Key.Right then
+        m.buttons.cancel.hasFocusVisual = false
+        m.buttons.deleteButton.hasFocusVisual = true
+        m.buttons.deleteButton.setFocus(true)
+    else
+        return false
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' renderTarget
+'-------------------------------------------------------------------------------
+sub renderTarget()
+    item = m.top.item
+    if item = invalid then return
+    title = Strings.Trim(item.Name)
+    target = "this item"
+    if title <> "" then target = "“" + title + "”"
+    seriesTitle = Strings.Trim(item.SeriesName)
+    warning = "This permanently removes the media files from your server."
+    if item.Type = MediaItem.Type.Episode then
+        seasonNumber = Strings.Trim(item.ParentIndexNumber)
+        episodeNumber = Strings.Trim(item.IndexNumber)
+        if seasonNumber <> "" and episodeNumber <> "" then target += " (S" + seasonNumber + " E" + episodeNumber + ")"
+        if seriesTitle <> "" then target += " from “" + seriesTitle + "”"
+    else if item.Type = MediaItem.Type.Season then
+        if title <> "" then target = title
+        if seriesTitle <> "" then target += " of “" + seriesTitle + "”"
+        target += " and all its episodes"
+    else if item.Type = MediaItem.Type.Series then
+        target += " and all its seasons and episodes"
+    else if item.Type <> MediaItem.Type.Movie then
+        warning = "This action is permanent."
+    end if
+
+    m.prompt.message.text = "Delete " + target + "? " + warning
+    m.prompt.message.translation = [0, 0]
+    messageHeight = m.prompt.message.boundingRect().height
+    visibleHeight = messageHeight
+    if visibleHeight > 400 then visibleHeight = 400
+    m.prompt.scrollLimit = messageHeight - visibleHeight
+    m.prompt.viewport.clippingRect = [0, 0, 880, visibleHeight]
+    buttonTop = visibleHeight + 36
+    m.buttons.cancel.translation = [390, buttonTop]
+    m.buttons.deleteButton.translation = [630, buttonTop]
+    m.top.contentHeight = buttonTop + m.buttons.cancel.buttonHeight
+end sub
+
+'-------------------------------------------------------------------------------
+' onPendingChanged
+'-------------------------------------------------------------------------------
+sub onPendingChanged()
+    pending = m.top.pending
+    m.buttons.cancel.visible = not pending
+    m.buttons.deleteButton.visible = not pending
+    m.prompt.viewport.visible = not pending
+    m.prompt.progress.visible = pending
+    if pending then m.top.setFocus(true)
+end sub

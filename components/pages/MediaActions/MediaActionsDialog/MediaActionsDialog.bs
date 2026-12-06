@@ -1,3 +1,6 @@
+import "pkg:/source/AppMessage.bs"
+import "pkg:/source/TaskControl.bs"
+import "pkg:/source/MediaDeletion.bs"
 import "pkg:/source/WatchedAction.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Format.bs"
@@ -15,25 +18,67 @@ sub openMediaActions()
     m.top.untitledContentTop = m.top.contentMargin
     m.top.closeOnContentSelected = false
     m.top.mediaActionSelected = invalid
-    m.top.options = getMediaActionOptions()
+    stopPermissionLookup()
+    m.deletion = { allowed: false, confirming: false, permissionTask: invalid }
+    if m.top.showDeleteInTitleOptions and m.top.item <> invalid and Strings.Trim(m.top.item.Id) <> "" and m.top.session <> invalid then
+        m.deletion.allowed = m.top.item.CanDelete = true
+        if m.top.item.CanDelete = invalid then
+            startPermissionLookup()
+            return
+        end if
+    end if
+    presentMediaActions()
+end sub
+
+'-------------------------------------------------------------------------------
+' startPermissionLookup
+'-------------------------------------------------------------------------------
+sub startPermissionLookup()
+    ' Keep remote input on the dialog while its presentation is deferred.
+    m.dialog.visible = true
+    m.top.opacity = 0
+    m.top.setFocus(true)
+    lookup = CreateObject("roSGNode", "MediaDeletionTask")
+    m.deletion.permissionTask = lookup
+    lookup.observeFieldScoped("response", "onPermissionLookupFinished")
+    lookup.request = buildDeletionRequest(MediaDeletion.Command.Permission)
+    lookup.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' presentMediaActions
+'-------------------------------------------------------------------------------
+sub presentMediaActions()
     m.top.contentComponentName = "MediaActionsContent"
 
     content = m.top.callFunc("getContentComponent")
     content.unobserveField("actionSelected")
+    renderOptions()
+    content.observeField("actionSelected", "onMediaActionSelected")
+    m.top.opacity = 1
+    m.top.callFunc("openDialog")
+    focusContent()
+end sub
+
+'-------------------------------------------------------------------------------
+' renderOptions
+'-------------------------------------------------------------------------------
+sub renderOptions()
+    options = getMediaActionOptions()
+    if m.deletion.allowed then options.Push({ key: MediaDeletion.Command.Delete, label: "Delete", icon: "pkg:/images/media-actions/delete.png" })
+    m.top.options = options
+    content = m.top.callFunc("getContentComponent")
     dimensions = content.callFunc("configureActions", {
         title: m.top.title
         detail: getMediaDetail()
         imageUrl: m.top.itemImageUrl
         logoOverlayUrl: m.top.logoOverlayUrl
+        fitArtwork: m.top.fitArtwork
         cropEpisodeArtwork: isTVEpisode() and not m.top.fitArtwork
         options: m.top.options
     })
     m.top.dialogWidth = dimensions.width + 2 * m.top.contentMargin
     m.top.callFunc("fitContentHeight", dimensions.height)
-    content.observeField("actionSelected", "onMediaActionSelected")
-
-    m.top.callFunc("openDialog")
-    focusContent()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -59,7 +104,7 @@ function getMediaActionOptions() as object
     end if
     if m.top.homeDismissalActions <> invalid then
         for each action in m.top.homeDismissalActions
-            if action = HomeDismissals.Action.HideWatching then options.Push({ key: action, label: "Hide from Continue Watching", icon: "pkg:/images/media-actions/hide.png" })
+            if action = HomeDismissals.Action.HideWatching then options.Push({ key: action, label: "Hide from Continue Watching", icon: "pkg:/images/media-actions/hide.png", scrollLabel: true })
             if action = HomeDismissals.Action.HideBoth then
                 options.Push({
                     key: action
@@ -131,7 +176,7 @@ end function
 '-------------------------------------------------------------------------------
 function getFavoriteOption() as object
     isFavorite = m.top.item <> invalid and m.top.item.UserData <> invalid and m.top.item.UserData.IsFavorite = true
-    if isFavorite then return { key: "RemoveFromFavorites", label: "Remove from Favorites", icon: "pkg:/images/media-actions/favorite-filled.png" }
+    if isFavorite then return { key: "RemoveFromFavorites", label: "Remove from Favorites", icon: "pkg:/images/media-actions/favorite-filled.png", scrollLabel: true }
     return { key: "AddToFavorites", label: "Add to Favorites", icon: "pkg:/images/media-actions/favorite.png" }
 end function
 
@@ -145,6 +190,12 @@ sub onMediaActionSelected(event as object)
     itemId = Strings.ToString(m.top.item.Id)
     if itemId = "" or isSupportedAction(action) <> true then return
 
+    if action = MediaDeletion.Command.Delete then
+        if m.deletion.confirming then return
+        m.deletion.confirming = true
+        m.top.deleteRequested = buildDeletionRequest(action)
+        return
+    end if
     m.top.mediaActionSelected = {
         itemId: itemId
         action: action
@@ -163,3 +214,58 @@ function isSupportedAction(action as string) as boolean
     end for
     return false
 end function
+
+'-------------------------------------------------------------------------------
+' buildDeletionRequest
+'-------------------------------------------------------------------------------
+function buildDeletionRequest(action as string) as object
+    request = { action: action, itemId: m.top.item.Id }
+    request.Append(m.top.session)
+    return request
+end function
+
+'-------------------------------------------------------------------------------
+' stopPermissionLookup
+'-------------------------------------------------------------------------------
+sub stopPermissionLookup()
+    if m.deletion = invalid or m.deletion.permissionTask = invalid then return
+    m.deletion.permissionTask.unobserveFieldScoped("response")
+    m.deletion.permissionTask.control = TaskControl.Command.Stop
+    m.deletion.permissionTask = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' onPermissionLookupFinished
+'-------------------------------------------------------------------------------
+sub onPermissionLookupFinished(event as object)
+    if m.deletion.permissionTask = invalid then return
+    sender = event.getRoSGNode()
+    if not sender.isSameNode(m.deletion.permissionTask) then return
+    result = event.getData()
+    m.deletion.allowed = result <> invalid and result.ok = true and result.canDelete = true
+    stopPermissionLookup()
+    presentMediaActions()
+end sub
+
+'-------------------------------------------------------------------------------
+' onCloseRequested
+'-------------------------------------------------------------------------------
+sub onCloseRequested()
+    stopPermissionLookup()
+end sub
+
+'-------------------------------------------------------------------------------
+' resolveDeletion
+'-------------------------------------------------------------------------------
+sub resolveDeletion(result as dynamic)
+    if not m.deletion.confirming then return
+    m.deletion.confirming = false
+    if result <> invalid then
+        if result.status = 403 or result.status = 401 then
+            m.deletion.allowed = false
+            renderOptions()
+        end if
+    end if
+    focusContent()
+    if result <> invalid then AppMessage.Show("Unable to delete " + getMediaTitle() + ". " + Strings.ToString(result.errorMessage))
+end sub

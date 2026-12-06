@@ -1,7 +1,9 @@
+import "pkg:/components/pages/MediaActions/MediaItemObserver.bs"
 import "pkg:/source/Trailers.bs"
 import "pkg:/source/UnwatchedEpisodeCount.bs"
 import "pkg:/source/WatchedAction.bs"
 import "pkg:/source/MediaState.bs"
+import "pkg:/source/MediaItem.bs"
 import "pkg:/components/pages/Video/TVShow/Helpers/WatchedState.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Remote.bs"
@@ -91,6 +93,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    m.global.observeFieldScoped("mediaItemChanged", "onMediaItemChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     m.watchedTask.observeField("response", "onWatchedTaskResponse")
     m.videoToolbar.observeField("markAsWatchedSelected", "onMarkAsWatchedSelected")
@@ -354,6 +357,13 @@ end function
 ' onLoadRequestChanged
 '-------------------------------------------------------------------------------
 sub onLoadRequestChanged()
+    loadSeriesPage()
+end sub
+
+'-------------------------------------------------------------------------------
+' loadSeriesPage
+'-------------------------------------------------------------------------------
+sub loadSeriesPage(deletedSeasonIndex = invalid as dynamic)
     cancelWatchedAction()
     m.videoToolbar.supportsWatchedActions = false
     m.episodeCountRefresh.callFunc("cancel")
@@ -361,7 +371,8 @@ sub onLoadRequestChanged()
     if request = invalid then return
 
     m.pageState.request = request
-    skipSingleSeason = SettingsStore.GetSettingValue(request.settings, SettingsStore.Key.SkipSingleSeasonSeries) = SettingsStore.Toggle.On
+    m.pageState.deletedSeasonIndex = deletedSeasonIndex
+    skipSingleSeason = deletedSeasonIndex = invalid and SettingsStore.GetSettingValue(request.settings, SettingsStore.Key.SkipSingleSeasonSeries) = SettingsStore.Toggle.On
     ' Keep the loading page focusable without flashing details before a shortcut.
     m.top.opacity = (skipSingleSeason ? 0 : 1)
     m.pageState.playbackRefresh = { needed: false, playPending: false }
@@ -538,6 +549,13 @@ sub handleTVShowResponse(response as dynamic)
     m.videoToolbar.visible = true
     renderSeries(payload.series, false)
     renderSeasons(m.pageState.seasons)
+    index = m.pageState.deletedSeasonIndex
+    m.pageState.Delete("deletedSeasonIndex")
+    if index <> invalid and m.pageState.seasons.Count() > 0 then
+        if index >= m.pageState.seasons.Count() then index = m.pageState.seasons.Count() - 1
+        m.seasonsGrid.jumpToItem = index
+        m.pageState.focusArea = "seasons"
+    end if
     m.log.activity("Viewing TV show " + ActivityLog.ItemTitle(payload.series, "TV show") + "; seasons=" + m.pageState.seasons.Count().ToStr())
     Spinner.Hide()
     if m.pageState.focusArea = "videoToolbar" then
@@ -734,6 +752,11 @@ end sub
 '-------------------------------------------------------------------------------
 sub activate()
     AsyncLifecycle.BeginFromField(m.pageState.lifecycle, m.pageState.request, "itemId")
+    if m.pageState.seasonsNeedReload = true then
+        m.pageState.seasonsNeedReload = false
+        loadSeriesPage(m.seasonsGrid.itemFocused)
+        return
+    end if
     refreshEpisodeCounts()
     if m.pageState.playbackRefresh.needed then refreshPlaybackTargets()
     if m.pageState.seriesLoaded <> true then
@@ -1110,6 +1133,7 @@ function openSeasonMediaActions() as boolean
         closeField: "closeRequested"
         item: node.raw
         itemImageUrl: node.HDPosterUrl
+        fitArtwork: true
         server: request.server
         token: request.token
         userId: request.userId
@@ -1195,4 +1219,24 @@ end sub
 sub handleTrailersClosed()
     focusVideoToolbar()
     m.videoToolbar.callFunc("focusTrailer")
+end sub
+
+'-------------------------------------------------------------------------------
+' applyPublishedItemChange
+'-------------------------------------------------------------------------------
+sub applyPublishedItemChange(change as object, removal as boolean)
+    if removal then
+        if change.itemType = MediaItem.Type.Episode and change.seriesId = m.top.loadRequest.itemId then invalidatePlaybackTargets()
+        belongsToSeries = change.itemType = MediaItem.Type.Season and change.seriesId <> invalid and change.seriesId = m.top.loadRequest.itemId
+        if not belongsToSeries and not MediaState.ContainsItem(m.pageState.seasons, change.itemId) then return
+        if m.top.visible and m.pageState.lifecycle.isActive then
+            index = m.pageState.deletedSeasonIndex
+            if index = invalid then index = m.seasonsGrid.itemFocused
+            loadSeriesPage(index)
+        else
+            m.pageState.seasonsNeedReload = true
+        end if
+    else
+        m.top.mediaStateChange = change
+    end if
 end sub

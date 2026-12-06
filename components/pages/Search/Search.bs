@@ -1,3 +1,4 @@
+import "pkg:/components/pages/MediaActions/MediaItemObserver.bs"
 import "pkg:/source/MediaCardContent.bs"
 import "pkg:/source/UnwatchedEpisodeCount.bs"
 import "pkg:/source/RemotePlayback.bs"
@@ -29,6 +30,7 @@ sub init()
         request: invalid
         query: ""
         submittedQuery: ""
+        displayedQuery: ""
         minimumQueryLength: 3
         rowNodes: []
         rowHeights: []
@@ -63,6 +65,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    m.global.observeFieldScoped("mediaItemChanged", "onMediaItemChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     m.episodeCountRefresh.observeField("response", "onEpisodeCountsRefreshed")
 
@@ -87,6 +90,14 @@ end sub
 sub activate()
     refreshEpisodeCounts()
     bindSearchSpinner()
+    if m.searchState.refreshDeletedQuery <> invalid then
+        query = m.searchState.refreshDeletedQuery
+        m.searchState.Delete("refreshDeletedQuery")
+        if query = m.searchState.displayedQuery then
+            runSearch(query)
+            return
+        end if
+    end if
     m.top.setFocus(true)
     if hasRows() and m.searchState.focusedRowIndex >= 0 then
         focusRow(m.searchState.focusedRowIndex)
@@ -177,11 +188,10 @@ end sub
 '-------------------------------------------------------------------------------
 ' runSearch
 '-------------------------------------------------------------------------------
-sub runSearch()
+sub runSearch(query = invalid as dynamic)
     if m.searchState.loading.inFlight or m.searchState.loading.stopping then return
 
-    query = Strings.Trim(m.keyboard.text)
-    m.searchState.query = query
+    if query = invalid then query = Strings.Trim(m.keyboard.text)
 
     if Len(query) < m.searchState.minimumQueryLength then
         m.searchState.submittedQuery = ""
@@ -218,8 +228,13 @@ sub onSearchResponse()
     if Strings.ToString(response.query) <> m.searchState.submittedQuery then return
 
     finishSearchLoading()
+    if m.searchState.refreshDeletedQuery = response.query then
+        onSearchTaskStateChanged()
+        return
+    end if
 
     if response.ok <> true then
+        m.searchState.Delete("deletionFocus")
         clearRows()
         message = (response.failureKind <> invalid ? "Search failed. " : "") + RequestFailure.GetDisplayMessage(response, "Search failed.")
         AppMessage.Show(message)
@@ -228,7 +243,18 @@ sub onSearchResponse()
         return
     end if
 
+    target = m.searchState.deletionFocus
+    m.searchState.Delete("deletionFocus")
     renderRows(response.payload)
+    if target <> invalid and hasRows() then
+        focusRow(target.rowIndex)
+        shelf = m.searchState.rowNodes[m.searchState.focusedRowIndex]
+        if shelf.subtype() = "HomeShelf" and shelf.rowContent.title = target.title then
+            index = target.itemIndex
+            if index >= shelf.rowContent.getChildCount() then index = shelf.rowContent.getChildCount() - 1
+            if index >= 0 then shelf.callFunc("activate", shelf.rowContent.getChild(index).raw.Id)
+        end if
+    end if
     resultCount = 0
     if response.payload <> invalid then
         if Type(response.payload.moviesAndSeries) = "roArray" then resultCount = resultCount + response.payload.moviesAndSeries.Count()
@@ -251,6 +277,8 @@ end sub
 ' cancelSearch
 '-------------------------------------------------------------------------------
 sub cancelSearch(restoreFocus as boolean)
+    m.searchState.Delete("deletionFocus")
+    if restoreFocus then m.searchState.Delete("refreshDeletedQuery")
     wasInFlight = m.searchState.loading.inFlight
     AsyncLifecycle.Deactivate(m.searchState.lifecycle)
     if wasInFlight then m.searchState.loading.stopping = true
@@ -264,10 +292,15 @@ end sub
 ' onSearchTaskStateChanged
 '-------------------------------------------------------------------------------
 sub onSearchTaskStateChanged()
-    if m.searchState.loading.stopping <> true then return
-
     taskState = LCase(m.searchTask.state)
-    if taskState = "stop" or taskState = "done" or taskState = "init" then m.searchState.loading.stopping = false
+    if taskState <> "stop" and taskState <> "done" and taskState <> "init" then return
+    m.searchState.loading.stopping = false
+    if not m.top.visible or m.searchState.loading.inFlight then return
+    query = m.searchState.refreshDeletedQuery
+    if query <> invalid and query = m.searchState.submittedQuery then
+        m.searchState.Delete("refreshDeletedQuery")
+        runSearch(query)
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
@@ -296,6 +329,7 @@ sub renderRows(payload as dynamic)
     refreshEpisodeCounts()
     m.helpLabel.visible = hasRows() <> true
     if hasRows() then
+        m.searchState.displayedQuery = m.searchState.submittedQuery
         focusRow(0)
     else
         focusKeyboard()
@@ -465,6 +499,7 @@ end function
 ' clearRows
 '-------------------------------------------------------------------------------
 sub clearRows()
+    m.searchState.displayedQuery = ""
     m.episodeCountRefresh.callFunc("cancel")
     childCount = m.resultsGroup.getChildCount()
     if childCount > 0 then m.resultsGroup.removeChildrenIndex(childCount, 0)
@@ -762,6 +797,53 @@ sub onEpisodeCountsRefreshed()
                     updated = UnwatchedEpisodeCount.WithRefreshedCount(child.raw, refreshed)
                     if updated <> invalid then child.raw = updated
                 end for
+            end for
+        end if
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshAfterDeletion
+'-------------------------------------------------------------------------------
+sub refreshAfterDeletion(itemId as string)
+    if m.searchState.loading.inFlight then
+        m.searchState.refreshDeletedQuery = m.searchState.submittedQuery
+        return
+    end if
+    index = m.searchState.focusedRowIndex
+    if index < 0 or index >= m.searchState.rowNodes.Count() or m.searchState.rowNodes[index].subtype() <> "HomeShelf" then
+        runSearch(m.searchState.displayedQuery)
+        return
+    end if
+    row = m.searchState.rowNodes[index].rowContent
+    itemIndex = 0
+    for each child in row.getChildren(-1, 0)
+        if child.raw.Id = itemId then exit for
+        itemIndex++
+    end for
+    if itemIndex < row.getChildCount() then m.searchState.deletionFocus = { rowIndex: index, itemIndex: itemIndex, title: row.title }
+    runSearch(m.searchState.displayedQuery)
+end sub
+
+'-------------------------------------------------------------------------------
+' applyPublishedItemChange
+'-------------------------------------------------------------------------------
+sub applyPublishedItemChange(change as object, removal as boolean)
+    if not removal then
+        applyMediaStateChange(change)
+        return
+    end if
+    for each shelf in m.searchState.rowNodes
+        if shelf.subtype() = "HomeShelf" then
+            for each card in shelf.rowContent.getChildren(-1, 0)
+                if card.raw.Id = change.itemId then
+                    if m.top.visible then
+                        refreshAfterDeletion(change.itemId)
+                    else
+                        m.searchState.refreshDeletedQuery = m.searchState.displayedQuery
+                    end if
+                    return
+                end if
             end for
         end if
     end for

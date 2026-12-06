@@ -7,7 +7,7 @@ namespace tests
     class VideoLibraryTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
-            m.node.pageState.watchRefresh = { loaded: false, pending: false, active: false, items: [], nextStartIndex: 0, targetCount: 0, focusId: "", focusIndex: 0 }
+            m.node.pageState.watchRefresh = { loaded: false, pending: false, afterDeletion: false, active: false, items: [], nextStartIndex: 0, targetCount: 0, focusId: "", focusIndex: 0 }
             m.originalCountMode = m.global.showUnwatchedEpisodeCount
             m.global.showUnwatchedEpisodeCount = "off"
             m.node.itemsGrid = m.node.top.findNode("itemsGrid")
@@ -38,7 +38,63 @@ namespace tests
             m.cleanupRestoreRegistry()
         end function
 
+        @describe("library deletion refresh")
+
+        @it("reloads the previously loaded range even in an ordinary title browse")
+        function _()
+            m.top.loadRequest = { server: "http://server", userId: "user" }
+            m.prepareWatchRefresh("Title")
+            m.top.visible = true
+            m.node.pageState.allItems = [{ Id: "one" }, { Id: "two" }]
+
+            m.global.mediaItemChanged = { server: "http://server", userId: "user", itemId: "one", action: "deleted" }
+
+            m.assertTrue(m.node.pageState.watchRefresh.active)
+            m.assertEqual(m.node.pageState.watchRefresh.targetCount, 2)
+            m.assertEqual(m.node.videoLibraryTask.request.pageStartIndex, 0)
+            'bs:disable-next-line 1140
+            cancelWatchStatusRefresh()
+        end function
+
         @describe("item selection")
+
+        @it("prefers the movie thumb to its backdrop and focused poster")
+        function _()
+            item = { Id: "movie", Type: "Movie", ImageTags: { Thumb: "thumb" }, BackdropImageTags: ["back"] }
+            request = m.openLibraryTitleOptions("movies", item)
+
+            m.assertEqual(request.itemImageUrl, "http://server/Items/movie/Images/Thumb?tag=thumb&maxWidth=512&maxHeight=288&quality=90")
+            m.assertTrue(request.fitArtwork)
+        end function
+
+        @it("uses the first series backdrop when there is no thumb")
+        function _()
+            item = { Id: "series", Type: "Series", ImageTags: {}, BackdropImageTags: ["first", "second"] }
+            request = m.openLibraryTitleOptions("tvshows", item)
+
+            m.assertEqual(request.itemImageUrl, "http://server/Items/series/Images/Backdrop?tag=first&maxWidth=512&maxHeight=288&quality=90")
+        end function
+
+        @it("fits the displayed poster when the library item has no landscape artwork")
+        function _()
+            request = m.openLibraryTitleOptions("tvshows", { Id: "series", Type: "Series", ImageTags: {} })
+
+            m.assertEqual(request.itemImageUrl, "http://server/displayed.jpg")
+            m.assertTrue(request.fitArtwork)
+        end function
+
+        private function openLibraryTitleOptions(collectionType as string, item as object) as object
+            m.node.pageState.request = { collectionType: collectionType, server: "http://server", userId: "user", token: "token" }
+            'bs:disable-next-line 1140
+            content = buildVideoLibraryContent([item])
+            content.getChild(0).HDPosterUrl = "http://server/displayed.jpg"
+            m.node.itemsGrid.content = content
+            m.node.itemsGrid.itemFocused = 0
+
+            'bs:disable-next-line 1140
+            openMediaActions()
+            return m.top.overlayRequested
+        end function
 
         @it("passes the focused video and its artwork to Title Actions")
         function _()
@@ -3784,6 +3840,41 @@ namespace tests
             m.assertEqual(m.node.pageState.allItems.Count(), 3)
             m.assertFalse(m.node.pageState.watchRefresh.active)
             m.assertTrue(m.node.pageState.watchRefresh.pending)
+        end function
+
+        @it("keeps Sort focused when a background deletion refresh replaces the grid")
+        function _()
+            m.prepareWatchRefresh("Title")
+            sortButton = m.top.findNode("sortButton")
+            sortButton.setFocus(true)
+            'bs:disable-next-line 1140
+            refreshAfterDeletion("0")
+
+            m.deliverWatchPage([{ Id: "1", Type: "Movie" }, { Id: "2", Type: "Movie" }], 0, 2, false, 2)
+
+            m.assertTrue(sortButton.hasFocus() or sortButton.isInFocusChain())
+            m.assertEqual(m.node.pageState.allItems.Count(), 2)
+        end function
+
+        @it("retries a failed deletion refresh on returning to a title-sorted library and resumes paging")
+        function _()
+            m.prepareWatchRefresh("Title")
+            m.stubCall(AppMessage.Show, invalid)
+            'bs:disable-next-line 1140
+            refreshAfterDeletion("0")
+            'bs:disable-next-line 1140
+            handleWatchStatusRefreshResponse({ ok: false, errorMessage: "Unavailable" })
+            m.top.callFunc("deactivate")
+
+            m.top.callFunc("activate")
+            m.assertTrue(m.node.pageState.watchRefresh.active)
+            m.assertEqual(m.node.videoLibraryTask.request.pageStartIndex, 0)
+            m.deliverWatchPage([{ Id: "1", Type: "Movie" }, { Id: "2", Type: "Movie" }, { Id: "3", Type: "Movie" }], 0, 3, true, 4)
+
+            m.assertFalse(m.node.pageState.watchRefresh.pending)
+            m.assertFalse(m.node.pageState.watchRefresh.afterDeletion)
+            m.assertEqual(m.node.pageState.allItems[0].Id, "1")
+            m.assertEqual(m.node.videoLibraryTask.request.pageStartIndex, 3)
         end function
 
         private sub prepareWatchRefresh(mode as string)
