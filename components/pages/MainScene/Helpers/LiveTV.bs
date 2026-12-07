@@ -1,4 +1,6 @@
 import "pkg:/source/String.bs"
+import "pkg:/source/LiveTvBrowse.bs"
+import "pkg:/source/MediaItem.bs"
 '-------------------------------------------------------------------------------
 ' liveTvHandleHomeSelected
 '-------------------------------------------------------------------------------
@@ -21,6 +23,7 @@ sub liveTvShow(item as dynamic)
     page = CreateObject("roSGNode", "LiveTV")
     page.observeField("closeRequested", "liveTvHandleCloseRequested")
     page.observeField("playSelected", "liveTvHandlePlaySelected")
+    page.observeField("favoriteRequested", "liveTvHandleFavoriteRequested")
     page.observeField("overlayRequested", "liveTvHandleOverlayRequested")
 
     loadRequest = buildSessionLoadRequest()
@@ -36,6 +39,39 @@ sub liveTvShow(item as dynamic)
 end sub
 
 '-------------------------------------------------------------------------------
+' isLiveTvFavoritePending
+'-------------------------------------------------------------------------------
+function isLiveTvFavoritePending(channelId as string) as boolean
+    if m.session = invalid then return false
+    return m.mediaActionsController.callFunc("hasPendingFavorite", m.session.server, m.session.userId, channelId)
+end function
+
+'-------------------------------------------------------------------------------
+' liveTvHandleFavoriteRequested
+'-------------------------------------------------------------------------------
+sub liveTvHandleFavoriteRequested(event as object)
+    if m.liveTvPage = invalid or m.session = invalid then return
+    if not event.getRoSGNode().isSameNode(m.liveTvPage) then return
+    guideRequest = m.liveTvPage.loadRequest
+    if guideRequest = invalid or guideRequest.accountKey <> m.session.accountKey then return
+    selection = event.getData()
+    if selection = invalid then return
+    if selection.action <> LiveTvBrowse.ChannelAction.Favorite and selection.action <> LiveTvBrowse.ChannelAction.Unfavorite then return
+    channelId = Strings.ToString(selection.channelId)
+    if channelId = "" or isLiveTvFavoritePending(channelId) then return
+
+    m.mediaActionsController.callFunc("executeAction", {
+        action: selection.action
+        itemId: channelId
+        item: { Id: channelId, Type: MediaItem.Type.TvChannel, Name: selection.channelName }
+        server: m.session.server
+        token: m.session.token
+        userId: m.session.userId
+        sessionGeneration: m.sessionGeneration
+    })
+end sub
+
+'-------------------------------------------------------------------------------
 ' liveTvHandleOverlayRequested
 '-------------------------------------------------------------------------------
 sub liveTvHandleOverlayRequested()
@@ -45,7 +81,13 @@ sub liveTvHandleOverlayRequested()
     if request = invalid then return
 
     overlay = m.overlayHost.callFunc("openOverlay", request)
-    if overlay = invalid then page.callFunc("handleBrowseClosed", "")
+    if overlay = invalid then
+        if request.id = LiveTvBrowse.Overlay.ChannelActions then
+            page.callFunc("handleChannelActionsClosed", "")
+        else
+            page.callFunc("handleBrowseClosed", invalid)
+        end if
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
@@ -53,7 +95,15 @@ end sub
 '-------------------------------------------------------------------------------
 sub liveTvHandleBrowseClosed(closed as object)
     if m.liveTvPage = invalid then return
-    m.liveTvPage.callFunc("handleBrowseClosed", Strings.ToString(closed.selectedFilter))
+    m.liveTvPage.callFunc("handleBrowseClosed", closed.browseSelection)
+end sub
+
+'-------------------------------------------------------------------------------
+' liveTvHandleChannelActionsClosed
+'-------------------------------------------------------------------------------
+sub liveTvHandleChannelActionsClosed(closed as object)
+    if m.liveTvPage = invalid then return
+    m.liveTvPage.callFunc("handleChannelActionsClosed", Strings.ToString(closed.selectedAction))
 end sub
 
 '-------------------------------------------------------------------------------

@@ -1,0 +1,75 @@
+import "pkg:/source/LiveTvBrowse.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/MediaState.bs"
+
+'-------------------------------------------------------------------------------
+' openChannelActions
+'-------------------------------------------------------------------------------
+function openChannelActions() as boolean
+    if m.channelActions.menuPlayback <> invalid then return true
+    selected = resolveGuideSelection(m.guideGrid.selection)
+    if selected = invalid then return false
+
+    channel = selected.channel
+    options = [{ key: LiveTvBrowse.ChannelAction.Watch, label: "Watch" }]
+    scene = m.top.getScene()
+    if scene <> invalid and scene.callFunc("isLiveTvFavoritePending", channel.Id) <> true then
+        if channel.guideIsFavorite then
+            options.Push({ key: LiveTvBrowse.ChannelAction.Unfavorite, label: "Unfavorite Channel" })
+        else
+            options.Push({ key: LiveTvBrowse.ChannelAction.Favorite, label: "Favorite Channel" })
+        end if
+    end if
+
+    m.channelActions.menuPlayback = buildGuidePlayback(selected)
+    m.top.overlayRequested = {
+        id: LiveTvBrowse.Overlay.ChannelActions
+        componentName: "OptionPickerDialog"
+        openFunction: "openOptions"
+        closeField: "closeRequested"
+        channelTitle: channel.Title
+        options: options
+    }
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' handleChannelActionsClosed
+'-------------------------------------------------------------------------------
+sub handleChannelActionsClosed(selectedAction as string)
+    playback = m.channelActions.menuPlayback
+    m.channelActions.menuPlayback = invalid
+    if playback = invalid or not m.top.visible then return
+
+    m.guideGrid.setFocus(true)
+    if selectedAction = LiveTvBrowse.ChannelAction.Watch then
+        m.top.playSelected = playback
+    else if selectedAction = LiveTvBrowse.ChannelAction.Favorite or selectedAction = LiveTvBrowse.ChannelAction.Unfavorite then
+        m.top.favoriteRequested = { channelId: playback.itemId, channelName: playback.item.Name, action: selectedAction }
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onChannelFavoriteChanged
+'-------------------------------------------------------------------------------
+sub onChannelFavoriteChanged(event as object)
+    change = event.getData()
+    request = m.liveTvState.request
+    if change = invalid or request = invalid or m.top.getParent() = invalid then return
+    if change.action <> MediaState.Change.Favorite or change.itemType <> MediaItem.Type.TvChannel then return
+    if change.server <> request.server or change.userId <> request.userId then return
+
+    content = m.liveTvState.guideContent
+    if content = invalid then
+        ' A channel request already in flight can still return the old favorite status.
+        m.channelActions.loadingFavorites[change.itemId] = change.value
+        return
+    end if
+
+    channelIndex = m.liveTvState.channelIndex[change.itemId]
+    if channelIndex = invalid then return
+    channel = content.getChild(channelIndex)
+    if channel.guideIsFavorite = change.value then return
+    channel.guideIsFavorite = change.value
+    m.guideGrid.callFunc("refreshFavorites", channelIndex)
+end sub

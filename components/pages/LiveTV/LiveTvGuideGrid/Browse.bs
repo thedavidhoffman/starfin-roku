@@ -1,22 +1,43 @@
 import "pkg:/source/LiveTvBrowse.bs"
 
 '-------------------------------------------------------------------------------
-' onBrowseFilterChanged
+' applyBrowsePreferences
 '-------------------------------------------------------------------------------
-sub onBrowseFilterChanged()
-    option = LiveTvBrowse.FindOption(m.top.browseFilter)
-    if option = invalid then return
+function applyBrowsePreferences(filterKey as string, favoritesFirst as boolean) as boolean
+    option = LiveTvBrowse.FindOption(filterKey)
+    if option = invalid then return false
+    filterChanged = option.key <> m.top.browseFilter
+    if not filterChanged and favoritesFirst = m.top.favoritesFirst then return false
 
+    m.top.browseFilter = option.key
+    m.top.favoritesFirst = favoritesFirst
     m.grid.programFlag = option.programFlag
     m.grid.filterWindowStart = invalid
-    for each row in m.grid.rows
-        row.renderedKey = ""
-    end for
-    if m.cursor.anchorTime <= 0 then return
+    if m.cursor.anchorTime <= 0 then return true
 
-    m.cursor.row = 0
-    m.cursor.scrollTop = 0
-    jumpToNow()
+    if filterChanged then
+        for each row in m.grid.rows
+            row.renderedKey = ""
+        end for
+        m.cursor.row = -1
+        m.cursor.scrollTop = 0
+        ' A filter can change the preview's empty-state message even if selection stays the same.
+        jumpToNow(true)
+    else
+        refreshGuide()
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' refreshFavorites
+'-------------------------------------------------------------------------------
+sub refreshFavorites(channelIndex as integer)
+    for each row in m.grid.rows
+        if row.channelIndex = channelIndex then row.renderedKey = ""
+    end for
+    if m.top.favoritesFirst or m.top.browseFilter = LiveTvBrowse.Filter.Favorites then m.grid.filterWindowStart = invalid
+    refreshGuide()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -25,20 +46,33 @@ end sub
 sub updateVisibleRows()
     if m.grid.filterWindowStart = m.cursor.windowStart then return
 
+    m.grid.scheduleViewportStart = invalid
     m.grid.filterWindowStart = m.cursor.windowStart
     m.grid.visibleRows = []
     m.grid.visiblePositions = {}
     favoritesOnly = m.top.browseFilter = LiveTvBrowse.Filter.Favorites
+    favoritesFirst = m.top.favoritesFirst and not favoritesOnly
+    otherRows = []
     for channelIndex = 0 to channelCount() - 1
-        if favoritesOnly then
-            channel = m.top.content.getChild(channelIndex)
-            if channel.guideIsFavorite <> true then continue for
-        end if
         if m.grid.programFlag <> "" then
             if firstProgramInWindow(cellsForRow(channelIndex)) = invalid then continue for
         end if
-        m.grid.visiblePositions[channelIndex.ToStr()] = m.grid.visibleRows.Count()
-        m.grid.visibleRows.Push(channelIndex)
+        isFavorite = false
+        if favoritesOnly or favoritesFirst then
+            channel = m.top.content.getChild(channelIndex)
+            isFavorite = channel.guideIsFavorite = true
+        end if
+        if favoritesOnly and not isFavorite then continue for
+        if favoritesFirst and not isFavorite then
+            otherRows.Push(channelIndex)
+        else
+            m.grid.visibleRows.Push(channelIndex)
+        end if
+    end for
+    m.grid.visibleRows.Append(otherRows)
+    for position = 0 to m.grid.visibleRows.Count() - 1
+        channelIndex = m.grid.visibleRows[position]
+        m.grid.visiblePositions[channelIndex.ToStr()] = position
     end for
 end sub
 

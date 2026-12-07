@@ -1,19 +1,24 @@
 import "pkg:/source/LiveTvBrowse.bs"
+import "pkg:/source/Remote.bs"
 
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    m.filterList = m.top.findNode("filterList")
+    m.controls = {
+        filterList: m.top.findNode("filterList")
+        favoritesFirstList: m.top.findNode("favoritesFirstList")
+    }
     m.options = LiveTvBrowse.Options()
     content = CreateObject("roSGNode", "ContentNode")
     for each option in m.options
         item = content.createChild("ContentNode")
         item.title = option.label
     end for
-    m.filterList.content = content
-    m.filterList.observeField("itemSelected", "onFilterItemSelected")
-    m.filterList.observeField("checkedItem", "onFilterCheckedItemChanged")
+    m.controls.filterList.content = content
+    orderContent = CreateObject("roSGNode", "ContentNode")
+    orderContent.createChild("ContentNode").title = "Favorites First"
+    m.controls.favoritesFirstList.content = orderContent
 end sub
 
 '-------------------------------------------------------------------------------
@@ -27,33 +32,34 @@ sub focusOptions()
             exit for
         end if
     end for
-    m.updatingCheckedItem = true
-    m.filterList.checkedItem = checkedIndex
-    m.filterList.jumpToItem = checkedIndex
-    m.updatingCheckedItem = false
-    m.filterList.setFocus(true)
+    m.controls.filterList.checkedItem = checkedIndex
+    m.controls.filterList.jumpToItem = checkedIndex
+    m.controls.favoritesFirstList.checkedState = [m.top.favoritesFirst]
+    m.controls.filterList.setFocus(true)
 end sub
 
 '-------------------------------------------------------------------------------
-' onFilterItemSelected
+' getSelection
 '-------------------------------------------------------------------------------
-sub onFilterItemSelected()
-    selectFilter(m.filterList.itemSelected)
-end sub
+function getSelection() as object
+    checkedIndex = m.controls.filterList.checkedItem
+    if checkedIndex < 0 or checkedIndex >= m.options.Count() then checkedIndex = 0
+    checkedState = m.controls.favoritesFirstList.checkedState
+    return { filter: m.options[checkedIndex].key, favoritesFirst: checkedState[0] }
+end function
 
 '-------------------------------------------------------------------------------
-' onFilterCheckedItemChanged
+' onKeyEvent
 '-------------------------------------------------------------------------------
-sub onFilterCheckedItemChanged()
-    selectFilter(m.filterList.checkedItem)
-end sub
-
-'-------------------------------------------------------------------------------
-' selectFilter
-'-------------------------------------------------------------------------------
-sub selectFilter(selectedIndex as integer)
-    if m.updatingCheckedItem = true then return
-    if selectedIndex >= 0 and selectedIndex < m.options.Count() then
-        m.top.filterSelected = m.options[selectedIndex].key
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if key = Remote.Key.Down and m.controls.filterList.isInFocusChain() and m.controls.filterList.itemFocused = m.options.Count() - 1 then
+        m.controls.favoritesFirstList.setFocus(true)
+        return true
     end if
-end sub
+    if key = Remote.Key.Up and m.controls.favoritesFirstList.isInFocusChain() then
+        m.controls.filterList.setFocus(true)
+        return true
+    end if
+    return false
+end function

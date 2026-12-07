@@ -4,11 +4,14 @@ import "pkg:/source/Number.bs"
 const GUIDE_CHANNEL_WIDTH = 280
 const GUIDE_TIMELINE_WIDTH = 1640
 const GUIDE_VIEWPORT_HEIGHT = 662
+const GUIDE_PREFETCH_ROWS = 12
 const GUIDE_ROW_HEIGHT = 96
 const GUIDE_ROW_GAP = 5
 const GUIDE_LOGO_WIDTH = 180
 const GUIDE_LOGO_HEIGHT = 88
 const GUIDE_EDGE_INSET = 64
+const GUIDE_FAVORITE_ICON_SIZE = 32
+const GUIDE_FAVORITE_ICON_GAP = 8
 const GUIDE_ROUNDED_TILE_MIN_WIDTH = 50
 const GUIDE_TILE_TEXT_LEFT = 18
 
@@ -37,7 +40,8 @@ sub drawGuide(focusedCell as integer)
         m.cursor.scrollTop = maxGuideValue(0, minGuideValue(scrollTop, maxScroll))
     end if
 
-    firstRow = maxGuideValue(0, Number.ToInteger(m.cursor.scrollTop / GUIDE_ROW_HEIGHT) - 1)
+    viewportStart = Number.ToInteger(m.cursor.scrollTop / GUIDE_ROW_HEIGHT)
+    firstRow = maxGuideValue(0, viewportStart - 1)
     lastRow = minGuideValue(count - 1, Number.ToInteger((m.cursor.scrollTop + GUIDE_VIEWPORT_HEIGHT - 1) / GUIDE_ROW_HEIGHT) + 1)
     for each row in m.grid.rows
         if row.index >= 0 and (row.index < firstRow or row.index > lastRow) then
@@ -68,7 +72,27 @@ sub drawGuide(focusedCell as integer)
     end for
     drawTimeRuler()
     renderNowLine()
+    if m.grid.scheduleViewportStart <> viewportStart then
+        m.grid.scheduleViewportStart = viewportStart
+        m.top.scheduleViewportChanged = true
+    end if
 end sub
+
+'-------------------------------------------------------------------------------
+' getScheduleDemand
+'-------------------------------------------------------------------------------
+function getScheduleDemand() as object
+    firstRow = maxGuideValue(0, Number.ToInteger(m.cursor.scrollTop / GUIDE_ROW_HEIGHT))
+    viewportEnd = Number.ToInteger((m.cursor.scrollTop + GUIDE_VIEWPORT_HEIGHT - 1) / GUIDE_ROW_HEIGHT) + 1
+    prefetchEnd = viewportEnd + GUIDE_PREFETCH_ROWS
+    visibleCount = m.grid.visibleRows.Count()
+    channelIndexes = []
+    for position = firstRow to minGuideValue(prefetchEnd, visibleCount) - 1
+        channelIndexes.Push(m.grid.visibleRows[position])
+    end for
+    categoryFilter = m.grid.programFlag <> ""
+    return { channelIndexes: channelIndexes, categoryFilter: categoryFilter, scanCategory: categoryFilter and visibleCount < prefetchEnd }
+end function
 
 '-------------------------------------------------------------------------------
 ' rowForIndex
@@ -85,6 +109,13 @@ function rowForIndex(rowIndex as integer) as object
         background = group.createChild("Rectangle")
         background.width = GUIDE_CHANNEL_WIDTH - 6
         background.height = GUIDE_ROW_HEIGHT - GUIDE_ROW_GAP
+        favoriteIcon = group.createChild("Poster")
+        favoriteIcon.width = GUIDE_FAVORITE_ICON_SIZE
+        favoriteIcon.height = GUIDE_FAVORITE_ICON_SIZE
+        favoriteIcon.loadDisplayMode = "scaleToFit"
+        favoriteIcon.translation = [GUIDE_EDGE_INSET - GUIDE_FAVORITE_ICON_GAP - GUIDE_FAVORITE_ICON_SIZE, (background.height - GUIDE_FAVORITE_ICON_SIZE) / 2]
+        favoriteIcon.visible = false
+        favoriteIcon.uri = "pkg:/images/media-actions/favorite-filled.png"
         logo = group.createChild("Poster")
         logo.width = GUIDE_LOGO_WIDTH
         logo.height = GUIDE_LOGO_HEIGHT
@@ -103,6 +134,7 @@ function rowForIndex(rowIndex as integer) as object
         freeRow = {
             group: group
             background: background
+            favoriteIcon: favoriteIcon
             logo: logo
             title: title
             timeslots: timeslots
@@ -128,6 +160,7 @@ end function
 sub drawRow(row as object, channelIndex as integer)
     channel = m.top.content.getChild(channelIndex)
     row.background.color = &h111D30FF
+    row.favoriteIcon.visible = channel.guideIsFavorite = true
     row.title.text = channel.Title
     if row.logo.uri <> channel.HDPosterUrl then row.logo.uri = channel.HDPosterUrl
     updateChannelLogoVisibility(row)

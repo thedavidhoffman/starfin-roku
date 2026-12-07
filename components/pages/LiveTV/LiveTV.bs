@@ -16,8 +16,8 @@ import "pkg:/source/Spinner.bs"
 import "pkg:/source/AsyncLifecycle.bs"
 import "pkg:/source/Array.bs"
 import "pkg:/source/TimerControl.bs"
-import "pkg:/source/Number.bs"
 import "pkg:/source/LiveTvBrowse.bs"
+import "pkg:/source/store/LiveTvBrowseStore.bs"
 
 const PREVIEW_ARTWORK_MAX_WIDTH = 576
 const PREVIEW_ARTWORK_MAX_HEIGHT = 324
@@ -65,6 +65,7 @@ end sub
 ' initState
 '-------------------------------------------------------------------------------
 sub initState()
+    m.channelActions = { menuPlayback: invalid, loadingFavorites: {} }
     m.liveTvState = {
         request: invalid
         channels: []
@@ -79,13 +80,11 @@ sub initState()
         hasLoaded: false
         schedule: {
             batchSize: 50
-            nextIndex: 0
-            lastStartIndex: 0
-            lastEndIndex: 0
+            batchRows: []
+            loadedCount: 0
             initialDisplayed: false
-            allLoaded: false
-            backgroundLoading: false
-            resumePending: false
+            prefetchQueued: false
+            loadFailed: false
             loggedFirstProgramData: false
         }
     }
@@ -98,6 +97,8 @@ sub initHandlers()
     m.guideGrid.observeField("activated", "onGuideActivated")
     m.guideGrid.observeField("selection", "onGuideSelectionChanged")
     m.guideGrid.observeField("browseFocused", "focusBrowseButton")
+    m.guideGrid.observeField("scheduleViewportChanged", "queueSchedulePrefetch")
+    m.global.observeFieldScoped("mediaItemChanged", "onChannelFavoriteChanged")
     m.browse.button.observeField("buttonSelected", "openBrowseDialog")
     m.browse.button.observeField("focusedChild", "onBrowseFocusChanged")
     m.preview.artwork.observeField("loadStatus", "updatePreviewArtworkLayout")
@@ -127,11 +128,7 @@ sub activate()
         m.top.setFocus(true)
     else if m.liveTvState.hasLoaded = true then
         m.guideGrid.callFunc("resume")
-        if m.liveTvState.schedule.resumePending then
-            m.liveTvState.schedule.resumePending = false
-            m.liveTvState.schedule.backgroundLoading = true
-            loadNextScheduleBatch()
-        end if
+        queueSchedulePrefetch()
     else if m.liveTvState.request <> invalid then
         loadChannels()
     end if
@@ -147,9 +144,8 @@ sub deactivate()
     m.channelsTask.control = TaskControl.Command.Stop
     stopScheduleTask()
     m.scheduleBatchTimer.control = TimerControl.Command.Stop
+    m.liveTvState.schedule.prefetchQueued = false
     m.liveTvState.isLoading = false
-    if m.liveTvState.schedule.backgroundLoading then m.liveTvState.schedule.resumePending = true
-    m.liveTvState.schedule.backgroundLoading = false
 end sub
 
 '-------------------------------------------------------------------------------
@@ -179,11 +175,15 @@ sub loadChannels()
     resetScheduleState()
     m.scheduleBatchTimer.control = TimerControl.Command.Stop
     stopScheduleTask()
+    m.channelActions.menuPlayback = invalid
+    m.channelActions.loadingFavorites = {}
     m.guideGrid.visible = false
     m.guideGrid.content = invalid
     m.guideGrid.scheduleWindow = invalid
-    m.guideGrid.browseFilter = LiveTvBrowse.Filter.All
-    m.browse.button.text = "Browse: All"
+    preferences = LiveTvBrowseStore.Load(Strings.ToString(request.accountKey))
+    m.guideGrid.callFunc("applyBrowsePreferences", preferences.filter, preferences.favoritesFirst)
+    option = LiveTvBrowse.FindOption(preferences.filter)
+    m.browse.button.text = "Browse: " + option.label
     m.browse.button.visible = false
     m.browse.emptyLabel.visible = false
     m.browse.dialogPending = false
@@ -212,6 +212,7 @@ sub onChannelsResponse()
     channels = ApiPayload.GetItems(response.payload)
     content = buildGuideChannels(channels)
     m.liveTvState.guideContent = content
+    m.channelActions.loadingFavorites = {}
     m.guideGrid.content = content
 
     if content.getChildCount() = 0 then
@@ -240,7 +241,6 @@ sub loadSchedule()
 
     m.liveTvState.guideStartTime = DateTime.ToIsoOffset(-1800)
     m.liveTvState.guideEndTime = DateTime.ToIsoOffset(24 * 60 * 60)
-    m.liveTvState.schedule.nextIndex = 0
     m.guideGrid.scheduleWindow = {
         startTime: DateTime.FromIsoSeconds(m.liveTvState.guideStartTime)
         endTime: DateTime.FromIsoSeconds(m.liveTvState.guideEndTime)
@@ -253,33 +253,56 @@ end sub
 ' loadNextScheduleBatch
 '-------------------------------------------------------------------------------
 sub loadNextScheduleBatch()
-    channelIds = getChannelIdsForScheduleBatch()
-    if channelIds = "" then
-        finishAllScheduleLoading()
+    if m.scheduleTask <> invalid then return
+    batchRows = getScheduleBatchRows()
+    if batchRows.Count() = 0 then
+        if not m.liveTvState.schedule.initialDisplayed and m.guideGrid.browseFilter = LiveTvBrowse.Filter.Favorites then
+            finishInitialScheduleLoading(false)
+        end if
         return
     end if
 
+    channelIds = []
+    for each rowIndex in batchRows
+        channelIds.Push(m.liveTvState.channels[rowIndex].Id)
+    end for
+
     request = cloneRequest(m.liveTvState.request)
-    request.channelIds = channelIds
+    request.channelIds = Strings.Join(channelIds)
     request.startTime = m.liveTvState.guideStartTime
     request.endTime = m.liveTvState.guideEndTime
     AsyncLifecycle.Begin(m.liveTvState.scheduleLifecycle, AsyncLifecycle.BuildKey([request.channelIds, request.startTime, request.endTime]))
 
-    logScheduleBatch()
-    stopScheduleTask()
+    m.liveTvState.schedule.batchRows = batchRows
     m.scheduleTask = CreateObject("roSGNode", "LiveTvScheduleTask")
     m.top.appendChild(m.scheduleTask)
     m.top.taskCreated = m.scheduleTask
     m.scheduleTask.observeFieldScoped("response", "onScheduleResponse")
     m.scheduleTask.request = request
+    if m.liveTvState.schedule.loadFailed then
+        m.liveTvState.schedule.loadFailed = false
+        onGuideSelectionChanged()
+    end if
     m.scheduleTask.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' queueSchedulePrefetch
+'-------------------------------------------------------------------------------
+sub queueSchedulePrefetch()
+    scheduleState = m.liveTvState.schedule
+    if not m.top.visible or not m.liveTvState.hasLoaded or m.scheduleTask <> invalid then return
+    if scheduleState.prefetchQueued or scheduleState.loadedCount >= m.liveTvState.channels.Count() then return
+    scheduleState.prefetchQueued = true
+    m.scheduleBatchTimer.control = TimerControl.Command.Start
 end sub
 
 '-------------------------------------------------------------------------------
 ' onScheduleBatchTimerFire
 '-------------------------------------------------------------------------------
 sub onScheduleBatchTimerFire()
-    loadNextScheduleBatch()
+    m.liveTvState.schedule.prefetchQueued = false
+    if m.top.visible and m.liveTvState.hasLoaded then loadNextScheduleBatch()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -300,41 +323,34 @@ sub onScheduleResponse(event as object)
     end if
 
     publishScheduleBatch(response.payload)
-    m.liveTvState.schedule.nextIndex = m.liveTvState.schedule.lastEndIndex
     if m.liveTvState.schedule.initialDisplayed <> true then
         finishInitialScheduleLoading()
     else
-        logBackgroundScheduleBatchLoaded()
+        m.log.write("Live TV schedule channels loaded=" + m.liveTvState.schedule.loadedCount.ToStr() + " of " + m.liveTvState.channels.Count().ToStr())
     end if
 
     stopScheduleTask()
-    m.scheduleBatchTimer.control = TimerControl.Command.Stop
-    m.scheduleBatchTimer.control = TimerControl.Command.Start
+    if m.liveTvState.schedule.loadedCount >= m.liveTvState.channels.Count() then
+        finishAllScheduleLoading()
+    else
+        queueSchedulePrefetch()
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' finishInitialScheduleLoading
 '-------------------------------------------------------------------------------
-sub finishInitialScheduleLoading()
+sub finishInitialScheduleLoading(batchLoaded = true as boolean)
     m.liveTvState.schedule.initialDisplayed = true
-    m.liveTvState.schedule.backgroundLoading = true
     showLoadedGuide()
     m.log.activity("Viewing Live TV guide; channels=" + m.liveTvState.channels.Count().ToStr())
-    m.log.write("Live TV initial schedule batch loaded; guide shown")
+    if batchLoaded then m.log.write("Live TV initial schedule batch loaded; guide shown")
 end sub
 
 '-------------------------------------------------------------------------------
 ' finishAllScheduleLoading
 '-------------------------------------------------------------------------------
 sub finishAllScheduleLoading()
-    m.scheduleBatchTimer.control = TimerControl.Command.Stop
-    m.liveTvState.schedule.allLoaded = true
-    m.liveTvState.schedule.backgroundLoading = false
-
-    if m.liveTvState.schedule.initialDisplayed <> true then
-        finishInitialScheduleLoading()
-        m.liveTvState.schedule.backgroundLoading = false
-    end if
     if m.guideGrid.selection = invalid then onGuideSelectionChanged()
 
     m.log.write("Live TV schedule load complete")
@@ -349,11 +365,14 @@ sub handleScheduleLoadError(response as object)
     message = (response.failureKind <> invalid ? "Unable to load the Live TV guide. " : "") + RequestFailure.GetDisplayMessage(response, "Unable to load the Live TV guide.")
     stopScheduleTask()
     m.scheduleBatchTimer.control = TimerControl.Command.Stop
-    m.liveTvState.schedule.backgroundLoading = false
+    m.liveTvState.schedule.prefetchQueued = false
+    m.liveTvState.schedule.loadFailed = true
     m.liveTvState.isLoading = false
 
     if m.liveTvState.schedule.initialDisplayed <> true then
         showLoadedGuide()
+        m.scheduleBatchTimer.control = TimerControl.Command.Stop
+        m.liveTvState.schedule.prefetchQueued = false
         AppMessage.Show(message)
         m.log.activity("Live TV guide load failed: " + Strings.ToString(response.errorMessage, message))
         m.log.write("Live TV initial schedule batch failed; guide shown without schedule data")
@@ -379,75 +398,64 @@ sub showLoadedGuide()
 end sub
 
 '-------------------------------------------------------------------------------
-' getChannelIdsForScheduleBatch
+' getScheduleBatchRows
 '-------------------------------------------------------------------------------
-function getChannelIdsForScheduleBatch() as string
-    channels = m.liveTvState.channels
-    if channels = invalid then return ""
+function getScheduleBatchRows() as object
+    batchRows = []
+    queued = {}
+    content = m.liveTvState.guideContent
+    if content = invalid then return batchRows
 
-    startIndex = m.liveTvState.schedule.nextIndex
-    if startIndex >= channels.Count() then return ""
+    scheduleState = m.liveTvState.schedule
+    favoritesOnly = m.guideGrid.browseFilter = LiveTvBrowse.Filter.Favorites
+    prioritizeFavorites = favoritesOnly or m.guideGrid.favoritesFirst
+    onlyPriorityFavorites = false
+    if scheduleState.initialDisplayed then
+        demand = m.guideGrid.callFunc("getScheduleDemand")
+        for each rowIndex in demand.channelIndexes
+            channel = content.getChild(rowIndex)
+            if channel.guideScheduleReady then continue for
+            batchRows.Push(rowIndex)
+            queued[rowIndex.ToStr()] = true
+            if batchRows.Count() = scheduleState.batchSize then return batchRows
+        end for
+        if batchRows.Count() = 0 and not demand.scanCategory then
+            ' A category can already have enough matches while some favorites are still unqueried.
+            if not demand.categoryFilter or not prioritizeFavorites then return batchRows
+            onlyPriorityFavorites = true
+        end if
+    end if
 
-    endIndex = startIndex + m.liveTvState.schedule.batchSize
-    if endIndex > channels.Count() then endIndex = channels.Count()
-
-    ids = ""
-    for i = startIndex to endIndex - 1
-        channel = channels[i]
-        if channel = invalid then continue for
-
-        channelId = Strings.ToString(channel.Id)
-        if channelId = "" then continue for
-
-        if ids <> "" then ids = ids + ","
-        ids = ids + channelId
+    otherRows = []
+    for rowIndex = 0 to content.getChildCount() - 1
+        if queued.DoesExist(rowIndex.ToStr()) then continue for
+        channel = content.getChild(rowIndex)
+        if channel.guideScheduleReady then continue for
+        if prioritizeFavorites and not channel.guideIsFavorite then
+            if onlyPriorityFavorites or (favoritesOnly and scheduleState.initialDisplayed) then continue for
+            if otherRows.Count() < scheduleState.batchSize then otherRows.Push(rowIndex)
+        else
+            batchRows.Push(rowIndex)
+            if batchRows.Count() = scheduleState.batchSize then return batchRows
+        end if
     end for
-
-    m.liveTvState.schedule.lastStartIndex = startIndex
-    m.liveTvState.schedule.lastEndIndex = endIndex
-    return ids
+    if favoritesOnly and batchRows.Count() = 0 then return batchRows
+    for each rowIndex in otherRows
+        batchRows.Push(rowIndex)
+        if batchRows.Count() = scheduleState.batchSize then exit for
+    end for
+    return batchRows
 end function
-
-'-------------------------------------------------------------------------------
-' logScheduleBatch
-'-------------------------------------------------------------------------------
-sub logScheduleBatch()
-    channels = m.liveTvState.channels
-    if channels = invalid then return
-
-    startNumber = m.liveTvState.schedule.lastStartIndex + 1
-    endNumber = m.liveTvState.schedule.lastEndIndex
-    if endNumber < startNumber then return
-
-    batchNumber = Number.ToInteger(m.liveTvState.schedule.lastStartIndex / m.liveTvState.schedule.batchSize) + 1
-    m.log.write("Loading Live TV schedule batch " + batchNumber.ToStr() + " channels=" + startNumber.ToStr() + "-" + endNumber.ToStr() + " of " + channels.Count().ToStr())
-end sub
-
-'-------------------------------------------------------------------------------
-' logBackgroundScheduleBatchLoaded
-'-------------------------------------------------------------------------------
-sub logBackgroundScheduleBatchLoaded()
-    channels = m.liveTvState.channels
-    if channels = invalid then return
-
-    endNumber = m.liveTvState.schedule.lastEndIndex
-    if endNumber <= 0 then return
-
-    batchNumber = int(m.liveTvState.schedule.lastStartIndex / m.liveTvState.schedule.batchSize) + 1
-    m.log.write("Live TV background schedule batch " + batchNumber.ToStr() + " loaded; channels loaded=" + endNumber.ToStr() + " of " + channels.Count().ToStr())
-end sub
 
 '-------------------------------------------------------------------------------
 ' resetScheduleState
 '-------------------------------------------------------------------------------
 sub resetScheduleState()
-    m.liveTvState.schedule.nextIndex = 0
-    m.liveTvState.schedule.lastStartIndex = 0
-    m.liveTvState.schedule.lastEndIndex = 0
+    m.liveTvState.schedule.batchRows = []
+    m.liveTvState.schedule.loadedCount = 0
     m.liveTvState.schedule.initialDisplayed = false
-    m.liveTvState.schedule.allLoaded = false
-    m.liveTvState.schedule.backgroundLoading = false
-    m.liveTvState.schedule.resumePending = false
+    m.liveTvState.schedule.prefetchQueued = false
+    m.liveTvState.schedule.loadFailed = false
     m.liveTvState.schedule.loggedFirstProgramData = false
 end sub
 
@@ -461,6 +469,7 @@ sub stopScheduleTask()
     task.unobserveFieldScoped("response")
     task.control = TaskControl.Command.Stop
     m.scheduleTask = invalid
+    m.liveTvState.schedule.batchRows = []
     m.top.taskCreated = invalid
     m.top.removeChild(task)
 end sub
@@ -483,9 +492,11 @@ function buildGuideChannels(channels as object) as object
         node.Id = channelId
         node.Title = getChannelTitle(channel)
         node.HDPosterUrl = getChannelImageUrl(channel)
+        isFavorite = channel.UserData <> invalid and channel.UserData.IsFavorite = true
+        if m.channelActions.loadingFavorites.DoesExist(channelId) then isFavorite = m.channelActions.loadingFavorites[channelId]
         node.AddFields({
             raw: channel
-            guideIsFavorite: channel.UserData <> invalid and channel.UserData.IsFavorite = true
+            guideIsFavorite: isFavorite
             guideScheduleReady: false
         })
 
@@ -507,17 +518,14 @@ sub publishScheduleBatch(payload as object)
         end for
     end if
 
-    firstRow = m.liveTvState.schedule.lastStartIndex
-    endRow = m.liveTvState.schedule.lastEndIndex
-    for rowIndex = firstRow to endRow - 1
+    batchRows = m.liveTvState.schedule.batchRows
+    for each rowIndex in batchRows
         m.liveTvState.guideContent.getChild(rowIndex).guideScheduleReady = true
     end for
-    m.guideGrid.callFunc("refreshSchedule", firstRow, endRow, ApiPayload.GetItems(payload))
+    m.liveTvState.schedule.loadedCount += batchRows.Count()
+    m.guideGrid.callFunc("refreshSchedule", batchRows, ApiPayload.GetItems(payload))
     selection = m.guideGrid.selection
-    if selection <> invalid and selection.programId = "" then
-        selectedRow = m.liveTvState.channelIndex[selection.channelId]
-        if selectedRow <> invalid and selectedRow >= firstRow and selectedRow < endRow then onGuideSelectionChanged()
-    end if
+    if selection = invalid or selection.programId = "" then onGuideSelectionChanged()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -681,13 +689,14 @@ sub onGuideSelectionChanged()
     selected = resolveGuideSelection(m.guideGrid.selection)
     m.preview.group.visible = selected <> invalid
     filterKey = m.guideGrid.browseFilter
+    scheduleState = m.liveTvState.schedule
     m.browse.emptyLabel.visible = selected = invalid
     if selected = invalid then
         m.preview.artwork.uri = ""
-        if m.liveTvState.schedule.backgroundLoading and filterKey <> LiveTvBrowse.Filter.Favorites then
-            m.browse.emptyLabel.text = "Loading schedule..."
-        else if filterKey = LiveTvBrowse.Filter.Favorites then
+        if filterKey = LiveTvBrowse.Filter.Favorites then
             m.browse.emptyLabel.text = "No favorite channels"
+        else if scheduleState.loadedCount < m.liveTvState.channels.Count() then
+            m.browse.emptyLabel.text = scheduleState.loadFailed ? "Unable to load matching airings" : "Loading schedule..."
         else
             m.browse.emptyLabel.text = "No matching airings in this time window"
         end if
@@ -698,8 +707,8 @@ sub onGuideSelectionChanged()
     title = selected.channel.Title
     episode = ""
     metadata = "No schedule information for this time"
-    if m.liveTvState.schedule.backgroundLoading and selected.channel.guideScheduleReady <> true then
-        metadata = "Loading schedule"
+    if selected.channel.guideScheduleReady <> true then
+        metadata = scheduleState.loadFailed ? "Schedule unavailable" : "Loading schedule"
     else if filterKey <> LiveTvBrowse.Filter.All and filterKey <> LiveTvBrowse.Filter.Favorites then
         metadata = "No matching airing at this time"
     end if
@@ -776,8 +785,15 @@ end function
 ' onGuideActivated
 '-------------------------------------------------------------------------------
 sub onGuideActivated()
-    selected = resolveGuideSelection(m.guideGrid.activated)
-    if selected = invalid then return
+    playback = buildGuidePlayback(resolveGuideSelection(m.guideGrid.activated))
+    if playback <> invalid then m.top.playSelected = playback
+end sub
+
+'-------------------------------------------------------------------------------
+' buildGuidePlayback
+'-------------------------------------------------------------------------------
+function buildGuidePlayback(selected as dynamic) as dynamic
+    if selected = invalid then return invalid
 
     channelId = selected.channel.Id
     if selected.program <> invalid then
@@ -785,8 +801,8 @@ sub onGuideActivated()
     else
         item = buildChannelPlaybackItem(selected.channel, channelId)
     end if
-    m.top.playSelected = { itemId: channelId, item: item }
-end sub
+    return { itemId: channelId, item: item }
+end function
 
 '-------------------------------------------------------------------------------
 ' resolveGuideSelection
@@ -933,25 +949,37 @@ sub openBrowseDialog()
         openFunction: "openBrowse"
         closeField: "closeRequested"
         activeFilter: m.guideGrid.browseFilter
+        favoritesFirst: m.guideGrid.favoritesFirst
     }
 end sub
 
 '-------------------------------------------------------------------------------
 ' handleBrowseClosed
 '-------------------------------------------------------------------------------
-sub handleBrowseClosed(selectedFilter as string)
+sub handleBrowseClosed(selection as dynamic)
     if m.browse.dialogPending = false then return
     m.browse.dialogPending = false
     if m.top.visible = false then return
 
-    option = LiveTvBrowse.FindOption(selectedFilter)
+    if selection = invalid then
+        focusBrowseButton()
+        return
+    end if
+
+    option = LiveTvBrowse.FindOption(selection.filter)
     if option = invalid then
         focusBrowseButton()
         return
     end if
-    m.browse.button.text = "Browse: " + option.label
-    m.guideGrid.browseFilter = option.key
-    onGuideSelectionChanged()
+
+    changed = m.guideGrid.callFunc("applyBrowsePreferences", option.key, selection.favoritesFirst)
+    if changed then
+        m.browse.button.text = "Browse: " + option.label
+        accountKey = Strings.ToString(m.liveTvState.request.accountKey)
+        LiveTvBrowseStore.Save(accountKey, option.key, selection.favoritesFirst)
+    else
+        queueSchedulePrefetch()
+    end if
     m.guideGrid.setFocus(true)
 end sub
 
@@ -965,6 +993,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
         m.guideGrid.setFocus(true)
         return true
     end if
+    if key = Remote.Key.Options and m.guideGrid.hasFocus() then return openChannelActions()
     if key = Remote.Key.Back then
         deactivate()
         m.top.closeRequested = true

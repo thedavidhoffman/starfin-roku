@@ -12,7 +12,7 @@ const GUIDE_ROLLOVER_QUIET_MS = 1000
 sub init()
     initReferences()
     initGuideLayout()
-    m.cursor = { row: 0, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
+    m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
     m.timeline = { duration: 10800, tickInterval: 1800 }
     m.grid = {
         cellsByRow: {}
@@ -25,11 +25,11 @@ sub init()
         visibleRows: []
         visiblePositions: {}
         filterWindowStart: invalid
+        scheduleViewportStart: invalid
     }
     m.direction = { key: "", heldFor: CreateObject("roTimespan"), lastInput: CreateObject("roTimespan"), hasInput: false }
     m.liveUpdates = { active: false, selectionTime: 0, programEnd: 0 }
     initHandlers()
-    onBrowseFilterChanged()
     resetGuide()
     onGuideClock()
 end sub
@@ -58,7 +58,6 @@ end sub
 sub initHandlers()
     m.top.observeField("content", "resetGuide")
     m.top.observeField("scheduleWindow", "resetGuide")
-    m.top.observeField("browseFilter", "onBrowseFilterChanged")
     m.nodes.clock.observeField("fire", "onGuideClock")
     m.nodes.liveWindowTimer.observeField("fire", "onLiveWindowTimer")
     m.nodes.liveProgramTimer.observeField("fire", "onLiveProgramTimer")
@@ -71,18 +70,19 @@ end sub
 sub resetGuide()
     stopDirectionHold()
     stopLiveTimers()
-    m.cursor = { row: 0, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
+    m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
     m.grid.cellsByRow = {}
     m.grid.emptyCells = []
     m.grid.rulerStart = invalid
     m.grid.visibleRows = []
     m.grid.visiblePositions = {}
     m.grid.filterWindowStart = invalid
+    m.grid.scheduleViewportStart = invalid
     for each row in m.grid.rows
         row.renderedKey = ""
         row.group.visible = false
     end for
-    m.top.selection = invalid
+    if m.top.selection <> invalid then m.top.selection = invalid
     bounds = m.top.scheduleWindow
     if bounds = invalid or bounds.endTime <= bounds.startTime or channelCount() = 0 then
         m.nodes.ruler.visible = false
@@ -97,7 +97,7 @@ end sub
 '-------------------------------------------------------------------------------
 ' refreshSchedule
 '-------------------------------------------------------------------------------
-sub refreshSchedule(firstRow as integer, endRow as integer, programs as object)
+sub refreshSchedule(channelIndexes as object, programs as object)
     bounds = m.top.scheduleWindow
     programsByChannel = {}
     for each program in programs
@@ -106,10 +106,12 @@ sub refreshSchedule(firstRow as integer, endRow as integer, programs as object)
         if programsByChannel[channelId] = invalid then programsByChannel[channelId] = []
         programsByChannel[channelId].Push(program)
     end for
-    for rowIndex = firstRow to endRow - 1
+    changedRows = {}
+    for each rowIndex in channelIndexes
         channel = m.top.content.getChild(rowIndex)
         channelPrograms = programsByChannel[channel.Id]
         rowKey = rowIndex.ToStr()
+        changedRows[rowKey] = true
         if channelPrograms = invalid then
             m.grid.cellsByRow.Delete(rowKey)
         else
@@ -117,7 +119,7 @@ sub refreshSchedule(firstRow as integer, endRow as integer, programs as object)
         end if
     end for
     for each row in m.grid.rows
-        if row.channelIndex >= firstRow and row.channelIndex < endRow then row.renderedKey = ""
+        if changedRows.DoesExist(row.channelIndex.ToStr()) then row.renderedKey = ""
     end for
     m.grid.filterWindowStart = invalid
     refreshGuide()
@@ -265,7 +267,7 @@ end function
 '-------------------------------------------------------------------------------
 ' commitCursor
 '-------------------------------------------------------------------------------
-sub commitCursor(rowIndex as integer, anchorTime as integer, preferMatch = false as boolean)
+sub commitCursor(rowIndex as integer, anchorTime as integer, preferMatch = false as boolean, notifySelection = false as boolean)
     bounds = m.top.scheduleWindow
     m.cursor.row = rowIndex
     m.cursor.anchorTime = anchorTime
@@ -274,7 +276,7 @@ sub commitCursor(rowIndex as integer, anchorTime as integer, preferMatch = false
     if anchorTime < windowStart then windowStart = anchorTime
     if anchorTime >= windowStart + m.timeline.duration then windowStart = anchorTime - m.timeline.duration + m.timeline.tickInterval
     m.cursor.windowStart = clampGuideWindow(windowStart, bounds)
-    refreshGuide(preferMatch)
+    refreshGuide(preferMatch, notifySelection)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -291,12 +293,12 @@ end function
 '-------------------------------------------------------------------------------
 ' refreshGuide
 '-------------------------------------------------------------------------------
-sub refreshGuide(preferMatch = false as boolean)
+sub refreshGuide(preferMatch = false as boolean, notifySelection = false as boolean)
     if m.cursor.anchorTime <= 0 or channelCount() = 0 then return
     updateVisibleRows()
     if m.grid.visibleRows.Count() = 0 then
         m.cursor.scrollTop = 0
-        m.top.selection = invalid
+        if notifySelection or m.top.selection <> invalid then m.top.selection = invalid
         drawGuide(-1)
         scheduleLiveProgram()
         return
@@ -322,7 +324,7 @@ sub refreshGuide(preferMatch = false as boolean)
     channel = m.top.content.getChild(m.cursor.row)
     programId = ""
     if cellMatchesFilter(cell) then programId = cell.program.Id
-    if selection = invalid or selection.channelId <> channel.Id or selection.programId <> programId or selection.anchorTime <> m.cursor.anchorTime then
+    if notifySelection or selection = invalid or selection.channelId <> channel.Id or selection.programId <> programId or selection.anchorTime <> m.cursor.anchorTime then
         m.top.selection = { channelId: channel.Id, programId: programId, anchorTime: m.cursor.anchorTime }
     end if
     drawGuide(cellIndex)
@@ -450,11 +452,11 @@ end sub
 '-------------------------------------------------------------------------------
 ' jumpToNow
 '-------------------------------------------------------------------------------
-sub jumpToNow()
+sub jumpToNow(notifySelection = false as boolean)
     anchorTime = sampleLiveAnchor()
     m.cursor.followsLiveTime = true
     m.cursor.windowStart = anchorTime
-    commitCursor(m.cursor.row, anchorTime, true)
+    commitCursor(m.cursor.row, anchorTime, true, notifySelection)
     scheduleLiveWindow()
 end sub
 
