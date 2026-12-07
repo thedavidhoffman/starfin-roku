@@ -6,6 +6,10 @@ import "pkg:/source/Json.bs"
 import "pkg:/source/api/HttpClient.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
 import "pkg:/source/TaskRequest.bs"
+import "pkg:/source/ApiPayload.bs"
+import "pkg:/source/Array.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Format.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -36,7 +40,7 @@ sub executeRequest()
         Json.Pair("MinEndDate", Strings.ToString(request.startTime))
         Json.Pair("MaxStartDate", Strings.ToString(request.endTime))
         Json.Pair("SortBy", "StartDate")
-        Json.Pair("Fields", "Genres")
+        Json.Pair("Fields", "Genres,Overview")
         Json.BooleanPair("EnableImages", true)
         Json.NumberPair("ImageTypeLimit", 1)
         Json.Pair("EnableImageTypes", Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb]))
@@ -61,8 +65,60 @@ sub executeRequest()
         channelIds: Strings.ToString(request.channelIds)
         startTime: Strings.ToString(request.startTime)
         endTime: Strings.ToString(request.endTime)
-        payload: response.data
+        payload: prepareSchedulePayload(response.data)
     }
+end sub
+
+'-------------------------------------------------------------------------------
+' prepareSchedulePayload
+'-------------------------------------------------------------------------------
+function prepareSchedulePayload(payload as dynamic) as object
+    items = []
+    genres = {}
+    firstProgram = invalid
+    programFields = [
+        "ChannelName", "Type", "Overview", "StartDate", "EndDate"
+        "EpisodeTitle", "ParentIndexNumber", "IndexNumber", "ImageTags", "BackdropImageTags"
+        "IsMovie", "IsSeries", "IsSports", "IsNews", "IsKids", "IsPremiere"
+    ]
+    for each program in ApiPayload.GetItems(payload)
+        if Arrays.IsAssocArray(program) = false then continue for
+        if firstProgram = invalid then firstProgram = program
+        collectScheduleGenres(genres, program)
+
+        item = {
+            Id: Strings.ToString(program.Id)
+            ChannelId: Strings.ToString(program.ChannelId)
+            Name: Format.FirstNonEmpty([program.Name], "Program")
+            guideStart: DateTime.FromIsoSeconds(program.StartDate)
+            guideEnd: DateTime.FromIsoSeconds(program.EndDate)
+        }
+        for each fieldName in programFields
+            if program.DoesExist(fieldName) then item[fieldName] = program[fieldName]
+        end for
+        items.Push(item)
+    end for
+    items.SortBy("guideStart")
+    return { Items: items, genres: genres, firstProgram: firstProgram }
+end function
+
+'-------------------------------------------------------------------------------
+' collectScheduleGenres
+'-------------------------------------------------------------------------------
+sub collectScheduleGenres(genres as object, program as object)
+    for each values in [program.Genres, program.Tags]
+        if Type(values) <> "roArray" then continue for
+        for each value in values
+            genreName = Strings.Trim(value)
+            if genreName <> "" and not genres.DoesExist(LCase(genreName)) then genres[LCase(genreName)] = genreName
+        end for
+    end for
+    if Type(program.GenreItems) <> "roArray" then return
+    for each item in program.GenreItems
+        if Arrays.IsAssocArray(item) = false then continue for
+        genreName = Strings.Trim(item.Name)
+        if genreName <> "" and not genres.DoesExist(LCase(genreName)) then genres[LCase(genreName)] = genreName
+    end for
 end sub
 
 '-------------------------------------------------------------------------------

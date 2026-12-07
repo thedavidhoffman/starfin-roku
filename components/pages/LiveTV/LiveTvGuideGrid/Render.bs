@@ -1,0 +1,387 @@
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Number.bs"
+
+const GUIDE_CHANNEL_WIDTH = 280
+const GUIDE_TIMELINE_WIDTH = 1640
+const GUIDE_VIEWPORT_HEIGHT = 662
+const GUIDE_ROW_HEIGHT = 96
+const GUIDE_ROW_GAP = 5
+const GUIDE_LOGO_WIDTH = 180
+const GUIDE_LOGO_HEIGHT = 88
+const GUIDE_EDGE_INSET = 64
+const GUIDE_ROUNDED_TILE_MIN_WIDTH = 50
+const GUIDE_TILE_TEXT_LEFT = 18
+
+'-------------------------------------------------------------------------------
+' initGuideLayout
+'-------------------------------------------------------------------------------
+sub initGuideLayout()
+    m.nodes.rulerLine.translation = [GUIDE_CHANNEL_WIDTH, 45]
+    m.nodes.rulerLine.width = GUIDE_TIMELINE_WIDTH
+    m.nodes.viewport.clippingRect = [0, 0, GUIDE_CHANNEL_WIDTH + GUIDE_TIMELINE_WIDTH, GUIDE_VIEWPORT_HEIGHT]
+    m.nodes.nowLine.height = GUIDE_VIEWPORT_HEIGHT
+end sub
+
+'-------------------------------------------------------------------------------
+' drawGuide
+'-------------------------------------------------------------------------------
+sub drawGuide(focusedCell as integer)
+    count = m.grid.visibleRows.Count()
+    activePosition = m.grid.visiblePositions[m.cursor.row.ToStr()]
+    if activePosition <> invalid then
+        activeTop = activePosition * GUIDE_ROW_HEIGHT
+        activeBottom = activeTop + GUIDE_ROW_HEIGHT
+        maxScroll = maxGuideValue(0, count * GUIDE_ROW_HEIGHT - GUIDE_VIEWPORT_HEIGHT)
+        scrollTop = minGuideValue(m.cursor.scrollTop, activeTop)
+        scrollTop = maxGuideValue(scrollTop, activeBottom - GUIDE_VIEWPORT_HEIGHT)
+        m.cursor.scrollTop = maxGuideValue(0, minGuideValue(scrollTop, maxScroll))
+    end if
+
+    firstRow = maxGuideValue(0, Number.ToInteger(m.cursor.scrollTop / GUIDE_ROW_HEIGHT) - 1)
+    lastRow = minGuideValue(count - 1, Number.ToInteger((m.cursor.scrollTop + GUIDE_VIEWPORT_HEIGHT - 1) / GUIDE_ROW_HEIGHT) + 1)
+    for each row in m.grid.rows
+        if row.index >= 0 and (row.index < firstRow or row.index > lastRow) then
+            row.index = -1
+            row.channelIndex = -1
+            row.renderedKey = ""
+            row.group.visible = false
+        end if
+    end for
+
+    for rowIndex = firstRow to lastRow
+        row = rowForIndex(rowIndex)
+        rowTop = rowIndex * GUIDE_ROW_HEIGHT - m.cursor.scrollTop
+        if row.top <> rowTop then
+            row.group.translation = [0, rowTop]
+            row.top = rowTop
+        end if
+        if not row.group.visible then row.group.visible = true
+        channelIndex = m.grid.visibleRows[rowIndex]
+        cellIndex = channelIndex = m.cursor.row ? focusedCell : -1
+        renderedKey = channelIndex.ToStr() + ":" + m.cursor.windowStart.ToStr()
+        if row.renderedKey <> renderedKey then
+            row.channelIndex = channelIndex
+            drawRow(row, channelIndex)
+            row.renderedKey = renderedKey
+        end if
+        if row.focusedCell <> cellIndex then updateRowFocus(row, cellIndex)
+    end for
+    drawTimeRuler()
+    renderNowLine()
+end sub
+
+'-------------------------------------------------------------------------------
+' rowForIndex
+'-------------------------------------------------------------------------------
+function rowForIndex(rowIndex as integer) as object
+    freeRow = invalid
+    for each row in m.grid.rows
+        if row.index = rowIndex then return row
+        if row.index = -1 then freeRow = row
+    end for
+
+    if freeRow = invalid then
+        group = m.nodes.rows.createChild("Group")
+        background = group.createChild("Rectangle")
+        background.width = GUIDE_CHANNEL_WIDTH - 6
+        background.height = GUIDE_ROW_HEIGHT - GUIDE_ROW_GAP
+        logo = group.createChild("Poster")
+        logo.width = GUIDE_LOGO_WIDTH
+        logo.height = GUIDE_LOGO_HEIGHT
+        logo.loadDisplayMode = "scaleToFit"
+        title = createGuideLabel(group, 24, &hF3F7FBFF)
+        title.width = GUIDE_CHANNEL_WIDTH - GUIDE_EDGE_INSET - 16
+        title.height = 72
+        title.wrap = true
+        title.horizAlign = "center"
+        title.vertAlign = "center"
+        logoLeft = GUIDE_EDGE_INSET + (title.width - GUIDE_LOGO_WIDTH) / 2
+        logo.translation = [logoLeft, (background.height - GUIDE_LOGO_HEIGHT) / 2]
+        title.translation = [GUIDE_EDGE_INSET, (background.height - title.height) / 2]
+        timeslots = group.createChild("Group")
+        timeslots.translation = [GUIDE_CHANNEL_WIDTH, 0]
+        freeRow = {
+            group: group
+            background: background
+            logo: logo
+            title: title
+            timeslots: timeslots
+            tiles: []
+            tilesByCell: {}
+            focusedCell: -1
+            focusSliver: invalid
+            renderedKey: ""
+            top: invalid
+            index: -1
+            channelIndex: -1
+        }
+        m.grid.rows.Push(freeRow)
+        logo.observeField("loadStatus", "onChannelLogoStatusChanged")
+    end if
+    freeRow.index = rowIndex
+    return freeRow
+end function
+
+'-------------------------------------------------------------------------------
+' drawRow
+'-------------------------------------------------------------------------------
+sub drawRow(row as object, channelIndex as integer)
+    channel = m.top.content.getChild(channelIndex)
+    row.background.color = &h111D30FF
+    row.title.text = channel.Title
+    if row.logo.uri <> channel.HDPosterUrl then row.logo.uri = channel.HDPosterUrl
+    updateChannelLogoVisibility(row)
+
+    row.focusedCell = -1
+    if row.focusSliver <> invalid then row.focusSliver.visible = false
+    row.tilesByCell = {}
+    cells = cellsForRow(channelIndex)
+    windowStart = m.cursor.windowStart
+    windowEnd = windowStart + m.timeline.duration
+
+    tileIndex = 0
+    firstIndex = firstCellEndingAfter(cells, windowStart)
+    for cellIndex = firstIndex to cells.Count() - 1
+        cell = cells[cellIndex]
+        if cell.startTime >= windowEnd then exit for
+        if not cellMatchesFilter(cell) then continue for
+
+        left = timeToX(maxGuideValue(cell.startTime, windowStart))
+        right = timeToX(minGuideValue(cell.endTime, windowEnd))
+        width = right - left
+        if width <= 0 then continue for
+        if tileIndex = row.tiles.Count() then row.tiles.Push(createProgramTile(row.timeslots))
+        tile = row.tiles[tileIndex]
+        tile.group.translation = [left, 0]
+        drawProgramTile(tile, cell, left, width, GUIDE_ROW_HEIGHT - GUIDE_ROW_GAP)
+        row.tilesByCell[cellIndex.ToStr()] = tile
+        tileIndex++
+    end for
+    for unusedIndex = tileIndex to row.tiles.Count() - 1
+        row.tiles[unusedIndex].group.visible = false
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' updateRowFocus
+'-------------------------------------------------------------------------------
+sub updateRowFocus(row as object, cellIndex as integer)
+    previousTile = row.tilesByCell[row.focusedCell.ToStr()]
+    if previousTile <> invalid then setProgramTileFocus(previousTile, false)
+    if row.focusSliver <> invalid then row.focusSliver.visible = false
+    row.focusedCell = cellIndex
+    if cellIndex < 0 then
+        row.background.color = &h111D30FF
+        return
+    end if
+
+    cells = cellsForRow(row.channelIndex)
+    cell = cells[cellIndex]
+    if not cellMatchesFilter(cell) then
+        row.background.color = &h465776FF
+        return
+    end if
+    row.background.color = &h293B59FF
+    tile = row.tilesByCell[cellIndex.ToStr()]
+    if tile <> invalid then
+        setProgramTileFocus(tile, true)
+        return
+    end if
+
+    ' Preserve a focus marker for a listing whose visible span rounds down to zero pixels.
+    windowStart = m.cursor.windowStart
+    windowEnd = windowStart + m.timeline.duration
+    if cell.endTime <= windowStart or cell.startTime >= windowEnd then return
+    if row.focusSliver = invalid then
+        row.focusSliver = row.timeslots.createChild("Rectangle")
+        row.focusSliver.width = 1
+        row.focusSliver.height = GUIDE_ROW_HEIGHT - GUIDE_ROW_GAP
+        row.focusSliver.color = &hFFFFFFFF
+    end if
+    row.focusSliver.translation = [timeToX(maxGuideValue(cell.startTime, windowStart)), 0]
+    row.focusSliver.visible = true
+end sub
+
+'-------------------------------------------------------------------------------
+' onChannelLogoStatusChanged
+'-------------------------------------------------------------------------------
+sub onChannelLogoStatusChanged(event as object)
+    logo = event.getRoSGNode()
+    for each row in m.grid.rows
+        if row.logo.isSameNode(logo) then
+            updateChannelLogoVisibility(row)
+            return
+        end if
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' updateChannelLogoVisibility
+'-------------------------------------------------------------------------------
+sub updateChannelLogoVisibility(row as object)
+    hasLogo = row.logo.uri <> "" and LCase(row.logo.loadStatus) = "ready"
+    row.logo.visible = hasLogo
+    row.title.visible = not hasLogo
+end sub
+
+'-------------------------------------------------------------------------------
+' createProgramTile
+'-------------------------------------------------------------------------------
+function createProgramTile(parentNode as object) as object
+    group = parentNode.createChild("Group")
+    sliver = group.createChild("Rectangle")
+    resting = group.createChild("Poster")
+    resting.loadDisplayMode = "scaleToFill"
+    resting.uri = "pkg:/images/media-actions/card.9.png"
+    highlight = group.createChild("Poster")
+    highlight.loadDisplayMode = "scaleToFill"
+    highlight.uri = "pkg:/images/media-actions/card-focused.9.png"
+    textGroup = group.createChild("Group")
+    title = createGuideLabel(textGroup, 24, &hF3F7FBFF, "font:SmallBoldSystemFont")
+    title.height = 30
+    title.vertAlign = "center"
+    airtime = createGuideLabel(textGroup, 18, &hDCE7F5FF)
+    airtime.height = 24
+    airtime.vertAlign = "center"
+    airtime.translation = [0, 30]
+    tile = {
+        group: group
+        sliver: sliver
+        resting: resting
+        highlight: highlight
+        text: textGroup
+        title: title
+        airtime: airtime
+    }
+    return tile
+end function
+
+'-------------------------------------------------------------------------------
+' drawProgramTile
+'-------------------------------------------------------------------------------
+sub drawProgramTile(tile as object, cell as object, left as integer, width as integer, height as integer)
+    tile.group.visible = true
+    gutter = minGuideValue(4, width - 1)
+    if left + width >= GUIDE_TIMELINE_WIDTH then gutter = 0
+    tileWidth = width - gutter
+    tile.rounded = tileWidth >= GUIDE_ROUNDED_TILE_MIN_WIDTH
+    tile.sliver.visible = not tile.rounded
+    if tile.rounded then
+        tile.resting.width = tileWidth
+        tile.resting.height = height
+        tile.highlight.width = tileWidth
+        tile.highlight.height = height
+    else
+        tile.sliver.width = tileWidth
+        tile.sliver.height = height
+    end if
+    setProgramTileFocus(tile, false)
+
+    availableWidth = GUIDE_TIMELINE_WIDTH - GUIDE_EDGE_INSET - left
+    textWidth = maxGuideValue(0, minGuideValue(tileWidth - 12, availableWidth) - GUIDE_TILE_TEXT_LEFT)
+    showText = textWidth >= 28
+    tile.text.visible = showText
+    if not showText then return
+
+    if cell.airtime = invalid then
+        cell.airtime = DateTime.ToLocalTimeRange(cell.program.StartDate, cell.program.EndDate)
+    end if
+
+    textHeight = tile.title.height + tile.airtime.height
+    tile.text.translation = [GUIDE_TILE_TEXT_LEFT, (height - textHeight) / 2]
+    tile.title.text = cell.program.Name
+    tile.title.width = textWidth
+    tile.airtime.text = cell.airtime
+    tile.airtime.width = textWidth
+end sub
+
+'-------------------------------------------------------------------------------
+' setProgramTileFocus
+'-------------------------------------------------------------------------------
+sub setProgramTileFocus(tile as object, focused as boolean)
+    tile.resting.visible = tile.rounded and not focused
+    tile.highlight.visible = tile.rounded and focused
+    if not tile.rounded then tile.sliver.color = focused ? &hFFFFFFFF : &h17253AFF
+    tile.title.color = focused ? &h0F1A2AFF : &hF3F7FBFF
+    tile.airtime.color = focused ? &h0F1A2AFF : &hDCE7F5FF
+end sub
+
+'-------------------------------------------------------------------------------
+' createGuideLabel
+'-------------------------------------------------------------------------------
+function createGuideLabel(parentNode as object, fontSize as integer, textColor as integer, fontUri = "font:SmallSystemFont" as string) as object
+    label = parentNode.createChild("Label")
+    label.font = fontUri
+    label.font.size = fontSize
+    label.color = textColor
+    return label
+end function
+
+'-------------------------------------------------------------------------------
+' drawTimeRuler
+'-------------------------------------------------------------------------------
+sub drawTimeRuler()
+    m.nodes.ruler.visible = true
+    windowStart = m.cursor.windowStart
+    if m.grid.rulerStart = windowStart then return
+
+    m.grid.rulerStart = windowStart
+    m.nodes.scheduleDate.text = DateTime.SecondsToLocalShortDate(windowStart)
+    windowEnd = windowStart + m.timeline.duration
+    tickTime = DateTime.NextLocalTimeBoundary(windowStart, m.timeline.tickInterval)
+    tickIndex = 0
+    while tickTime < windowEnd
+        if tickIndex = m.grid.ticks.Count() then
+            mark = m.nodes.ruler.createChild("Rectangle")
+            mark.width = 1
+            mark.height = 7
+            mark.color = &h7687A6FF
+            m.grid.ticks.Push({ label: createGuideLabel(m.nodes.ruler, 22, &hDCE7F5FF), mark: mark })
+        end if
+        tick = m.grid.ticks[tickIndex]
+        x = timeToX(tickTime)
+        tick.mark.translation = [GUIDE_CHANNEL_WIDTH + x, 39]
+        tick.mark.visible = true
+        tick.label.translation = [GUIDE_CHANNEL_WIDTH + x, 4]
+        tick.label.width = maxGuideValue(0, minGuideValue(170, GUIDE_TIMELINE_WIDTH - GUIDE_EDGE_INSET - x))
+        tick.label.height = 34
+        tick.label.text = DateTime.SecondsToLocalShortTime(tickTime)
+        tick.label.visible = tick.label.width >= 95
+        tickTime += m.timeline.tickInterval
+        tickIndex++
+    end while
+    for unusedIndex = tickIndex to m.grid.ticks.Count() - 1
+        m.grid.ticks[unusedIndex].label.visible = false
+        m.grid.ticks[unusedIndex].mark.visible = false
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' renderNowLine
+'-------------------------------------------------------------------------------
+sub renderNowLine()
+    x = timeToX(m.grid.now)
+    m.nodes.nowLine.visible = m.cursor.anchorTime > 0 and m.grid.now >= m.cursor.windowStart and x < GUIDE_TIMELINE_WIDTH
+    if m.nodes.nowLine.visible then m.nodes.nowLine.translation = [GUIDE_CHANNEL_WIDTH + x, 0]
+end sub
+
+'-------------------------------------------------------------------------------
+' timeToX
+'-------------------------------------------------------------------------------
+function timeToX(timeSeconds as integer) as integer
+    return Number.ToInteger((timeSeconds - m.cursor.windowStart) * (GUIDE_TIMELINE_WIDTH / m.timeline.duration))
+end function
+
+'-------------------------------------------------------------------------------
+' minGuideValue
+'-------------------------------------------------------------------------------
+function minGuideValue(firstValue as integer, secondValue as integer) as integer
+    return firstValue < secondValue ? firstValue : secondValue
+end function
+
+'-------------------------------------------------------------------------------
+' maxGuideValue
+'-------------------------------------------------------------------------------
+function maxGuideValue(firstValue as integer, secondValue as integer) as integer
+    return firstValue > secondValue ? firstValue : secondValue
+end function

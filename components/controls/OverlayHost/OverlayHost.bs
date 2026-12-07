@@ -1,4 +1,5 @@
 import "pkg:/source/MediaDeletion.bs"
+import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/Trailers.bs"
 import "pkg:/source/NextEpisodePromptSeconds.bs"
 import "pkg:/source/String.bs"
@@ -63,6 +64,10 @@ end sub
 '-------------------------------------------------------------------------------
 sub applyOverlayRequestFields(overlay as object, request as object)
     requestId = Strings.ToString(request.id)
+    if requestId = LiveTvBrowse.Overlay.Browse then
+        overlay.activeFilter = Strings.ToString(request.activeFilter)
+        return
+    end if
     if requestId = DvdMenu.Overlay.Filters then
         overlay.model = request.model
         return
@@ -230,7 +235,7 @@ sub closeOverlay(notifyCancellation = true as boolean)
     m.top.removeChild(m.activeOverlay)
     m.activeOverlay = invalid
     m.activeRequest = invalid
-    if notifyCancellation and cancelledRequest <> invalid and (cancelledRequest.id = "mediaActions" or cancelledRequest.id = MediaOptionsSession.Overlay.Options or cancelledRequest.id = "settings" or cancelledRequest.id = "logs" or cancelledRequest.id = DvdMenu.Overlay.Filters) then
+    if notifyCancellation and cancelledRequest <> invalid and (cancelledRequest.id = "mediaActions" or cancelledRequest.id = MediaOptionsSession.Overlay.Options or cancelledRequest.id = "settings" or cancelledRequest.id = "logs" or cancelledRequest.id = DvdMenu.Overlay.Filters or cancelledRequest.id = LiveTvBrowse.Overlay.Browse) then
         m.top.closed = { request: cancelledRequest, overlay: invalid, cancelled: true }
     end if
 end sub
@@ -244,6 +249,12 @@ sub onOverlayClosed(event as object)
     if not event.getRoSGNode().isSameNode(m.activeOverlay) then return
     closedOverlay = m.activeOverlay
     closedRequest = m.activeRequest
+    if closedRequest.id = LiveTvBrowse.Overlay.Browse then
+        selectedFilter = closedOverlay.selectedFilter
+        closeOverlay(false)
+        m.top.closed = { request: closedRequest, selectedFilter: selectedFilter }
+        return
+    end if
     closeOverlay(false)
     m.top.closed = {
         overlay: closedOverlay

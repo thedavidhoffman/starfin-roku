@@ -1,4 +1,3 @@
-import "pkg:/source/Format.bs"
 import "pkg:/source/String.bs"
 '-------------------------------------------------------------------------------
 ' liveTvHandleHomeSelected
@@ -11,32 +10,50 @@ sub liveTvHandleHomeSelected()
         return
     end if
 
-    liveTvShow({
-        title: Format.FirstNonEmpty([selection.item.Name], "Live TV")
-        item: selection.item
-    })
+    liveTvShow(selection.item)
 end sub
 
 '-------------------------------------------------------------------------------
 ' liveTvShow
 '-------------------------------------------------------------------------------
-sub liveTvShow(selection as object)
+sub liveTvShow(item as dynamic)
     m.log.activity("Opening Live TV guide")
     page = CreateObject("roSGNode", "LiveTV")
     page.observeField("closeRequested", "liveTvHandleCloseRequested")
     page.observeField("playSelected", "liveTvHandlePlaySelected")
+    page.observeField("overlayRequested", "liveTvHandleOverlayRequested")
 
     loadRequest = buildSessionLoadRequest()
-    loadRequest.title = Strings.ToString(selection.title, "Live TV")
-    loadRequest.item = selection.item
+    loadRequest.item = item
 
     resetDynamicPages()
     m.liveTvPage = page
     authAppendDynamicPage(page)
     hideHome()
-    m.header.visible = true
+    m.header.visible = false
     page.loadRequest = loadRequest
     page.callFunc("activate")
+end sub
+
+'-------------------------------------------------------------------------------
+' liveTvHandleOverlayRequested
+'-------------------------------------------------------------------------------
+sub liveTvHandleOverlayRequested()
+    page = m.liveTvPage
+    if page = invalid or page.visible = false then return
+    request = page.overlayRequested
+    if request = invalid then return
+
+    overlay = m.overlayHost.callFunc("openOverlay", request)
+    if overlay = invalid then page.callFunc("handleBrowseClosed", "")
+end sub
+
+'-------------------------------------------------------------------------------
+' liveTvHandleBrowseClosed
+'-------------------------------------------------------------------------------
+sub liveTvHandleBrowseClosed(closed as object)
+    if m.liveTvPage = invalid then return
+    m.liveTvPage.callFunc("handleBrowseClosed", Strings.ToString(closed.selectedFilter))
 end sub
 
 '-------------------------------------------------------------------------------

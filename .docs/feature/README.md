@@ -40,6 +40,7 @@ individual Starfin features.
 - [Header Navigation](header-navigation.md)
 - [Library Genre Browsing](library-genre-browsing.md)
 - [List and Grid Item Initialization](list-item-initialization.md)
+- [Live TV Guide](live-tv-guide.md)
 - [Media Authentication](media-authentication.md)
 - [Music Video Playback](music-videos.md)
 - [Next Item Playback, Automatic Skipping, and Credits Fallback](next-item-playback.md)

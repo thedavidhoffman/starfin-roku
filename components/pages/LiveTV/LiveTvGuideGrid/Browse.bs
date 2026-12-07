@@ -1,0 +1,66 @@
+import "pkg:/source/LiveTvBrowse.bs"
+
+'-------------------------------------------------------------------------------
+' onBrowseFilterChanged
+'-------------------------------------------------------------------------------
+sub onBrowseFilterChanged()
+    option = LiveTvBrowse.FindOption(m.top.browseFilter)
+    if option = invalid then return
+
+    m.grid.programFlag = option.programFlag
+    m.grid.filterWindowStart = invalid
+    for each row in m.grid.rows
+        row.renderedKey = ""
+    end for
+    if m.cursor.anchorTime <= 0 then return
+
+    m.cursor.row = 0
+    m.cursor.scrollTop = 0
+    jumpToNow()
+end sub
+
+'-------------------------------------------------------------------------------
+' updateVisibleRows
+'-------------------------------------------------------------------------------
+sub updateVisibleRows()
+    if m.grid.filterWindowStart = m.cursor.windowStart then return
+
+    m.grid.filterWindowStart = m.cursor.windowStart
+    m.grid.visibleRows = []
+    m.grid.visiblePositions = {}
+    favoritesOnly = m.top.browseFilter = LiveTvBrowse.Filter.Favorites
+    for channelIndex = 0 to channelCount() - 1
+        if favoritesOnly then
+            channel = m.top.content.getChild(channelIndex)
+            if channel.guideIsFavorite <> true then continue for
+        end if
+        if m.grid.programFlag <> "" then
+            if firstProgramInWindow(cellsForRow(channelIndex)) = invalid then continue for
+        end if
+        m.grid.visiblePositions[channelIndex.ToStr()] = m.grid.visibleRows.Count()
+        m.grid.visibleRows.Push(channelIndex)
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' firstProgramInWindow
+'-------------------------------------------------------------------------------
+function firstProgramInWindow(cells as object) as dynamic
+    windowStart = m.cursor.windowStart
+    windowEnd = windowStart + m.timeline.duration
+    firstIndex = firstCellEndingAfter(cells, windowStart)
+    for cellIndex = firstIndex to cells.Count() - 1
+        cell = cells[cellIndex]
+        if cell.startTime >= windowEnd then exit for
+        if cellMatchesFilter(cell) and cell.scheduledEndTime > windowStart then return cell
+    end for
+    return invalid
+end function
+
+'-------------------------------------------------------------------------------
+' cellMatchesFilter
+'-------------------------------------------------------------------------------
+function cellMatchesFilter(cell as object) as boolean
+    if cell.program = invalid then return false
+    return m.grid.programFlag = "" or cell.program[m.grid.programFlag] = true
+end function

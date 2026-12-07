@@ -1,0 +1,567 @@
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/Remote.bs"
+import "pkg:/source/TimerControl.bs"
+
+const GUIDE_MAX_BRIDGED_GAP_SECONDS = 180
+const GUIDE_ROLLOVER_QUIET_MS = 1000
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    initGuideLayout()
+    m.cursor = { row: 0, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
+    m.timeline = { duration: 10800, tickInterval: 1800 }
+    m.grid = {
+        cellsByRow: {}
+        emptyCells: []
+        rows: []
+        ticks: []
+        now: 0
+        rulerStart: invalid
+        programFlag: ""
+        visibleRows: []
+        visiblePositions: {}
+        filterWindowStart: invalid
+    }
+    m.direction = { key: "", heldFor: CreateObject("roTimespan"), lastInput: CreateObject("roTimespan"), hasInput: false }
+    m.liveUpdates = { active: false, selectionTime: 0, programEnd: 0 }
+    initHandlers()
+    onBrowseFilterChanged()
+    resetGuide()
+    onGuideClock()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.nodes = {
+        ruler: m.top.findNode("timeRuler")
+        rulerLine: m.top.findNode("rulerLine")
+        scheduleDate: m.top.findNode("scheduleDate")
+        viewport: m.top.findNode("rowsViewport")
+        rows: m.top.findNode("rows")
+        nowLine: m.top.findNode("nowLine")
+        clock: m.top.findNode("clock")
+        liveWindowTimer: m.top.findNode("liveWindowTimer")
+        liveProgramTimer: m.top.findNode("liveProgramTimer")
+        directionRepeat: m.top.findNode("directionRepeat")
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.top.observeField("content", "resetGuide")
+    m.top.observeField("scheduleWindow", "resetGuide")
+    m.top.observeField("browseFilter", "onBrowseFilterChanged")
+    m.nodes.clock.observeField("fire", "onGuideClock")
+    m.nodes.liveWindowTimer.observeField("fire", "onLiveWindowTimer")
+    m.nodes.liveProgramTimer.observeField("fire", "onLiveProgramTimer")
+    m.nodes.directionRepeat.observeField("fire", "onDirectionRepeat")
+end sub
+
+'-------------------------------------------------------------------------------
+' resetGuide
+'-------------------------------------------------------------------------------
+sub resetGuide()
+    stopDirectionHold()
+    stopLiveTimers()
+    m.cursor = { row: 0, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
+    m.grid.cellsByRow = {}
+    m.grid.emptyCells = []
+    m.grid.rulerStart = invalid
+    m.grid.visibleRows = []
+    m.grid.visiblePositions = {}
+    m.grid.filterWindowStart = invalid
+    for each row in m.grid.rows
+        row.renderedKey = ""
+        row.group.visible = false
+    end for
+    m.top.selection = invalid
+    bounds = m.top.scheduleWindow
+    if bounds = invalid or bounds.endTime <= bounds.startTime or channelCount() = 0 then
+        m.nodes.ruler.visible = false
+        m.nodes.nowLine.visible = false
+        return
+    end if
+
+    m.grid.emptyCells = [{ startTime: bounds.startTime, endTime: bounds.endTime, program: invalid }]
+    jumpToNow()
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshSchedule
+'-------------------------------------------------------------------------------
+sub refreshSchedule(firstRow as integer, endRow as integer, programs as object)
+    bounds = m.top.scheduleWindow
+    programsByChannel = {}
+    for each program in programs
+        channelId = program.ChannelId
+        if channelId = "" then continue for
+        if programsByChannel[channelId] = invalid then programsByChannel[channelId] = []
+        programsByChannel[channelId].Push(program)
+    end for
+    for rowIndex = firstRow to endRow - 1
+        channel = m.top.content.getChild(rowIndex)
+        channelPrograms = programsByChannel[channel.Id]
+        rowKey = rowIndex.ToStr()
+        if channelPrograms = invalid then
+            m.grid.cellsByRow.Delete(rowKey)
+        else
+            m.grid.cellsByRow[rowKey] = buildScheduleCells(channelPrograms, bounds)
+        end if
+    end for
+    for each row in m.grid.rows
+        if row.channelIndex >= firstRow and row.channelIndex < endRow then row.renderedKey = ""
+    end for
+    m.grid.filterWindowStart = invalid
+    refreshGuide()
+end sub
+
+'-------------------------------------------------------------------------------
+' resume
+'-------------------------------------------------------------------------------
+sub resume()
+    m.liveUpdates.active = true
+    if m.cursor.followsLiveTime and m.cursor.anchorTime > 0 then
+        jumpToNow()
+    else
+        onGuideClock()
+    end if
+    m.nodes.clock.control = TimerControl.Command.Start
+    m.top.setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' suspend
+'-------------------------------------------------------------------------------
+sub suspend()
+    m.liveUpdates.active = false
+    stopLiveTimers()
+    m.nodes.clock.control = TimerControl.Command.Stop
+    stopDirectionHold()
+end sub
+
+'-------------------------------------------------------------------------------
+' onGuideClock
+'-------------------------------------------------------------------------------
+sub onGuideClock()
+    m.grid.now = DateTime.NowSeconds()
+    renderNowLine()
+end sub
+
+'-------------------------------------------------------------------------------
+' stopLiveTimers
+'-------------------------------------------------------------------------------
+sub stopLiveTimers()
+    m.nodes.liveWindowTimer.control = TimerControl.Command.Stop
+    m.nodes.liveProgramTimer.control = TimerControl.Command.Stop
+    m.liveUpdates.programEnd = 0
+end sub
+
+'-------------------------------------------------------------------------------
+' scheduleLiveWindow
+'-------------------------------------------------------------------------------
+sub scheduleLiveWindow()
+    m.nodes.liveWindowTimer.control = TimerControl.Command.Stop
+    if not m.liveUpdates.active or not m.cursor.followsLiveTime then return
+
+    now = DateTime.NowSeconds()
+    bounds = m.top.scheduleWindow
+    if now < bounds.startTime or now >= bounds.endTime then return
+    nextBoundary = DateTime.LocalTimeBoundaryAtOrBefore(now, m.timeline.tickInterval)
+    if clampGuideWindow(now, bounds) = m.cursor.windowStart then
+        nextBoundary += m.timeline.tickInterval
+        if nextBoundary >= bounds.endTime or clampGuideWindow(nextBoundary, bounds) = m.cursor.windowStart then return
+    end if
+
+    m.nodes.liveWindowTimer.duration = maxGuideValue(1, nextBoundary - now)
+    m.nodes.liveWindowTimer.control = TimerControl.Command.Start
+end sub
+
+'-------------------------------------------------------------------------------
+' onLiveWindowTimer
+'-------------------------------------------------------------------------------
+sub onLiveWindowTimer()
+    if not m.liveUpdates.active or not m.cursor.followsLiveTime then return
+    now = DateTime.NowSeconds()
+    bounds = m.top.scheduleWindow
+    if now < bounds.startTime or now >= bounds.endTime then return
+    liveWindowStart = clampGuideWindow(now, bounds)
+    if liveWindowStart = m.cursor.windowStart then
+        scheduleLiveWindow()
+        return
+    end if
+
+    if m.direction.hasInput then
+        quietRemaining = GUIDE_ROLLOVER_QUIET_MS - m.direction.lastInput.TotalMilliseconds()
+        if quietRemaining > 0 then
+            m.nodes.liveWindowTimer.duration = quietRemaining / 1000.0
+            m.nodes.liveWindowTimer.control = TimerControl.Command.Start
+            return
+        end if
+    end if
+
+    m.grid.now = now
+    m.cursor.windowStart = liveWindowStart
+    commitCursor(m.cursor.row, now)
+    scheduleLiveWindow()
+end sub
+
+'-------------------------------------------------------------------------------
+' scheduleLiveProgram
+'-------------------------------------------------------------------------------
+sub scheduleLiveProgram()
+    programEnd = 0
+    if m.liveUpdates.active and m.cursor.followsLiveTime and m.top.selection <> invalid then
+        cells = cellsForRow(m.cursor.row)
+        ' Use the time that drove selection so background batches cannot skip an overdue change.
+        cellIndex = cellAtTime(cells, m.liveUpdates.selectionTime)
+        if cellIndex >= 0 and cells[cellIndex].endTime < m.top.scheduleWindow.endTime then programEnd = cells[cellIndex].endTime
+    end if
+    if programEnd = m.liveUpdates.programEnd then return
+
+    m.nodes.liveProgramTimer.control = TimerControl.Command.Stop
+    m.liveUpdates.programEnd = 0
+    if programEnd = 0 then return
+    now = DateTime.NowSeconds()
+    if now >= m.top.scheduleWindow.endTime then return
+    m.liveUpdates.programEnd = programEnd
+    m.nodes.liveProgramTimer.duration = maxGuideValue(1, programEnd - now)
+    m.nodes.liveProgramTimer.control = TimerControl.Command.Start
+end sub
+
+'-------------------------------------------------------------------------------
+' onLiveProgramTimer
+'-------------------------------------------------------------------------------
+sub onLiveProgramTimer()
+    if not m.liveUpdates.active or not m.cursor.followsLiveTime or m.liveUpdates.programEnd = 0 then return
+    now = DateTime.NowSeconds()
+    programEnd = m.liveUpdates.programEnd
+    m.liveUpdates.programEnd = 0
+    if now >= m.top.scheduleWindow.endTime then return
+    if now < programEnd then
+        scheduleLiveProgram()
+        return
+    end if
+
+    m.grid.now = now
+    commitCursor(m.cursor.row, now)
+end sub
+
+'-------------------------------------------------------------------------------
+' channelCount
+'-------------------------------------------------------------------------------
+function channelCount() as integer
+    if m.top.content = invalid then return 0
+    return m.top.content.getChildCount()
+end function
+
+'-------------------------------------------------------------------------------
+' commitCursor
+'-------------------------------------------------------------------------------
+sub commitCursor(rowIndex as integer, anchorTime as integer, preferMatch = false as boolean)
+    bounds = m.top.scheduleWindow
+    m.cursor.row = rowIndex
+    m.cursor.anchorTime = anchorTime
+    if m.cursor.followsLiveTime then m.liveUpdates.selectionTime = anchorTime
+    windowStart = m.cursor.windowStart
+    if anchorTime < windowStart then windowStart = anchorTime
+    if anchorTime >= windowStart + m.timeline.duration then windowStart = anchorTime - m.timeline.duration + m.timeline.tickInterval
+    m.cursor.windowStart = clampGuideWindow(windowStart, bounds)
+    refreshGuide(preferMatch)
+end sub
+
+'-------------------------------------------------------------------------------
+' clampGuideWindow
+'-------------------------------------------------------------------------------
+function clampGuideWindow(windowStart as integer, bounds as object) as integer
+    tickInterval = m.timeline.tickInterval
+    firstWindowStart = DateTime.LocalTimeBoundaryAtOrBefore(bounds.startTime, tickInterval)
+    lastWindowStart = DateTime.NextLocalTimeBoundary(bounds.endTime - m.timeline.duration, tickInterval)
+    alignedStart = DateTime.LocalTimeBoundaryAtOrBefore(windowStart, tickInterval)
+    return maxGuideValue(firstWindowStart, minGuideValue(alignedStart, lastWindowStart))
+end function
+
+'-------------------------------------------------------------------------------
+' refreshGuide
+'-------------------------------------------------------------------------------
+sub refreshGuide(preferMatch = false as boolean)
+    if m.cursor.anchorTime <= 0 or channelCount() = 0 then return
+    updateVisibleRows()
+    if m.grid.visibleRows.Count() = 0 then
+        m.cursor.scrollTop = 0
+        m.top.selection = invalid
+        drawGuide(-1)
+        scheduleLiveProgram()
+        return
+    end if
+
+    if m.grid.visiblePositions[m.cursor.row.ToStr()] = invalid then
+        m.cursor.row = m.grid.visibleRows[0]
+        preferMatch = true
+    end if
+    selection = m.top.selection
+    cells = cellsForRow(m.cursor.row)
+    cellIndex = cellAtTime(cells, m.cursor.anchorTime)
+    if cellIndex < 0 then return
+    cell = cells[cellIndex]
+    if (preferMatch or selection = invalid) and m.grid.programFlag <> "" and not cellMatchesFilter(cell) then
+        matchingCell = firstProgramInWindow(cells)
+        if matchingCell <> invalid then
+            m.cursor.anchorTime = maxGuideValue(m.cursor.windowStart, matchingCell.startTime)
+            cellIndex = cellAtTime(cells, m.cursor.anchorTime)
+            cell = cells[cellIndex]
+        end if
+    end if
+    channel = m.top.content.getChild(m.cursor.row)
+    programId = ""
+    if cellMatchesFilter(cell) then programId = cell.program.Id
+    if selection = invalid or selection.channelId <> channel.Id or selection.programId <> programId or selection.anchorTime <> m.cursor.anchorTime then
+        m.top.selection = { channelId: channel.Id, programId: programId, anchorTime: m.cursor.anchorTime }
+    end if
+    drawGuide(cellIndex)
+    scheduleLiveProgram()
+end sub
+
+'-------------------------------------------------------------------------------
+' cellsForRow
+'-------------------------------------------------------------------------------
+function cellsForRow(rowIndex as integer) as object
+    cells = m.grid.cellsByRow[rowIndex.ToStr()]
+    if cells = invalid then return m.grid.emptyCells
+    return cells
+end function
+
+'-------------------------------------------------------------------------------
+' buildScheduleCells
+'-------------------------------------------------------------------------------
+function buildScheduleCells(programs as object, bounds as object) as object
+    cells = []
+    previousCell = invalid
+    nextTime = bounds.startTime
+    for each program in programs
+        if program.Id = "" or program.guideStart <= 0 then continue for
+        ' A conflicting listing cannot draw over an earlier airing or make focus ambiguous.
+        cellStart = maxGuideValue(program.guideStart, nextTime)
+        if cellStart >= bounds.endTime then exit for
+        cellEnd = minGuideValue(program.guideEnd, bounds.endTime)
+        if cellEnd <= cellStart then continue for
+        if cellStart > nextTime then
+            ' Bridge real schedule gaps before applying a Browse filter.
+            if cellStart - nextTime <= GUIDE_MAX_BRIDGED_GAP_SECONDS and previousCell <> invalid and previousCell.program <> invalid then
+                previousCell.endTime = cellStart
+            else
+                cells.Push({ startTime: nextTime, endTime: cellStart, program: invalid })
+            end if
+        end if
+
+        previousCell = { startTime: cellStart, endTime: cellEnd, scheduledEndTime: cellEnd, program: program }
+        cells.Push(previousCell)
+        nextTime = cellEnd
+    end for
+    if nextTime < bounds.endTime then cells.Push({ startTime: nextTime, endTime: bounds.endTime, program: invalid })
+    return cells
+end function
+
+'-------------------------------------------------------------------------------
+' getProgram
+'-------------------------------------------------------------------------------
+function getProgram(rowIndex as integer, programId as string, anchorTime as integer) as dynamic
+    cells = cellsForRow(rowIndex)
+    cellIndex = cellAtTime(cells, anchorTime)
+    if cellIndex < 0 then return invalid
+    program = cells[cellIndex].program
+    if program <> invalid and program.Id = programId then return program
+    return invalid
+end function
+
+'-------------------------------------------------------------------------------
+' firstCellEndingAfter
+'-------------------------------------------------------------------------------
+function firstCellEndingAfter(cells as object, timeSeconds as integer) as integer
+    firstIndex = 0
+    endIndex = cells.Count()
+    while firstIndex < endIndex
+        midpoint = Number.ToInteger((firstIndex + endIndex) / 2)
+        if cells[midpoint].endTime <= timeSeconds then
+            firstIndex = midpoint + 1
+        else
+            endIndex = midpoint
+        end if
+    end while
+    return firstIndex
+end function
+
+'-------------------------------------------------------------------------------
+' cellAtTime
+'-------------------------------------------------------------------------------
+function cellAtTime(cells as object, anchorTime as integer) as integer
+    cellIndex = firstCellEndingAfter(cells, anchorTime)
+    if cellIndex < cells.Count() and anchorTime >= cells[cellIndex].startTime then return cellIndex
+    return -1
+end function
+
+'-------------------------------------------------------------------------------
+' stepAcross
+'-------------------------------------------------------------------------------
+sub stepAcross(delta as integer)
+    cells = cellsForRow(m.cursor.row)
+    nextIndex = cellAtTime(cells, m.cursor.anchorTime) + delta
+    while nextIndex >= 0 and nextIndex < cells.Count()
+        if cellMatchesFilter(cells[nextIndex]) then exit while
+        nextIndex += delta
+    end while
+    if nextIndex < 0 or nextIndex >= cells.Count() then return
+    cell = cells[nextIndex]
+    wasFollowingLiveTime = m.cursor.followsLiveTime
+    m.grid.now = DateTime.NowSeconds()
+    m.cursor.followsLiveTime = m.grid.now >= cell.startTime and m.grid.now < cell.endTime
+    if m.cursor.followsLiveTime then
+        anchorTime = m.grid.now
+    else
+        anchorTime = cell.startTime
+        if delta < 0 and anchorTime < m.cursor.windowStart then anchorTime = cell.endTime - 1
+    end if
+    commitCursor(m.cursor.row, anchorTime)
+    if wasFollowingLiveTime <> m.cursor.followsLiveTime then scheduleLiveWindow()
+end sub
+
+'-------------------------------------------------------------------------------
+' pageTimeline
+'-------------------------------------------------------------------------------
+sub pageTimeline(delta as integer)
+    bounds = m.top.scheduleWindow
+    windowStart = clampGuideWindow(m.cursor.windowStart + delta * m.timeline.duration, bounds)
+    if windowStart = m.cursor.windowStart then return
+    offset = m.cursor.anchorTime - m.cursor.windowStart
+    m.cursor.windowStart = windowStart
+    anchorTime = maxGuideValue(bounds.startTime, minGuideValue(bounds.endTime - 1, windowStart + offset))
+    m.cursor.followsLiveTime = false
+    commitCursor(m.cursor.row, anchorTime, true)
+    scheduleLiveWindow()
+end sub
+
+'-------------------------------------------------------------------------------
+' jumpToNow
+'-------------------------------------------------------------------------------
+sub jumpToNow()
+    anchorTime = sampleLiveAnchor()
+    m.cursor.followsLiveTime = true
+    m.cursor.windowStart = anchorTime
+    commitCursor(m.cursor.row, anchorTime, true)
+    scheduleLiveWindow()
+end sub
+
+'-------------------------------------------------------------------------------
+' sampleLiveAnchor
+'-------------------------------------------------------------------------------
+function sampleLiveAnchor() as integer
+    bounds = m.top.scheduleWindow
+    m.grid.now = DateTime.NowSeconds()
+    return maxGuideValue(bounds.startTime, minGuideValue(m.grid.now, bounds.endTime - 1))
+end function
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    directional = key = Remote.Key.Up or key = Remote.Key.Down or key = Remote.Key.Left or key = Remote.Key.Right
+    if directional then noteDirectionInput()
+    if press = false then
+        if key <> m.direction.key then return false
+        stopDirectionHold()
+        return true
+    end if
+    if m.cursor.anchorTime <= 0 then return false
+    if key = Remote.Key.Up then
+        activePosition = m.grid.visiblePositions[m.cursor.row.ToStr()]
+        if activePosition = invalid or activePosition = 0 then
+            stopDirectionHold()
+            m.top.browseFocused = true
+            return true
+        end if
+    end if
+
+    if directional then
+        if m.top.selection = invalid then return true
+        if key = m.direction.key then return true
+        stopDirectionHold()
+        m.direction.key = key
+        m.direction.heldFor.Mark()
+        m.nodes.directionRepeat.duration = 0.35
+        m.nodes.directionRepeat.control = TimerControl.Command.Start
+        moveInDirection(key)
+        return true
+    end if
+
+    stopDirectionHold()
+    if key = Remote.Key.Rewind then
+        pageTimeline(-1)
+    else if key = Remote.Key.FastForward then
+        pageTimeline(1)
+    else if key = Remote.Key.Replay then
+        jumpToNow()
+    else if key = Remote.Key.OK or key = Remote.Key.Select then
+        if m.top.selection <> invalid then m.top.activated = m.top.selection
+    else
+        return false
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' noteDirectionInput
+'-------------------------------------------------------------------------------
+sub noteDirectionInput()
+    m.direction.hasInput = true
+    m.direction.lastInput.Mark()
+end sub
+
+'-------------------------------------------------------------------------------
+' moveInDirection
+'-------------------------------------------------------------------------------
+sub moveInDirection(key as string)
+    activePosition = m.grid.visiblePositions[m.cursor.row.ToStr()]
+    if activePosition = invalid then return
+    if key = Remote.Key.Left or key = Remote.Key.Right then
+        stepAcross(key = Remote.Key.Left ? -1 : 1)
+        return
+    end if
+
+    nextPosition = activePosition + (key = Remote.Key.Up ? -1 : 1)
+    if nextPosition < 0 or nextPosition >= m.grid.visibleRows.Count() then return
+
+    anchorTime = m.cursor.anchorTime
+    if m.cursor.followsLiveTime then anchorTime = sampleLiveAnchor()
+    commitCursor(m.grid.visibleRows[nextPosition], anchorTime)
+end sub
+
+'-------------------------------------------------------------------------------
+' stopDirectionHold
+'-------------------------------------------------------------------------------
+sub stopDirectionHold()
+    m.direction.key = ""
+    m.nodes.directionRepeat.control = TimerControl.Command.Stop
+end sub
+
+'-------------------------------------------------------------------------------
+' onDirectionRepeat
+'-------------------------------------------------------------------------------
+sub onDirectionRepeat()
+    if m.direction.key = "" then return
+    ' Some remotes can lose a release during a screen transition.
+    if m.top.hasFocus() = false or m.direction.heldFor.TotalMilliseconds() > 30000 then
+        stopDirectionHold()
+        return
+    end if
+    noteDirectionInput()
+    moveInDirection(m.direction.key)
+    m.nodes.directionRepeat.duration = 0.10
+    m.nodes.directionRepeat.control = TimerControl.Command.Start
+end sub
