@@ -235,25 +235,25 @@ namespace tests
             m.assertEqual(mediaTitle.width, dialog.dialogWidth - 2.0 * dialog.contentMargin)
         end function
 
-        @it("makes room for a wrapping title above the cards")
+        @it("truncates a long title on one line without moving the cards")
         function _()
             dialog = CreateObject("roSGNode", "MediaActionsDialog")
             item = m.createMovie()
             dialog.item = item
             dialog.callFunc("openMediaActions")
             compactHeight = dialog.dialogHeight
+            firstActionTop = dialog.findNode("actionCard-0").translation[1]
 
-            item.Name = "A long movie title that wraps onto the next line of the dialog and leaves room for the action cards below it"
+            item.Name = "A long movie title that exceeds the width of the title actions dialog"
             dialog.item = item
             dialog.callFunc("openMediaActions")
 
             content = dialog.callFunc("getContentComponent")
             mediaTitle = content.findNode("mediaTitle")
             card = content.findNode("actionCard-0")
-            m.assertTrue(mediaTitle.wrap)
-            m.assertEqual(mediaTitle.maxLines, 2)
-            m.assertTrue(dialog.dialogHeight > compactHeight)
-            m.assertEqual(card.translation[1], mediaTitle.boundingRect().height + 24)
+            m.assertTrue(mediaTitle.isTextEllipsized)
+            m.assertEqual(dialog.dialogHeight, compactHeight)
+            m.assertEqual(card.translation[1], firstActionTop)
         end function
 
         @it("places the first action after the visible detail line")
@@ -271,14 +271,14 @@ namespace tests
             m.assertEqual(card.translation[1], detail.translation[1] + detail.height + 24)
         end function
 
-        @it("places the title actions header 26 pixels below the panel edge")
+        @it("places the title actions header 52 pixels below the panel edge")
         function _()
             dialog = CreateObject("roSGNode", "MediaActionsDialog")
             dialog.item = m.createMovie()
 
             dialog.callFunc("openMediaActions")
 
-            m.assertEqual(dialog.findNode("content").translation[1] - dialog.findNode("panel").translation[1], 26.0)
+            m.assertEqual(dialog.findNode("content").translation[1] - dialog.findNode("panel").translation[1], 52.0)
         end function
 
         @it("returns dialog focus to the previously selected action")
@@ -351,12 +351,18 @@ namespace tests
             dialog.callFunc("openMediaActions")
 
             content = dialog.callFunc("getContentComponent")
+            panel = dialog.findNode("panel")
+            contentHost = dialog.findNode("content")
+            artwork = content.findNode("titleArtwork")
             m.assertEqual(content.findNode("actionCards").getChildCount(), 5)
-            m.assertEqual(dialog.dialogWidth, 564)
-            m.assertEqual(content.findNode("titleArtwork").width, 512.0)
-            m.assertEqual(content.findNode("titleArtwork").height, 288.0)
+            m.assertEqual(dialog.dialogWidth, 616)
+            m.assertEqual(artwork.width, 512.0)
+            m.assertEqual(artwork.height, 288.0)
+            m.assertEqual(contentHost.translation[0] - panel.translation[0], 52.0)
+            m.assertEqual(panel.translation[0] + panel.width - (contentHost.translation[0] + artwork.width), 52.0)
+            m.assertEqual(contentHost.translation[1] - panel.translation[1], 52.0)
             lastRow = content.findNode("actionCard-4")
-            m.assertTrue(dialog.dialogHeight = lastRow.translation[1] + lastRow.rowHeight + 52)
+            m.assertTrue(dialog.dialogHeight = lastRow.translation[1] + lastRow.rowHeight + 104)
             firstRowTop = content.findNode("actionCard-0").translation[1]
 
             dialog.homeDismissalActions = ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"]
@@ -364,38 +370,41 @@ namespace tests
 
             content = dialog.callFunc("getContentComponent")
             m.assertEqual(content.findNode("actionCards").getChildCount(), 6)
-            m.assertEqual(dialog.dialogWidth, 564)
+            m.assertEqual(dialog.dialogWidth, 616)
             m.assertEqual(content.findNode("titleArtwork").width, 512.0)
             m.assertEqual(content.findNode("titleArtwork").height, 288.0)
             m.assertEqual(content.findNode("actionCard-0").translation[1], firstRowTop)
         end function
 
-        @it("shows the entire Delete row on opening the seven-action episode menu")
+        @it("grows the seven-action episode menu to show Delete on open")
         function _()
             dialog = m.openFullEpisodeMenu("My Fair Cousin Itt")
+            cards = dialog.findNode("actionCards")
             deleteRow = dialog.findNode("actionCard-6")
+            previousRow = cards.getChild(5)
             clip = dialog.findNode("actionViewport").clippingRect
+            rowGap = deleteRow.translation[1] - (previousRow.translation[1] + previousRow.rowHeight)
+            lastRowBottom = deleteRow.translation[1] + deleteRow.rowHeight
 
             m.assertEqual(deleteRow.subtype(), "DialogDangerOptionButton")
-            m.assertEqual(dialog.findNode("actionCards").translation[1], 0.0)
-            m.assertTrue(deleteRow.translation[1] + deleteRow.rowHeight <= clip.y + clip.height)
-            m.assertTrue(dialog.dialogHeight = deleteRow.translation[1] + deleteRow.rowHeight + 52)
+            m.assertEqual(cards.translation[1], 0.0)
+            m.assertTrue(rowGap >= 4 and rowGap < 12)
+            m.assertTrue(lastRowBottom <= clip.y + clip.height)
+            m.assertTrue(dialog.dialogHeight > 1032 and dialog.dialogHeight <= 1056)
+            m.assertTrue(dialog.dialogHeight = lastRowBottom + 104)
             m.top.getScene().removeChild(dialog)
         end function
 
-        @it("scrolls Delete fully into view below a wrapped episode title")
+        @it("keeps Delete fully visible beneath a truncated episode title")
         function _()
             dialog = m.openFullEpisodeMenu("The Mysterious Disappearance of My Fair Cousin Itt")
             cards = dialog.findNode("actionCards")
             deleteRow = cards.getChild(6)
             clip = dialog.findNode("actionViewport").clippingRect
 
-            deleteRow.setFocus(true)
-
-            rowTop = deleteRow.translation[1] + cards.translation[1]
-            m.assertTrue(cards.translation[1] < 0)
-            m.assertTrue(rowTop >= clip.y)
-            m.assertTrue(rowTop + deleteRow.rowHeight <= clip.y + clip.height)
+            m.assertTrue(dialog.findNode("mediaTitle").isTextEllipsized)
+            m.assertEqual(cards.translation[1], 0.0)
+            m.assertTrue(deleteRow.translation[1] + deleteRow.rowHeight <= clip.y + clip.height)
             m.top.getScene().removeChild(dialog)
         end function
 

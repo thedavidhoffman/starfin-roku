@@ -154,6 +154,8 @@ changes. Theme.DialogPanelUri resolves the active theme and resolution. Updating
 the panel URI preserves content, layout, visibility, and focus; subclasses inherit
 this behavior. All four themes use the thin, subdued outline introduced for Title Actions.
 Blue uses a navy fill, Black uses #191919, Grey uses #3D3D3D, and Pure Black uses #000000.
+The shared Dialog draws a full-screen black backdrop at 80% opacity behind the
+panel in every theme.
 
 Assets are saved as images/themes/{blue,black,grey,pure-black}/dialog-panel.9.png and the
 corresponding fhd/hd variants. Built-in image generation supplied the neutral

@@ -12,7 +12,7 @@ import "pkg:/source/ResolutionAssets.bs"
 sub init()
     initReferences()
     m.headerLogo.poster.observeField("loadStatus", "updateHeaderLogoGradient")
-    m.layout = { width: m.artwork.width, rowGap: 12, headerGap: 24 }
+    m.layout = { width: m.artwork.width, rowGap: 12, minRowGap: 4, headerGap: 24 }
     m.layout.fitArtwork = false
     m.artwork.observeField("loadStatus", "updateArtworkMask")
     updateArtworkMask()
@@ -42,23 +42,37 @@ function configureActions(config as object) as object
     childCount = m.cards.getChildCount()
     if childCount > 0 then m.cards.removeChildrenIndex(childCount, 0)
 
-    rowTop = renderHeader(config) + m.layout.headerGap
-    m.layout.rowsTop = rowTop
+    m.layout.rowsTop = renderHeader(config) + m.layout.headerGap
     m.cards.translation = [0, 0]
-    for index = 0 to config.options.Count() - 1
+    rowCount = config.options.Count()
+    rowsHeight = 0.0
+    for index = 0 to rowCount - 1
         option = config.options[index]
         componentName = option.key = MediaDeletion.Command.Delete ? "DialogDangerOptionButton" : "DialogOptionButton"
         card = CreateObject("roSGNode", componentName)
         card.id = "actionCard-" + index.ToStr()
-        card.translation = [0, rowTop]
         m.cards.appendChild(card)
         card.callFunc("configureOption", option, m.layout.width)
-        rowTop += card.rowHeight + m.layout.rowGap
+        rowsHeight += card.rowHeight
     end for
 
-    height = rowTop - m.layout.rowGap
-    if height < m.layout.rowsTop then height = m.layout.rowsTop
-    if height > 980 then height = 980
+    rowGap = m.layout.rowGap
+    gapCount = rowCount - 1
+    if gapCount > 0 then
+        fittingGap = Number.ToInteger((config.maxHeight - m.layout.rowsTop - rowsHeight) / gapCount)
+        if fittingGap >= m.layout.minRowGap and fittingGap < rowGap then rowGap = fittingGap
+    end if
+
+    rowTop = m.layout.rowsTop
+    for index = 0 to rowCount - 1
+        card = m.cards.getChild(index)
+        card.translation = [0, rowTop]
+        rowTop += card.rowHeight + rowGap
+    end for
+
+    height = rowTop
+    if rowCount > 0 then height -= rowGap
+    if height > config.maxHeight then height = config.maxHeight
     m.layout.rowsBottom = height
     m.viewport.clippingRect = [0, m.layout.rowsTop, m.layout.width, height - m.layout.rowsTop]
     if restoreFocus then focusActions()

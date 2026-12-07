@@ -6,7 +6,7 @@ using the displayed font through `source/TextMeasurement.bs`, shared with
 DynamicButton. Each button retains its own measurement label. Text and font
 changes recalculate the content layout.
 
-PrimaryButton and DangerButton use bold system text in both focus states.
+PrimaryButton and DangerButton use regular-weight system text in both focus states.
 The default size is medium. The `textFont` field selects the system font size,
 so compact playlist and music-video controls retain their smallest-size labels.
 

@@ -14,20 +14,21 @@ crop used on Home watching cards. When the focused Home card includes a series
 logo overlay, the dialog uses that logo over the lower-left of the still. The
 contrast gradient appears when the logo loads. A 4:3 still loses a little of the top and bottom
 and keeps its original proportions. Other artwork fits entirely inside the frame. The title spans
-the content width and can wrap to two centered lines. Available context, such
+the content width on one centered line and ends in an ellipsis when it overflows. Available context, such
 as the series name and episode number, appears centered underneath. When artwork
 is missing, the title moves to the top of the dialog. When an image URL is
 present, the header reserves its space and shows the panel background until
 the image loads. The placeholder appears only if the image fails to load.
 
-The panel is 564 pixels wide, with 26-pixel insets around the 512-pixel artwork frame and action stack.
-The panel fits its contents up to a content height of 980 pixels. Seven single-line actions fit under a
-single-line episode title. When content exceeds that height, the action list scrolls to reveal the focused row.
+The panel is 616 pixels wide, with 52 pixels of padding on all four sides of the artwork and action stack.
+The panel grows to fit its contents up to 1056 pixels tall, leaving at least 12 pixels above and below it.
+Rows are normally 12 pixels apart. The gaps can shrink to as little as 4 pixels when that lets every
+action fit. If the rows still overflow, the list scrolls to reveal the focused action.
 It uses the shared dialog panel with the active theme's fill and subdued outline. A focused standard action
 has a solid white fill with a dark icon and dark text. When focus moves, the
 previous row returns to its dark fill with a light icon and label.
 Actions appear in one vertical stack of full-width
-rows, with a 28-pixel left inset and a 27-pixel gap between the icon box and the label. Long labels can wrap onto a second
+rows, with regular-weight labels, a 28-pixel left inset, and a 27-pixel gap between the icon box and the label. Long labels can wrap onto a second
 line. **Remove from Favorites** and both Home hide actions use single-line labels
 that truncate at rest and scroll on focus. The first action starts focused.
 Up and Down move through the actions. When a message takes focus, the selected
