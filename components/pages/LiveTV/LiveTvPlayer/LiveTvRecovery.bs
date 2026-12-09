@@ -1,0 +1,90 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/PlaybackRetry.bs"
+import "pkg:/source/TimerControl.bs"
+import "pkg:/source/VideoPlayerState.bs"
+
+'-------------------------------------------------------------------------------
+' recoverStream
+'-------------------------------------------------------------------------------
+sub recoverStream(message as string, negotiationFailed as boolean)
+    playMethod = ""
+    if not negotiationFailed and m.playback.accepted <> invalid then playMethod = LCase(m.playback.accepted.playMethod)
+    attempt = PlaybackRetry.ChooseAttempt(m.recovery.originalMode, m.playback.pending.videoMode, m.recovery.sameModeRetryUsed, playMethod)
+    if attempt = invalid then
+        m.log.activity("Live TV playback failed: " + message)
+        m.top.playbackFailed = message
+        stopForRemoval()
+        m.top.closeRequested = true
+        return
+    end if
+
+    if attempt.kind = PlaybackRetry.Kind.SameMode then m.recovery.sameModeRetryUsed = true
+    m.playback.pauseAfterReconnect = m.playback.pauseAfterReconnect or m.playback.paused
+    m.log.activity("Reconnecting Live TV using " + attempt.mode + " after " + attempt.kind)
+    stopForRemoval()
+    resolveStream(attempt.mode)
+end sub
+
+'-------------------------------------------------------------------------------
+' updateRecoveryTimers
+'-------------------------------------------------------------------------------
+sub updateRecoveryTimers(state as string)
+    if state = VideoPlayerState.Value.Buffering then
+        m.recovery.stableTimer.control = TimerControl.Command.Stop
+        if m.recovery.bufferTimer.control = TimerControl.Command.Start then return
+        m.recovery.lastPercent = getBufferPercent()
+        m.recovery.lastPosition = Number.ToDouble(m.videoPlayer.position)
+        m.recovery.stalledSeconds = 0
+        m.recovery.stuckAtHundredSeconds = 0
+        m.recovery.bufferTimer.control = TimerControl.Command.Start
+    else
+        stopRecoveryTimers()
+        if state = VideoPlayerState.Value.Playing then m.recovery.stableTimer.control = TimerControl.Command.Start
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onRecoveryBufferTimer
+'-------------------------------------------------------------------------------
+sub onRecoveryBufferTimer()
+    if m.playback.phase <> LiveTvSession.Phase.Active then return
+    if VideoPlayerState.Normalize(m.videoPlayer.state) <> VideoPlayerState.Value.Buffering then return
+
+    percent = getBufferPercent()
+    position = Number.ToDouble(m.videoPlayer.position)
+    progressed = position > m.recovery.lastPosition or (percent >= 0 and percent > m.recovery.lastPercent)
+    interval = m.recovery.bufferTimer.duration
+    m.recovery.stalledSeconds = progressed ? 0 : m.recovery.stalledSeconds + interval
+    m.recovery.stuckAtHundredSeconds = percent = 100 and not progressed ? m.recovery.stuckAtHundredSeconds + interval : 0
+    m.recovery.lastPercent = percent
+    m.recovery.lastPosition = position
+    if m.recovery.stuckAtHundredSeconds >= 10 or m.recovery.stalledSeconds >= 30 then
+        recoverStream("Unable to continue playing this channel after buffering stopped.", false)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onRecoveryStableTimer
+'-------------------------------------------------------------------------------
+sub onRecoveryStableTimer()
+    if m.playback.phase = LiveTvSession.Phase.Active and VideoPlayerState.Normalize(m.videoPlayer.state) = VideoPlayerState.Value.Playing then
+        m.recovery.sameModeRetryUsed = false
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' stopRecoveryTimers
+'-------------------------------------------------------------------------------
+sub stopRecoveryTimers()
+    m.recovery.stableTimer.control = TimerControl.Command.Stop
+    m.recovery.bufferTimer.control = TimerControl.Command.Stop
+end sub
+
+'-------------------------------------------------------------------------------
+' getBufferPercent
+'-------------------------------------------------------------------------------
+function getBufferPercent() as integer
+    status = m.videoPlayer.bufferingStatus
+    if status = invalid then return -1
+    return Number.ToInteger(status.percentage, -1)
+end function

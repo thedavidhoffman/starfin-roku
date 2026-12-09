@@ -1,0 +1,66 @@
+namespace tests
+
+    @SGNode("LiveTvPlaystateReporter")
+    @suite("Live TV playstate reporting")
+    class LiveTvPlaystateReporterTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.firstTask = { request: invalid, control: "" }
+            m.secondTask = { request: invalid, control: "" }
+            m.node.reporting.tasks = [m.firstTask, m.secondTask]
+            m.node.reporting.nextTask = 0
+            m.node.reporting.activeRequestId = invalid
+            m.node.reporting.queue = []
+        end function
+
+        @describe("ordered reports")
+
+        @it("sends stop after in-flight progress and before the replacement stream starts")
+        function _()
+            m.top.callFunc("enqueueReport", { status: "start", playSessionId: "first" })
+            m.finishReport(m.firstTask.request)
+            m.top.callFunc("enqueueReport", { status: "update", playSessionId: "first" })
+            m.top.callFunc("enqueueReport", { status: "stop", playSessionId: "first", liveStreamId: "tuner" })
+            m.top.callFunc("enqueueReport", { status: "start", playSessionId: "replacement" })
+
+            m.assertEqual(m.firstTask.request.status, "start")
+            m.assertEqual(m.secondTask.request.status, "update")
+
+            m.finishReport(m.secondTask.request)
+
+            m.assertEqual(m.firstTask.request.status, "stop")
+            m.assertEqual(m.firstTask.request.liveStreamId, "tuner")
+            m.assertEqual(m.secondTask.request.status, "update")
+
+            m.finishReport(m.firstTask.request)
+
+            m.assertEqual(m.secondTask.request.status, "start")
+            m.assertEqual(m.secondTask.request.playSessionId, "replacement")
+        end function
+
+        @it("waits for a matching response and dispatches stop even if start failed")
+        function _()
+            m.top.callFunc("enqueueReport", { status: "start" })
+            m.top.callFunc("enqueueReport", { status: "stop" })
+
+            m.finishReport({ requestId: m.firstTask.request.requestId - 1 })
+
+            m.assertInvalid(m.secondTask.request)
+
+            m.finishReport(m.firstTask.request, false)
+
+            m.assertEqual(m.secondTask.request.status, "stop")
+            m.assertEqual(m.secondTask.control, "run")
+        end function
+
+        private sub finishReport(request as object, ok = true as boolean)
+            event = { response: { requestId: request.requestId, ok: ok }, getData: function()
+                return m.response
+            end function }
+            'bs:disable-next-line 1140
+            onReportResponse(event)
+        end sub
+
+    end class
+
+end namespace

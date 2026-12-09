@@ -386,12 +386,16 @@ owns bounded automatic-subtitle discovery and delivery negotiation; startup
 restoration intent stays on the playback request until the first playing state,
 including across recovery retries.
 
-`PlaybackController` owns the app-shell lifecycle of the active `VideoPlayer`
-node: creation, event wiring, delegated shell commands, restoration snapshot
-capture, and teardown. `VideoPlayer` remains the canonical owner of accepted
-playback state, Jellyfin playback tasks, queue transitions, and Roku runtime
-mechanics. `MainScene` retains page visibility, navigation, focus restoration,
-and routing decisions and does not access the player node directly.
+`PlaybackController` selects and owns the active player node. It creates the
+player, routes its events, captures the restoration request, and tears it down.
+`VideoPlayer` owns on-demand playback state, queue transitions, and Roku runtime
+mechanics. `LiveTvPlayer` owns channel playback, guide-window presentation,
+and airing timing. Both players use the playback-info and playstate tasks and
+the same retry-mode policy. Each player owns its own recovery and presentation.
+The scene-owned `LiveTvPlaystateReporter` serializes Live TV reports across
+player teardown and replacement. `PlaybackController` supplies its reference
+when it creates a Live TV player.
+`MainScene` owns page visibility, navigation, and focus restoration.
 
 Multi-version movies retain a `MovieVersions` context separately from their
 selected source metadata. Movie owns the detail-page choice; MediaOptionsContent

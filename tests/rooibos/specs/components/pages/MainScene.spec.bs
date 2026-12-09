@@ -2775,6 +2775,118 @@ namespace tests
             m.assertEqual(m.top.findNode("bg").findNode("gradient").uri, "pkg:/images/themes/blue/background.png")
         end function
 
+        @describe("Live TV guide playback")
+
+        @it("returns to the guide with the same player still attached")
+        function _()
+            player = m.openWindowedLiveTv()
+
+            m.assertTrue(m.node.liveTvPage.visible)
+            m.assertTrue(m.node.liveTvPage.windowedPlayback)
+            m.assertTrue(player.isSubtype("LiveTvPlayer"))
+            m.assertTrue(player.playstateReporter.isSameNode(m.top.findNode("liveTvPlaystateReporter")))
+            m.assertTrue(m.node.playbackController.getChild(0).isSameNode(player))
+            m.assertTrue(m.node.playbackReturn.context.page.isSameNode(m.node.liveTvPage))
+            m.assertFalse(m.node.homePage.visible)
+        end function
+
+        @it("replaces the windowed stream with a different channel in fullscreen")
+        function _()
+            original = m.openWindowedLiveTv()
+            guide = m.node.liveTvPage
+
+            guide.playSelected = { itemId: "channel-2", item: { Id: "channel-2", Type: "TvChannel" } }
+
+            replacement = m.node.playbackController.getChild(0)
+            m.assertFalse(replacement.isSameNode(original))
+            m.assertEqual(original.findNode("videoPlayer").control, "stop")
+            m.assertEqual(replacement.playRequest.itemId, "channel-2")
+            m.assertInvalid(replacement.guideWindow)
+            m.assertFalse(guide.visible)
+        end function
+
+        @it("expands the playing channel from the guide without replacing its player")
+        function _()
+            player = m.openWindowedLiveTv()
+            guide = m.node.liveTvPage
+
+            guide.playSelected = { itemId: "channel-1", item: { Id: "channel-1", Type: "TvChannel" } }
+
+            m.assertTrue(m.node.playbackController.getChild(0).isSameNode(player))
+            m.assertInvalid(player.guideWindow)
+            m.assertFalse(guide.visible)
+        end function
+
+        @it("expands the active stream from the video window without a channel selection")
+        function _()
+            player = m.openWindowedLiveTv()
+            guide = m.node.liveTvPage
+
+            guide.fullscreenRequested = true
+
+            m.assertTrue(m.node.playbackController.getChild(0).isSameNode(player))
+            m.assertEqual(player.playRequest.itemId, "channel-1")
+            m.assertInvalid(player.guideWindow)
+            m.assertFalse(guide.visible)
+        end function
+
+        @it("stops the windowed stream when the guide closes")
+        function _()
+            player = m.openWindowedLiveTv()
+            guide = m.node.liveTvPage
+            guide.callFunc("deactivate")
+
+            guide.closeRequested = true
+
+            m.assertEqual(player.findNode("videoPlayer").control, "stop")
+            m.assertFalse(m.node.playbackController.callFunc("hasPlayer"))
+            m.assertInvalid(m.node.playbackReturn.context)
+            m.assertTrue(m.node.homePage.visible)
+        end function
+
+        @it("keeps the guide open after a terminal playback failure")
+        function _()
+            getGlobalAa().liveTvFailureMessage = ""
+            m.stubCall(AppMessage.Show, sub(message, title)
+                getGlobalAa().liveTvFailureMessage = message
+            end sub)
+            player = m.openWindowedLiveTv()
+
+            player.playbackFailed = "Channel unavailable."
+            player.closeRequested = true
+
+            m.assertEqual(getGlobalAa().liveTvFailureMessage, "Channel unavailable.")
+            getGlobalAa().Delete("liveTvFailureMessage")
+            m.assertTrue(m.node.liveTvPage.visible)
+            m.assertFalse(m.node.liveTvPage.windowedPlayback)
+            m.assertFalse(m.node.playbackController.callFunc("hasPlayer"))
+            m.assertInvalid(m.node.playbackReturn.context)
+        end function
+
+        @it("stops the windowed stream when the session resets its pages")
+        function _()
+            player = m.openWindowedLiveTv()
+
+            'bs:disable-next-line 1140
+            resetDynamicPages()
+
+            m.assertEqual(player.findNode("videoPlayer").control, "stop")
+            m.assertFalse(m.node.playbackController.callFunc("hasPlayer"))
+            m.assertInvalid(m.node.liveTvPage)
+            m.assertInvalid(m.node.playbackReturn.context)
+        end function
+
+        private function openWindowedLiveTv() as object
+            'bs:disable-next-line 1140
+            liveTvShow(invalid)
+            guide = m.node.liveTvPage
+            guide.playSelected = { itemId: "channel-1", item: { Id: "channel-1", Type: "TvChannel" } }
+            player = m.node.playbackController.getChild(0)
+            player.ready = true
+            player.guideRequested = true
+            return player
+        end function
+
         @describe("shared playback return context")
 
         @it("captures an ordinary video origin before hiding it")

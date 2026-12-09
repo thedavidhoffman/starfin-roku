@@ -1,4 +1,5 @@
 import "pkg:/source/DateTime.bs"
+import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/Remote.bs"
 import "pkg:/source/TimerControl.bs"
@@ -12,7 +13,7 @@ const GUIDE_ROLLOVER_QUIET_MS = 1000
 sub init()
     initReferences()
     initGuideLayout()
-    m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
+    m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true, channelFocused: false }
     m.timeline = { duration: 10800, tickInterval: 1800, firstWindowStart: 0 }
     m.grid = {
         cellsByRow: {}
@@ -26,10 +27,12 @@ sub init()
         visiblePositions: {}
         filterWindowStart: invalid
         scheduleViewportStart: invalid
+        viewportHeight: 0
     }
     m.direction = { key: "", heldFor: CreateObject("roTimespan"), lastInput: CreateObject("roTimespan"), hasInput: false }
     m.liveUpdates = { active: false, selectionTime: 0, programEnd: 0 }
     initHandlers()
+    onVisibleRowCountChanged()
     resetGuide()
     onGuideClock()
 end sub
@@ -45,6 +48,7 @@ sub initReferences()
         scheduleDate: m.top.findNode("scheduleDate")
         viewport: m.top.findNode("rowsViewport")
         rows: m.top.findNode("rows")
+        channelFocusBorder: m.top.findNode("channelFocusBorder")
         nowMarker: m.top.findNode("nowMarker")
         clock: m.top.findNode("clock")
         liveWindowTimer: m.top.findNode("liveWindowTimer")
@@ -59,6 +63,8 @@ end sub
 sub initHandlers()
     m.top.observeField("content", "resetGuide")
     m.top.observeField("scheduleWindow", "resetGuide")
+    m.top.observeField("visibleRowCount", "onVisibleRowCountChanged")
+    m.top.observeField("focusedChild", "updateChannelCardFocus")
     m.nodes.clock.observeField("fire", "onGuideClock")
     m.nodes.liveWindowTimer.observeField("fire", "onLiveWindowTimer")
     m.nodes.liveProgramTimer.observeField("fire", "onLiveProgramTimer")
@@ -71,7 +77,8 @@ end sub
 sub resetGuide()
     stopDirectionHold()
     stopLiveTimers()
-    m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true }
+    m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true, channelFocused: false }
+    m.nodes.channelFocusBorder.visible = false
     m.grid.cellsByRow = {}
     m.grid.emptyCells = []
     m.grid.rulerStart = invalid
@@ -134,12 +141,16 @@ end sub
 '-------------------------------------------------------------------------------
 ' resume
 '-------------------------------------------------------------------------------
-sub resume()
+sub resume(preserveSelection = false as boolean)
     m.liveUpdates.active = true
-    if m.cursor.followsLiveTime and m.cursor.anchorTime > 0 then
+    if m.cursor.followsLiveTime and m.cursor.anchorTime > 0 and not preserveSelection then
         jumpToNow()
     else
         onGuideClock()
+        if m.cursor.anchorTime > 0 then
+            scheduleLiveWindow()
+            scheduleLiveProgram()
+        end if
     end if
     m.nodes.clock.control = TimerControl.Command.Start
     m.top.setFocus(true)
@@ -304,6 +315,7 @@ sub refreshGuide(preferMatch = false as boolean, notifySelection = false as bool
     updateVisibleRows()
     if m.grid.visibleRows.Count() = 0 then
         m.cursor.scrollTop = 0
+        m.cursor.channelFocused = false
         if notifySelection or m.top.selection <> invalid then m.top.selection = invalid
         drawGuide(-1)
         scheduleLiveProgram()
@@ -427,6 +439,7 @@ sub stepAcross(delta as integer)
     while nextIndex >= 0 and nextIndex < cells.Count()
         cell = cells[nextIndex]
         if delta > 0 and cell.startTime >= windowEnd then exit while
+        if delta < 0 and cell.endTime <= m.cursor.windowStart then exit while
         if cellHasTile(cell, scheduleReady) then exit while
         nextIndex += delta
     end while
@@ -435,6 +448,10 @@ sub stepAcross(delta as integer)
             advanceTimeline()
             return
         end if
+    else if nextIndex < 0 or cells[nextIndex].endTime <= m.cursor.windowStart then
+        m.cursor.channelFocused = true
+        refreshGuide()
+        return
     end if
     if nextIndex < 0 or nextIndex >= cells.Count() then return
     cell = cells[nextIndex]
@@ -514,11 +531,60 @@ function rightEdgeAnchor(rowIndex as integer, anchorTime as integer) as integer
 end function
 
 '-------------------------------------------------------------------------------
+' highlightAiring
+'-------------------------------------------------------------------------------
+sub highlightAiring(channelIndex as integer, timestamp as integer, atLiveEdge = false as boolean)
+    bounds = m.top.scheduleWindow
+    if bounds = invalid or channelIndex < 0 or channelIndex >= channelCount() then return
+    if timestamp < m.timeline.firstWindowStart or timestamp >= bounds.endTime then return
+
+    channel = m.top.content.getChild(channelIndex)
+    if m.top.browseFilter = LiveTvBrowse.Filter.Favorites and not channel.guideIsFavorite then return
+    if m.grid.programFlag <> "" then
+        cells = cellsForRow(channelIndex)
+        cellIndex = cellAtTime(cells, timestamp)
+        if cellIndex < 0 then return
+        cell = cells[cellIndex]
+        if not cellMatchesFilter(cell) or timestamp >= cell.scheduledEndTime then return
+    end if
+
+    m.cursor.followsLiveTime = atLiveEdge
+    m.cursor.channelFocused = false
+    if atLiveEdge then m.cursor.windowStart = timestamp
+    commitCursor(channelIndex, timestamp)
+end sub
+
+'-------------------------------------------------------------------------------
+' returnToStart
+'-------------------------------------------------------------------------------
+function returnToStart() as boolean
+    if m.grid.visibleRows.Count() = 0 then return false
+
+    firstRow = m.grid.visibleRows[0]
+    cells = cellsForRow(firstRow)
+    firstProgram = firstProgramInWindow(cells)
+    anchorTime = m.cursor.windowStart
+    if firstProgram <> invalid then anchorTime = maxGuideValue(anchorTime, firstProgram.startTime)
+    ' The live cursor can point anywhere within the first listing.
+    firstCell = cellAtTime(cells, anchorTime)
+    if not m.cursor.channelFocused and m.cursor.row = firstRow and firstCell = cellAtTime(cells, m.cursor.anchorTime) then return false
+
+    stopDirectionHold()
+    m.cursor.followsLiveTime = false
+    m.cursor.channelFocused = false
+    commitCursor(firstRow, anchorTime)
+    scheduleLiveWindow()
+    m.top.setFocus(true)
+    return true
+end function
+
+'-------------------------------------------------------------------------------
 ' jumpToNow
 '-------------------------------------------------------------------------------
 sub jumpToNow(notifySelection = false as boolean)
     anchorTime = sampleLiveAnchor()
     m.cursor.followsLiveTime = true
+    m.cursor.channelFocused = false
     m.cursor.windowStart = anchorTime
     commitCursor(m.cursor.row, anchorTime, true, notifySelection)
     scheduleLiveWindow()
@@ -575,7 +641,14 @@ function onKeyEvent(key as string, press as boolean) as boolean
     else if key = Remote.Key.Replay then
         jumpToNow()
     else if key = Remote.Key.OK or key = Remote.Key.Select then
-        if m.top.selection <> invalid then m.top.activated = m.top.selection
+        selection = m.top.selection
+        if selection <> invalid then
+            if m.cursor.channelFocused then
+                m.top.channelActivated = selection.channelId
+            else
+                m.top.activated = selection
+            end if
+        end if
     else
         return false
     end if
@@ -604,6 +677,13 @@ sub moveInDirection(key as string)
         return
     end if
     if key = Remote.Key.Left or key = Remote.Key.Right then
+        if m.cursor.channelFocused then
+            if key = Remote.Key.Right then
+                m.cursor.channelFocused = false
+                refreshGuide(true)
+            end if
+            return
+        end if
         stepAcross(key = Remote.Key.Left ? -1 : 1)
         return
     end if

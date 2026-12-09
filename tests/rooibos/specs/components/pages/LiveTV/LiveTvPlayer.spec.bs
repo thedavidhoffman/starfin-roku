@@ -1,0 +1,329 @@
+import "pkg:/source/DateTime.bs"
+
+namespace tests
+
+    @SGNode("LiveTvPlayer")
+    @suite("LiveTvPlayer component")
+    class LiveTvPlayerTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.node.videoPlayer = { state: "none", control: "", position: 0, globalCaptionMode: "On" }
+            m.node.tasks.playbackInfo = { request: invalid, response: invalid, control: "" }
+            m.reporter = CreateObject("roSGNode", "LiveTvPlaystateReporterStub")
+            m.reporter.reports = []
+            m.top.playstateReporter = m.reporter
+            m.node.liveAiring.task = { request: invalid, response: invalid, control: "" }
+            m.top.playRequest = invalid
+            m.top.guideWindow = invalid
+            m.top.ready = false
+            m.top.closeRequested = false
+            m.top.guideRequested = false
+            m.top.playbackFailed = ""
+        end function
+
+        protected override function afterEach()
+            m.top.callFunc("stopForRemoval")
+        end function
+
+        @describe("channel playback")
+
+        @it("reports the accepted stream when native playback starts")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+
+            m.setPlaying(now)
+
+            m.assertTrue(m.top.ready)
+            report = m.reporter.reports[0]
+            m.assertEqual(report.status, "start")
+            m.assertEqual(report.playSessionId, "session")
+            m.assertEqual(report.liveStreamId, "tuner")
+            m.assertFalse(report.canSeek)
+        end function
+
+        @it("rejects a stale playback negotiation response")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.node.tasks.playbackInfo.response = {
+                ok: true
+                requestId: m.node.tasks.playbackInfo.request.requestId - 1
+            }
+
+            'bs:disable-next-line 1140
+            onPlaybackInfoResponse()
+
+            m.assertInvalid(m.node.playback.accepted)
+            m.assertEqual(m.node.videoPlayer.control, "")
+        end function
+
+        @it("stops an already accepted live tuner exactly once")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+
+            m.top.callFunc("stopForRemoval")
+
+            m.assertEqual(m.node.videoPlayer.control, "stop")
+            m.assertEqual(m.reporter.reports[0].status, "stop")
+            m.assertEqual(m.reporter.reports[0].liveStreamId, "tuner")
+            m.top.callFunc("stopForRemoval")
+            m.assertEqual(m.reporter.reports.Count(), 1)
+        end function
+
+        @it("retries a failed channel once in the requested transcode mode")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            request = m.node.tasks.playbackInfo.request
+
+            m.failNegotiation()
+
+            retriedRequest = m.node.tasks.playbackInfo.request
+            m.assertEqual(retriedRequest.requestId, request.requestId + 1)
+            m.assertEqual(retriedRequest.videoMode, request.videoMode)
+            m.assertEqual(retriedRequest.startPositionTicks, 0&)
+            m.assertFalse(m.top.closeRequested)
+        end function
+
+        @it("requests close with the failure after recovery is exhausted")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.failNegotiation()
+
+            m.failNegotiation()
+
+            m.assertTrue(m.top.closeRequested)
+            m.assertEqual(m.top.playbackFailed, "Channel unavailable.")
+            m.assertInvalid(m.node.playback.accepted)
+        end function
+
+        @describe("guide transitions")
+
+        @it("requests the guide without closing a guide-launched stream")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.setPlaying(now)
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+
+            m.assertTrue(handled)
+            m.assertTrue(m.top.guideRequested)
+            m.assertFalse(m.top.closeRequested)
+            m.assertEqual(m.reporter.reports.Count(), 1)
+        end function
+
+        @it("resizes the retained video without sending session reports")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.setPlaying(now)
+
+            m.top.guideWindow = { translation: [1112, 8], width: 800, height: 450 }
+
+            m.assertEqual(m.node.videoPlayer.width, 800)
+            m.assertEqual(m.node.videoPlayer.height, 450)
+            m.assertEqual(m.node.videoPlayer.translation, [1112, 8])
+            m.top.guideWindow = invalid
+            m.assertEqual(m.node.videoPlayer.width, 1920)
+            m.assertEqual(m.node.videoPlayer.control, "play")
+            m.assertEqual(m.reporter.reports.Count(), 1)
+        end function
+
+        @it("closes a Home-launched channel on Back")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400, false)
+            m.acceptStream()
+            m.setPlaying(now)
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+
+            m.assertTrue(handled)
+            m.assertFalse(m.top.guideRequested)
+            m.assertTrue(m.top.closeRequested)
+            m.assertEqual(m.reporter.reports[1].status, "stop")
+        end function
+
+        @describe("airing timeline")
+
+        @it("uses the rendered frame time and program title instead of raw stream duration")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.node.videoPlayer.position = 1
+            m.node.videoPlayer.duration = 5
+
+            m.setPlaying(now - 12)
+
+            airing = m.node.controls.airing
+            m.assertEqual(airing.title, "Nightly News")
+            m.assertEqual(m.top.callFunc("getProgramTitle"), "Nightly News")
+            m.assertEqual(airing.duration, 3600)
+            m.assertEqual(airing.position, 1188)
+        end function
+
+        @it("holds the estimated playhead through a pause")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.setPlaying(now)
+            m.node.videoPlayer.positionInfo = invalid
+            session = m.node.liveAiring.session
+            session.clock = {
+                elapsed: 2000
+                TotalMilliseconds: function()
+                    return m.elapsed
+                end function
+                Mark: sub()
+                end sub
+            }
+            'bs:disable-next-line 1140
+            updateLiveAiring()
+            m.node.videoPlayer.state = "paused"
+            session.clock.elapsed = 0
+            'bs:disable-next-line 1140
+            onVideoStateChanged()
+            session.clock.elapsed = 10000
+
+            'bs:disable-next-line 1140
+            updateLiveAiring()
+
+            m.assertEqual(m.node.controls.airing.position, 1202)
+        end function
+
+        @it("exposes the channel and the rendered playback time for guide focus")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.setPlaying(now - 900)
+
+            airing = m.top.callFunc("getAiringLocation")
+
+            m.assertEqual(airing.channelId, "channel")
+            m.assertEqual(airing.timestamp, now - 900)
+            m.assertFalse(airing.atLiveEdge)
+        end function
+
+        @it("identifies playing video within the live-edge tolerance")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.setPlaying(now - 12)
+
+            airing = m.top.callFunc("getAiringLocation")
+
+            m.assertEqual(airing.timestamp, now - 12)
+            m.assertTrue(airing.atLiveEdge)
+        end function
+
+        @it("keeps a paused playhead fixed even when close to the live edge")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1200, now + 2400)
+            m.acceptStream()
+            m.setPlaying(now - 12)
+            m.node.videoPlayer.state = "paused"
+
+            airing = m.top.callFunc("getAiringLocation")
+
+            m.assertEqual(airing.timestamp, now - 12)
+            m.assertFalse(airing.atLiveEdge)
+        end function
+
+        @it("presents the new airing when the tuned channel schedule rolls over")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1800, now - 60)
+            m.acceptStream()
+            m.setPlaying(now)
+            request = m.node.liveAiring.task.request
+
+            m.node.liveAiring.task.response = {
+                ok: true
+                channelIds: request.channelIds
+                startTime: request.startTime
+                endTime: request.endTime
+                payload: { Items: [{
+                    ChannelId: "channel"
+                    Name: "Evening Movie"
+                    StartDate: DateTime.SecondsToIso(now - 60)
+                    EndDate: DateTime.SecondsToIso(now + 3540)
+                }] }
+            }
+            'bs:disable-next-line 1140
+            onLiveAiringSchedule()
+
+            m.assertEqual(m.node.controls.airing.title, "Evening Movie")
+            m.assertEqual(m.node.controls.airing.duration, 3600)
+            m.assertEqual(m.node.controls.airing.position, 60)
+        end function
+
+        private sub startChannel(startTime as integer, endTime as integer, fromGuide = true as boolean)
+            m.top.playRequest = {
+                itemId: "channel"
+                server: "http://server"
+                token: "token"
+                userId: "user"
+                returnToLiveTvGuide: fromGuide
+                videoMode: "transcode-no-remux"
+                item: {
+                    Id: "channel"
+                    Type: "TvChannel"
+                    Name: "Channel 7"
+                    CurrentProgram: {
+                        Name: "Nightly News"
+                        StartDate: DateTime.SecondsToIso(startTime)
+                        EndDate: DateTime.SecondsToIso(endTime)
+                    }
+                }
+            }
+        end sub
+
+        private sub acceptStream()
+            m.node.tasks.playbackInfo.response = {
+                ok: true
+                requestId: m.node.tasks.playbackInfo.request.requestId
+                playSessionId: "session"
+                liveStreamId: "tuner"
+                playMethod: "Transcode"
+                streamUrl: "http://server/stream"
+                streamFormat: "hls"
+            }
+            'bs:disable-next-line 1140
+            onPlaybackInfoResponse()
+        end sub
+
+        private sub failNegotiation()
+            m.node.tasks.playbackInfo.response = {
+                ok: false
+                requestId: m.node.tasks.playbackInfo.request.requestId
+                errorMessage: "Channel unavailable."
+            }
+            'bs:disable-next-line 1140
+            onPlaybackInfoResponse()
+        end sub
+
+        private sub setPlaying(timestamp as integer)
+            m.node.videoPlayer.state = "playing"
+            m.node.videoPlayer.positionInfo = { epoch: 1, video: timestamp }
+            'bs:disable-next-line 1140
+            onVideoStateChanged()
+        end sub
+
+    end class
+
+end namespace

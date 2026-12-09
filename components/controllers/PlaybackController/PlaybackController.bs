@@ -1,5 +1,6 @@
 import "pkg:/source/String.bs"
 import "pkg:/source/Logger.bs"
+import "pkg:/source/MediaItem.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -31,7 +32,7 @@ sub onPlayRequestChanged()
     m.log.write("Opening player itemId=" + itemId)
     removePlayer("replacement")
 
-    m.player = createPlayer()
+    m.player = createPlayer(request)
     m.top.appendChild(m.player)
     m.log.write("Player attached itemId=" + itemId)
     m.top.playerOpened = true
@@ -42,23 +43,37 @@ end sub
 '-------------------------------------------------------------------------------
 ' createPlayer
 '-------------------------------------------------------------------------------
-function createPlayer() as object
-    player = CreateObject("roSGNode", "VideoPlayer")
+function createPlayer(request as object) as object
+    liveTv = MediaItem.IsLiveTvChannel(request.item)
+    componentName = liveTv ? "LiveTvPlayer" : "VideoPlayer"
+    player = CreateObject("roSGNode", componentName)
     player.observeField("closeRequested", "onPlayerCloseRequested")
-    player.observeField("playbackProgressChanged", "onPlayerPlaybackProgressChanged")
-    player.observeField("upNextRequested", "onPlayerUpNextRequested")
-    player.observeField("overlayRequested", "onPlayerOverlayRequested")
-    player.observeField("selectedPerson", "onPlayerPersonSelected")
     player.observeField("ready", "onPlayerReady")
     player.observeField("playbackFailed", "onPlayerPlaybackFailed")
+    if liveTv then
+        player.playstateReporter = m.top.liveTvPlaystateReporter
+        player.observeField("guideRequested", "onPlayerGuideRequested")
+    else
+        player.observeField("playbackProgressChanged", "onPlayerPlaybackProgressChanged")
+        player.observeField("upNextRequested", "onPlayerUpNextRequested")
+        player.observeField("overlayRequested", "onPlayerOverlayRequested")
+        player.observeField("selectedPerson", "onPlayerPersonSelected")
+    end if
     return player
 end function
+
+'-------------------------------------------------------------------------------
+' onPlayerGuideRequested
+'-------------------------------------------------------------------------------
+sub onPlayerGuideRequested(event as object)
+    if isActivePlayerEvent(event) and event.getData() = true then m.top.guideRequested = true
+end sub
 
 '-------------------------------------------------------------------------------
 ' onPlayerReady
 '-------------------------------------------------------------------------------
 sub onPlayerReady(event as object)
-    if isActivePlayerEvent(event) then m.top.ready = true
+    if isActivePlayerEvent(event) and event.getData() = true then m.top.ready = true
 end sub
 
 '-------------------------------------------------------------------------------
@@ -114,7 +129,8 @@ sub onPlayerCloseRequested(event as object)
     ' controller once detachPlayer() clears m.player.
     player = m.player
     restorePlayRequest = getRestorePlaybackRequest()
-    upNextRequest = player.upNextRequested
+    upNextRequest = invalid
+    if player.isSubtype("VideoPlayer") then upNextRequest = player.upNextRequested
     failureMessage = player.playbackFailed
     if failureMessage <> "" then upNextRequest = invalid
 
@@ -157,7 +173,7 @@ sub suspendForNavigation()
         m.log.write("Ignored navigation suspension without an active player.")
         return
     end if
-    m.player.callFunc("suspendForNavigation")
+    if m.player.isSubtype("VideoPlayer") then m.player.callFunc("suspendForNavigation")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -176,21 +192,21 @@ sub restoreAfterNavigation()
         return
     end if
     m.player.visible = true
-    m.player.callFunc("restoreAfterNavigation")
+    if m.player.isSubtype("VideoPlayer") then m.player.callFunc("restoreAfterNavigation")
 end sub
 
 '-------------------------------------------------------------------------------
 ' handleStreamOptionsOverlayClosed
 '-------------------------------------------------------------------------------
 sub handleStreamOptionsOverlayClosed(closed as object)
-    if m.player <> invalid then m.player.callFunc("handleStreamOptionsOverlayClosed", closed)
+    if m.player <> invalid and m.player.isSubtype("VideoPlayer") then m.player.callFunc("handleStreamOptionsOverlayClosed", closed)
 end sub
 
 '-------------------------------------------------------------------------------
 ' focusPlayer
 '-------------------------------------------------------------------------------
 sub focusPlayer()
-    if isPlayerVisible() then m.player.setFocus(true)
+    if isPlayerVisible() and not isGuideWindowVisible() then m.player.setFocus(true)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -205,6 +221,52 @@ end function
 '-------------------------------------------------------------------------------
 function isPlayerVisible() as boolean
     return hasPlayer() and m.player.visible = true
+end function
+
+'-------------------------------------------------------------------------------
+' isGuideWindowVisible
+'-------------------------------------------------------------------------------
+function isGuideWindowVisible() as boolean
+    return isPlayerVisible() and m.player.isSubtype("LiveTvPlayer") and m.player.guideWindow <> invalid
+end function
+
+'-------------------------------------------------------------------------------
+' showInGuide
+'-------------------------------------------------------------------------------
+function showInGuide(window as object) as boolean
+    if not isPlayerVisible() or not m.player.isSubtype("LiveTvPlayer") or isGuideWindowVisible() then return false
+    if not m.player.ready or m.player.playRequest.returnToLiveTvGuide <> true then return false
+
+    m.player.guideWindow = window
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' expandGuidePlayback
+'-------------------------------------------------------------------------------
+function expandGuidePlayback(channelId = invalid as dynamic) as boolean
+    if not isGuideWindowVisible() then return false
+    if channelId <> invalid and m.player.playRequest.itemId <> channelId then return false
+
+    m.player.guideWindow = invalid
+    focusPlayer()
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' getGuidePlaybackTitle
+'-------------------------------------------------------------------------------
+function getGuidePlaybackTitle() as string
+    if not isGuideWindowVisible() then return "Live TV"
+    return m.player.callFunc("getProgramTitle")
+end function
+
+'-------------------------------------------------------------------------------
+' getGuideAiringLocation
+'-------------------------------------------------------------------------------
+function getGuideAiringLocation() as dynamic
+    if not isGuideWindowVisible() then return invalid
+    return m.player.callFunc("getAiringLocation")
 end function
 
 '-------------------------------------------------------------------------------
@@ -247,12 +309,16 @@ sub detachPlayer(reason as string)
     ' child leaves the scene graph. This prevents queued or late notifications
     ' from a departing player from being forwarded as current playback events.
     player.unobserveField("closeRequested")
-    player.unobserveField("playbackProgressChanged")
-    player.unobserveField("upNextRequested")
-    player.unobserveField("overlayRequested")
-    player.unobserveField("selectedPerson")
     player.unobserveField("ready")
     player.unobserveField("playbackFailed")
+    if player.isSubtype("LiveTvPlayer") then
+        player.unobserveField("guideRequested")
+    else
+        player.unobserveField("playbackProgressChanged")
+        player.unobserveField("upNextRequested")
+        player.unobserveField("overlayRequested")
+        player.unobserveField("selectedPerson")
+    end if
 
     ' Clear the canonical active-player reference before removeChild(). Event
     ' handlers also verify their source against m.player, providing a second

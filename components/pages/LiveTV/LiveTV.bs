@@ -23,6 +23,10 @@ const PREVIEW_ARTWORK_MAX_WIDTH = 576
 const PREVIEW_ARTWORK_MAX_HEIGHT = 324
 const PREVIEW_ARTWORK_LEFT = -32
 const PREVIEW_ARTWORK_TOP = -12
+const WINDOWED_PREVIEW_WIDTH = 960
+const WINDOWED_ARTWORK_MAX_WIDTH = 320
+const WINDOWED_ARTWORK_MAX_HEIGHT = 360
+const GUIDE_RULER_LABEL_CENTER_Y = 20
 
 '-------------------------------------------------------------------------------
 ' init
@@ -43,6 +47,12 @@ sub initReferences()
         button: m.top.findNode("browseButton")
         emptyLabel: m.top.findNode("browseEmpty")
         dialogPending: false
+    }
+    m.guidePlayback = {
+        clock: m.top.findNode("guideClock")
+        focusTarget: m.top.findNode("playbackWindowFocus")
+        highlight: m.top.findNode("playbackWindowHighlight")
+        exitReturnFocus: invalid
     }
     m.emptyPreviewGroup = m.top.findNode("emptyPreviewGroup")
     m.emptyPreviewTitle = m.top.findNode("emptyPreviewTitle")
@@ -65,11 +75,11 @@ end sub
 ' initState
 '-------------------------------------------------------------------------------
 sub initState()
-    m.channelActions = { menuPlayback: invalid, loadingFavorites: {} }
     m.liveTvState = {
         request: invalid
         channels: []
         channelIndex: {}
+        loadingFavorites: {}
         guideContent: invalid
         guideStartTime: ""
         guideEndTime: ""
@@ -95,6 +105,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub initHandlers()
     m.guideGrid.observeField("activated", "onGuideActivated")
+    m.guideGrid.observeField("channelActivated", "onGuideChannelActivated")
     m.guideGrid.observeField("selection", "onGuideSelectionChanged")
     m.guideGrid.observeField("browseFocused", "focusBrowseButton")
     m.guideGrid.observeField("scheduleViewportChanged", "queueSchedulePrefetch")
@@ -105,10 +116,12 @@ sub initHandlers()
     m.channelsTask.observeField("response", "onChannelsResponse")
     m.scheduleBatchTimer.observeField("fire", "onScheduleBatchTimerFire")
     m.top.observeField("visible", "onPageVisibilityChanged")
+    m.top.observeField("focusedChild", "onPlaybackWindowFocusChanged")
+    m.top.observeField("windowedPlayback", "onWindowedPlaybackChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     onPageVisibilityChanged()
     onBrowseFocusChanged()
-    updatePreviewArtworkLayout()
+    onWindowedPlaybackChanged()
     onLoadRequestChanged()
 end sub
 
@@ -120,14 +133,52 @@ sub onPageVisibilityChanged()
 end sub
 
 '-------------------------------------------------------------------------------
+' getPlaybackWindow
+'-------------------------------------------------------------------------------
+function getPlaybackWindow() as object
+    target = m.guidePlayback.focusTarget
+    return { translation: target.translation, width: target.width, height: target.height }
+end function
+
+'-------------------------------------------------------------------------------
+' onWindowedPlaybackChanged
+'-------------------------------------------------------------------------------
+sub onWindowedPlaybackChanged()
+    windowed = m.top.windowedPlayback
+    target = m.guidePlayback.focusTarget
+    restoreScheduleFocus = not windowed and m.top.visible and target.hasFocus()
+    target.visible = windowed
+    m.guidePlayback.clock.visible = not windowed
+    ' Align the last tile with the screen edge after the ruler and four row slots.
+    guideTop = windowed ? 503 : 368
+    m.guideGrid.translation = [0, guideTop]
+    m.guideGrid.visibleRowCount = windowed ? 4 : 5
+    browseButton = m.browse.button
+    browseTop = guideTop + GUIDE_RULER_LABEL_CENTER_Y - browseButton.buttonHeight / 2
+    browseLeft = windowed ? target.translation[0] + target.width - browseButton.buttonWidth : 1668
+    browseButton.translation = [browseLeft, browseTop]
+    m.browse.emptyLabel.translation = [64, guideTop + 132]
+    emptyWidth = windowed ? WINDOWED_PREVIEW_WIDTH : 1100
+    m.emptyPreviewTitle.width = emptyWidth
+    m.emptyPreviewMessage.width = emptyWidth
+    updatePreviewArtworkLayout()
+    if restoreScheduleFocus then m.guideGrid.setFocus(true)
+    onPlaybackWindowFocusChanged()
+end sub
+
+'-------------------------------------------------------------------------------
 ' activate
 '-------------------------------------------------------------------------------
-sub activate()
+sub activate(playingAiring = invalid as dynamic)
     AsyncLifecycle.BeginFromField(m.liveTvState.lifecycle, m.liveTvState.request, "userId")
     if m.liveTvState.isLoading = true then
         m.top.setFocus(true)
     else if m.liveTvState.hasLoaded = true then
-        m.guideGrid.callFunc("resume")
+        if playingAiring <> invalid then
+            channelIndex = m.liveTvState.channelIndex[playingAiring.channelId]
+            if channelIndex <> invalid then m.guideGrid.callFunc("highlightAiring", channelIndex, playingAiring.timestamp, playingAiring.atLiveEdge = true)
+        end if
+        m.guideGrid.callFunc("resume", m.top.windowedPlayback)
         queueSchedulePrefetch()
     else if m.liveTvState.request <> invalid then
         loadChannels()
@@ -138,6 +189,7 @@ end sub
 ' deactivate
 '-------------------------------------------------------------------------------
 sub deactivate()
+    m.guidePlayback.exitReturnFocus = invalid
     m.guideGrid.callFunc("suspend")
     AsyncLifecycle.Deactivate(m.liveTvState.lifecycle)
     AsyncLifecycle.Deactivate(m.liveTvState.scheduleLifecycle)
@@ -175,8 +227,7 @@ sub loadChannels()
     resetScheduleState()
     m.scheduleBatchTimer.control = TimerControl.Command.Stop
     stopScheduleTask()
-    m.channelActions.menuPlayback = invalid
-    m.channelActions.loadingFavorites = {}
+    m.liveTvState.loadingFavorites = {}
     m.guideGrid.visible = false
     m.guideGrid.content = invalid
     m.guideGrid.scheduleWindow = invalid
@@ -212,7 +263,7 @@ sub onChannelsResponse()
     channels = ApiPayload.GetItems(response.payload)
     content = buildGuideChannels(channels)
     m.liveTvState.guideContent = content
-    m.channelActions.loadingFavorites = {}
+    m.liveTvState.loadingFavorites = {}
     m.guideGrid.content = content
 
     if content.getChildCount() = 0 then
@@ -493,7 +544,7 @@ function buildGuideChannels(channels as object) as object
         node.Title = getChannelTitle(channel)
         node.HDPosterUrl = getChannelImageUrl(channel)
         isFavorite = channel.UserData <> invalid and channel.UserData.IsFavorite = true
-        if m.channelActions.loadingFavorites.DoesExist(channelId) then isFavorite = m.channelActions.loadingFavorites[channelId]
+        if m.liveTvState.loadingFavorites.DoesExist(channelId) then isFavorite = m.liveTvState.loadingFavorites[channelId]
         node.AddFields({
             raw: channel
             guideIsFavorite: isFavorite
@@ -746,29 +797,33 @@ end sub
 '-------------------------------------------------------------------------------
 sub updatePreviewArtworkLayout()
     artwork = m.preview.artwork
+    windowed = m.top.windowedPlayback
     hasArtwork = artwork.uri <> "" and LCase(artwork.loadStatus) = "ready" and artwork.bitmapWidth > 0 and artwork.bitmapHeight > 0
     textLeft = 0
     if hasArtwork then
+        maxWidth = windowed ? WINDOWED_ARTWORK_MAX_WIDTH : PREVIEW_ARTWORK_MAX_WIDTH
+        maxHeight = windowed ? WINDOWED_ARTWORK_MAX_HEIGHT : PREVIEW_ARTWORK_MAX_HEIGHT
         aspectRatio = artwork.bitmapWidth / artwork.bitmapHeight
-        imageHeight = PREVIEW_ARTWORK_MAX_HEIGHT
+        imageHeight = maxHeight
         imageWidth = imageHeight * aspectRatio
-        if imageWidth > PREVIEW_ARTWORK_MAX_WIDTH then
-            imageWidth = PREVIEW_ARTWORK_MAX_WIDTH
+        if imageWidth > maxWidth then
+            imageWidth = maxWidth
             imageHeight = imageWidth / aspectRatio
         end if
         artwork.width = imageWidth
         artwork.height = imageHeight
-        artwork.translation = [PREVIEW_ARTWORK_LEFT, PREVIEW_ARTWORK_TOP + (PREVIEW_ARTWORK_MAX_HEIGHT - imageHeight) / 2]
+        artwork.translation = [PREVIEW_ARTWORK_LEFT, PREVIEW_ARTWORK_TOP + (maxHeight - imageHeight) / 2]
         textLeft = PREVIEW_ARTWORK_LEFT + imageWidth + 24
     end if
 
     artwork.visible = hasArtwork
-    textWidth = 1728 - textLeft
+    textWidth = (windowed ? WINDOWED_PREVIEW_WIDTH : 1728) - textLeft
     m.preview.text.translation = [textLeft, 0]
     m.preview.title.width = textWidth
     m.preview.episode.width = textWidth
     m.preview.metadata.width = textWidth
-    m.preview.overview.width = 1484 - textLeft
+    m.preview.overview.width = (windowed ? WINDOWED_PREVIEW_WIDTH : 1484) - textLeft
+    m.preview.overview.maxLines = windowed ? 6 : 3
 end sub
 
 '-------------------------------------------------------------------------------
@@ -992,14 +1047,26 @@ end sub
 function onKeyEvent(key as string, press as boolean) as boolean
     if press = false then return false
 
-    if key = Remote.Key.Down and m.browse.button.hasFocus() then
+    windowFocused = m.guidePlayback.focusTarget.hasFocus()
+    browseFocused = m.browse.button.hasFocus()
+    if key = Remote.Key.Down and (browseFocused or windowFocused) then
         m.guideGrid.setFocus(true)
         return true
     end if
-    if key = Remote.Key.Options and m.guideGrid.hasFocus() then return openChannelActions()
+    if m.top.windowedPlayback then
+        if key = Remote.Key.Right and browseFocused then
+            m.guidePlayback.focusTarget.setFocus(true)
+            return true
+        else if key = Remote.Key.Left and windowFocused then
+            focusBrowseButton()
+            return true
+        else if windowFocused and (key = Remote.Key.OK or key = Remote.Key.Select) then
+            m.top.fullscreenRequested = true
+            return true
+        end if
+    end if
     if key = Remote.Key.Back then
-        deactivate()
-        m.top.closeRequested = true
+        handleGuideBack()
         return true
     end if
 

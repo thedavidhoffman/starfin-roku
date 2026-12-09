@@ -15,9 +15,76 @@ namespace tests
             m.top.ready = false
             m.top.playbackFailed = ""
             m.top.closed = invalid
+            m.top.guideRequested = false
+            m.top.liveTvPlaystateReporter = invalid
         end function
 
         @describe("playback lifecycle")
+
+        @it("passes the persistent Live TV reporter to each replacement channel player")
+        function _()
+            reporter = CreateObject("roSGNode", "LiveTvPlaystateReporterStub")
+            m.top.liveTvPlaystateReporter = reporter
+            m.top.playRequest = { itemId: "first", item: { Type: "TvChannel" } }
+            firstPlayer = m.node.player
+
+            m.top.playRequest = { itemId: "replacement", item: { Type: "TvChannel" } }
+
+            m.assertInvalid(firstPlayer.getParent())
+            m.assertFalse(firstPlayer.isSameNode(m.node.player))
+            m.assertTrue(firstPlayer.playstateReporter.isSameNode(reporter))
+            m.assertTrue(m.node.player.playstateReporter.isSameNode(reporter))
+        end function
+
+        @it("keeps the same player and native video when returning to fullscreen")
+        function _()
+            m.top.playRequest = { itemId: "channel", item: { Type: "TvChannel" }, returnToLiveTvGuide: true }
+            player = m.node.player
+            video = player.findNode("videoPlayer")
+            player.ready = true
+            window = { translation: [1248, 84], width: 576, height: 324 }
+
+            m.assertTrue(m.top.callFunc("showInGuide", window))
+            m.assertTrue(m.top.callFunc("isGuideWindowVisible"))
+            m.assertTrue(m.top.callFunc("expandGuidePlayback", "channel"))
+
+            m.assertTrue(player.isSubtype("LiveTvPlayer"))
+            m.assertTrue(m.node.player.isSameNode(player))
+            m.assertTrue(m.node.player.findNode("videoPlayer").isSameNode(video))
+            m.assertFalse(m.top.callFunc("isGuideWindowVisible"))
+            m.assertEqual(video.width, 1920)
+            m.assertInvalid(m.top.closed)
+        end function
+
+        @it("keeps a different channel selection from expanding the playing stream")
+        function _()
+            m.top.playRequest = { itemId: "channel-1", item: { Type: "TvChannel" }, returnToLiveTvGuide: true }
+            m.node.player.ready = true
+            m.top.callFunc("showInGuide", { translation: [1248, 84], width: 576, height: 324 })
+
+            m.assertFalse(m.top.callFunc("expandGuidePlayback", "channel-2"))
+            m.assertTrue(m.top.callFunc("isGuideWindowVisible"))
+        end function
+
+        @it("declines to window playback started outside the guide")
+        function _()
+            m.top.playRequest = { itemId: "channel", item: { Type: "LiveTvChannel" } }
+            m.node.player.ready = true
+
+            m.assertFalse(m.top.callFunc("showInGuide", { translation: [1248, 84], width: 576, height: 324 }))
+            m.assertTrue(m.node.player.isSubtype("LiveTvPlayer"))
+            m.assertTrue(m.top.callFunc("isPlayerVisible"))
+            m.assertFalse(m.top.callFunc("isGuideWindowVisible"))
+        end function
+
+        @it("does not forward a Live TV readiness reset as playback ready")
+        function _()
+            m.top.playRequest = { itemId: "channel", item: { Type: "TvChannel" } }
+
+            m.node.player.ready = false
+
+            m.assertFalse(m.top.ready)
+        end function
 
         @it("returns no restoration request without an owned player")
         function _()

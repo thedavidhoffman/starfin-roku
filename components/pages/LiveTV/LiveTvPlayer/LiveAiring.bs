@@ -1,0 +1,190 @@
+import "pkg:/source/ApiPayload.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Format.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/TaskControl.bs"
+import "pkg:/source/TimerControl.bs"
+import "pkg:/source/VideoPlayerState.bs"
+
+const LIVE_AIRING_EDGE_TOLERANCE_SECONDS = 30
+
+'-------------------------------------------------------------------------------
+' initLiveAiring
+'-------------------------------------------------------------------------------
+sub initLiveAiring()
+    m.liveAiring = {
+        timer: m.top.findNode("liveAiringTimer")
+        task: m.top.findNode("liveAiringScheduleTask")
+        session: invalid
+    }
+    m.liveAiring.timer.observeField("fire", "updateLiveAiring")
+    m.liveAiring.task.observeField("response", "onLiveAiringSchedule")
+end sub
+
+'-------------------------------------------------------------------------------
+' getLiveTvTitle
+'-------------------------------------------------------------------------------
+function getLiveTvTitle(item as dynamic) as string
+    if item = invalid then return "Live TV"
+    airing = normalizeLiveAiring(item.CurrentProgram)
+    now = DateTime.NowSeconds()
+    if airing <> invalid and airing.startTime <= now and now < airing.endTime then return airing.title
+    return "Live TV"
+end function
+
+'-------------------------------------------------------------------------------
+' getAiringLocation
+'-------------------------------------------------------------------------------
+function getAiringLocation() as dynamic
+    request = m.top.playRequest
+    if request = invalid then return invalid
+
+    now = DateTime.NowSeconds()
+    session = m.liveAiring.session
+    if session = invalid or session.timestamp <= 0 then return { channelId: request.itemId, timestamp: now, atLiveEdge: false }
+
+    timestamp = Number.ToInteger(session.timestamp, now)
+    playing = VideoPlayerState.Normalize(m.videoPlayer.state) = VideoPlayerState.Value.Playing
+    return { channelId: request.itemId, timestamp: timestamp, atLiveEdge: playing and Abs(now - timestamp) <= LIVE_AIRING_EDGE_TOLERANCE_SECONDS }
+end function
+
+'-------------------------------------------------------------------------------
+' normalizeLiveAiring
+'-------------------------------------------------------------------------------
+function normalizeLiveAiring(program as dynamic) as dynamic
+    if program = invalid then return invalid
+    startTime = Number.ToDouble(DateTime.FromUtcIsoMilliseconds(program.StartDate)) / 1000.0#
+    endTime = Number.ToDouble(DateTime.FromUtcIsoMilliseconds(program.EndDate)) / 1000.0#
+    if startTime <= 0 or endTime <= startTime then return invalid
+
+    return { title: Format.FirstNonEmpty([program.Name], "Live TV"), startTime: startTime, endTime: endTime }
+end function
+
+'-------------------------------------------------------------------------------
+' startLiveAiring
+'-------------------------------------------------------------------------------
+sub startLiveAiring(request as object, item as dynamic)
+    programs = []
+    airing = normalizeLiveAiring(item.CurrentProgram)
+    if airing <> invalid then programs.Push(airing)
+    m.liveAiring.session = {
+        server: request.server
+        token: request.token
+        userId: request.userId
+        channelId: request.itemId
+        programs: programs
+        timestamp: 0.0#
+        clock: CreateObject("roTimespan")
+        wasPlaying: false
+        nextLookupAt: 0
+        scheduleRequest: invalid
+    }
+    m.controls.airing = { title: getLiveTvTitle(item), position: 0, duration: 0 }
+    m.liveAiring.timer.control = TimerControl.Command.Start
+end sub
+
+'-------------------------------------------------------------------------------
+' stopLiveAiring
+'-------------------------------------------------------------------------------
+sub stopLiveAiring()
+    if m.liveAiring.session = invalid then return
+    m.liveAiring.session = invalid
+    m.liveAiring.timer.control = TimerControl.Command.Stop
+    m.liveAiring.task.control = TaskControl.Command.Stop
+end sub
+
+'-------------------------------------------------------------------------------
+' updateLiveAiring
+'-------------------------------------------------------------------------------
+sub updateLiveAiring()
+    session = m.liveAiring.session
+    if session = invalid then return
+
+    playing = VideoPlayerState.Normalize(m.videoPlayer.state) = VideoPlayerState.Value.Playing
+    elapsed = session.clock.TotalMilliseconds()
+    session.clock.Mark()
+    if playing or session.wasPlaying then
+        positionInfo = m.videoPlayer.positionInfo
+        timestamp = 0.0#
+        if positionInfo <> invalid and positionInfo.epoch = 1 then timestamp = Number.ToDouble(positionInfo.video)
+        now = DateTime.NowSeconds()
+        if timestamp > 0 and timestamp <= now + 60 then
+            session.timestamp = timestamp
+        else if session.timestamp = 0 then
+            session.timestamp = Number.ToDouble(now)
+        else if session.wasPlaying then
+            session.timestamp += Number.ToDouble(elapsed) / 1000.0#
+        end if
+    end if
+    session.wasPlaying = playing
+
+    if session.timestamp <= 0 then return
+    if renderLiveAiring(session) then return
+    requestLiveAiringSchedule(session)
+end sub
+
+'-------------------------------------------------------------------------------
+' renderLiveAiring
+'-------------------------------------------------------------------------------
+function renderLiveAiring(session as object) as boolean
+    for each airing in session.programs
+        if airing.startTime <= session.timestamp and session.timestamp < airing.endTime then
+            m.controls.airing = {
+                title: airing.title
+                duration: airing.endTime - airing.startTime
+                position: session.timestamp - airing.startTime
+            }
+            return true
+        end if
+    end for
+
+    m.controls.airing = { title: "Live TV", position: 0, duration: 0 }
+    return false
+end function
+
+'-------------------------------------------------------------------------------
+' requestLiveAiringSchedule
+'-------------------------------------------------------------------------------
+sub requestLiveAiringSchedule(session as object)
+    if session.scheduleRequest <> invalid then return
+    now = DateTime.NowSeconds()
+    if now < session.nextLookupAt then return
+
+    ' Resolve the airing at the playhead, which can lag the broadcast after a pause.
+    playbackTime = Number.ToInteger(session.timestamp, now)
+    request = {
+        server: session.server
+        token: session.token
+        userId: session.userId
+        channelIds: session.channelId
+        startTime: DateTime.SecondsToIso(playbackTime - 1)
+        endTime: DateTime.SecondsToIso(playbackTime + 3600)
+    }
+    session.scheduleRequest = request
+    session.nextLookupAt = now + 30
+    m.liveAiring.task.request = request
+    m.liveAiring.task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onLiveAiringSchedule
+'-------------------------------------------------------------------------------
+sub onLiveAiringSchedule()
+    session = m.liveAiring.session
+    response = m.liveAiring.task.response
+    if session = invalid or response = invalid then return
+    request = session.scheduleRequest
+    if request = invalid or response.channelIds <> request.channelIds then return
+    if response.startTime <> request.startTime or response.endTime <> request.endTime then return
+    session.scheduleRequest = invalid
+    if response.ok <> true then return
+
+    programs = []
+    for each program in ApiPayload.GetItems(response.payload)
+        if program.ChannelId <> session.channelId then continue for
+        airing = normalizeLiveAiring(program)
+        if airing <> invalid then programs.Push(airing)
+    end for
+    session.programs = programs
+    if renderLiveAiring(session) then session.nextLookupAt = 0
+end sub

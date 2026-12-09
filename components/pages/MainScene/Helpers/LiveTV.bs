@@ -23,6 +23,7 @@ sub liveTvShow(item as dynamic)
     page = CreateObject("roSGNode", "LiveTV")
     page.observeField("closeRequested", "liveTvHandleCloseRequested")
     page.observeField("playSelected", "liveTvHandlePlaySelected")
+    page.observeField("fullscreenRequested", "liveTvHandleFullscreenRequested")
     page.observeField("favoriteRequested", "liveTvHandleFavoriteRequested")
     page.observeField("overlayRequested", "liveTvHandleOverlayRequested")
 
@@ -39,14 +40,6 @@ sub liveTvShow(item as dynamic)
 end sub
 
 '-------------------------------------------------------------------------------
-' isLiveTvFavoritePending
-'-------------------------------------------------------------------------------
-function isLiveTvFavoritePending(channelId as string) as boolean
-    if m.session = invalid then return false
-    return m.mediaActionsController.callFunc("hasPendingFavorite", m.session.server, m.session.userId, channelId)
-end function
-
-'-------------------------------------------------------------------------------
 ' liveTvHandleFavoriteRequested
 '-------------------------------------------------------------------------------
 sub liveTvHandleFavoriteRequested(event as object)
@@ -58,7 +51,8 @@ sub liveTvHandleFavoriteRequested(event as object)
     if selection = invalid then return
     if selection.action <> LiveTvBrowse.ChannelAction.Favorite and selection.action <> LiveTvBrowse.ChannelAction.Unfavorite then return
     channelId = Strings.ToString(selection.channelId)
-    if channelId = "" or isLiveTvFavoritePending(channelId) then return
+    if channelId = "" then return
+    if m.mediaActionsController.callFunc("hasPendingFavorite", m.session.server, m.session.userId, channelId) then return
 
     m.mediaActionsController.callFunc("executeAction", {
         action: selection.action
@@ -74,16 +68,24 @@ end sub
 '-------------------------------------------------------------------------------
 ' liveTvHandleOverlayRequested
 '-------------------------------------------------------------------------------
-sub liveTvHandleOverlayRequested()
+sub liveTvHandleOverlayRequested(event as object)
     page = m.liveTvPage
     if page = invalid or page.visible = false then return
-    request = page.overlayRequested
+    if not event.getRoSGNode().isSameNode(page) then return
+    request = event.getData()
     if request = invalid then return
 
+    if request.id = LiveTvBrowse.Overlay.PlaybackExit then
+        if not m.playbackController.callFunc("isGuideWindowVisible") then
+            page.callFunc("handlePlaybackExitClosed", "")
+            return
+        end if
+        request.programTitle = m.playbackController.callFunc("getGuidePlaybackTitle")
+    end if
     overlay = m.overlayHost.callFunc("openOverlay", request)
     if overlay = invalid then
-        if request.id = LiveTvBrowse.Overlay.ChannelActions then
-            page.callFunc("handleChannelActionsClosed", "")
+        if request.id = LiveTvBrowse.Overlay.PlaybackExit then
+            page.callFunc("handlePlaybackExitClosed", "")
         else
             page.callFunc("handleBrowseClosed", invalid)
         end if
@@ -99,35 +101,84 @@ sub liveTvHandleBrowseClosed(closed as object)
 end sub
 
 '-------------------------------------------------------------------------------
-' liveTvHandleChannelActionsClosed
+' liveTvHandlePlaybackExitClosed
 '-------------------------------------------------------------------------------
-sub liveTvHandleChannelActionsClosed(closed as object)
+sub liveTvHandlePlaybackExitClosed(closed as object)
     if m.liveTvPage = invalid then return
-    m.liveTvPage.callFunc("handleChannelActionsClosed", Strings.ToString(closed.selectedAction))
+    m.liveTvPage.callFunc("handlePlaybackExitClosed", Strings.ToString(closed.selectedAction))
+end sub
+
+'-------------------------------------------------------------------------------
+' liveTvHandlePlayerGuideRequested
+'-------------------------------------------------------------------------------
+sub liveTvHandlePlayerGuideRequested()
+    page = m.liveTvPage
+    returnContext = m.playbackReturn.context
+    if page = invalid or returnContext = invalid or returnContext.page = invalid then return
+    if not returnContext.page.isSameNode(page) then return
+
+    window = page.callFunc("getPlaybackWindow")
+    if not m.playbackController.callFunc("showInGuide", window) then return
+
+    page.windowedPlayback = true
+    page.visible = true
+    page.callFunc("activate", m.playbackController.callFunc("getGuideAiringLocation"))
 end sub
 
 '-------------------------------------------------------------------------------
 ' liveTvHandlePlaySelected
 '-------------------------------------------------------------------------------
-sub liveTvHandlePlaySelected()
-    if m.liveTvPage = invalid then return
+sub liveTvHandlePlaySelected(event as object)
+    page = m.liveTvPage
+    if page = invalid or not page.visible then return
+    if not event.getRoSGNode().isSameNode(page) then return
 
-    selection = m.liveTvPage.playSelected
+    selection = event.getData()
     if selection = invalid then return
 
-    playerShow(selection, m.liveTvPage, PlaybackReturn.Behavior.Page)
+    if liveTvExpandPlayback(page, selection.itemId) then return
+
+    page.windowedPlayback = false
+    playerShow(selection, page, PlaybackReturn.Behavior.Page)
 end sub
+
+'-------------------------------------------------------------------------------
+' liveTvHandleFullscreenRequested
+'-------------------------------------------------------------------------------
+sub liveTvHandleFullscreenRequested(event as object)
+    page = m.liveTvPage
+    if page = invalid or not page.visible then return
+    if not event.getRoSGNode().isSameNode(page) or event.getData() <> true then return
+
+    liveTvExpandPlayback(page)
+end sub
+
+'-------------------------------------------------------------------------------
+' liveTvExpandPlayback
+'-------------------------------------------------------------------------------
+function liveTvExpandPlayback(page as object, channelId = invalid as dynamic) as boolean
+    if not m.playbackController.callFunc("expandGuidePlayback", channelId) then return false
+    page.callFunc("deactivate")
+    page.visible = false
+    page.windowedPlayback = false
+    return true
+end function
 
 '-------------------------------------------------------------------------------
 ' liveTvHandleCloseRequested
 '-------------------------------------------------------------------------------
-sub liveTvHandleCloseRequested()
+sub liveTvHandleCloseRequested(event as object)
+    page = m.liveTvPage
+    if page = invalid or not page.visible then return
+    if not event.getRoSGNode().isSameNode(page) then return
+
     clearStatus()
-    if m.liveTvPage <> invalid then
-        m.liveTvPage.callFunc("deactivate")
-        m.dynamicPageHost.removeChild(m.liveTvPage)
-        m.liveTvPage = invalid
+    if m.playbackController.callFunc("isGuideWindowVisible") then
+        m.playbackReturn.context = invalid
+        m.playbackController.callFunc("removePlayer", "guideClosed")
     end if
+    m.dynamicPageHost.removeChild(page)
+    m.liveTvPage = invalid
 
     showHome()
 end sub

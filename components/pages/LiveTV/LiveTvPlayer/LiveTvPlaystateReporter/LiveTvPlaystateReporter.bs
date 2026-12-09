@@ -1,0 +1,55 @@
+import "pkg:/source/TaskControl.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.reporting = {
+        tasks: [m.top.findNode("reportTask"), m.top.findNode("alternateReportTask")]
+        nextTask: 0
+        nextRequestId: 0
+        activeRequestId: invalid
+        queue: []
+    }
+    for each task in m.reporting.tasks
+        task.observeField("response", "onReportResponse")
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' enqueueReport
+'-------------------------------------------------------------------------------
+sub enqueueReport(report as object)
+    m.reporting.nextRequestId += 1
+    report.requestId = m.reporting.nextRequestId
+    report.timeoutMs = 10000
+    m.reporting.queue.Push(report)
+    dispatchNextReport()
+end sub
+
+'-------------------------------------------------------------------------------
+' dispatchNextReport
+'-------------------------------------------------------------------------------
+sub dispatchNextReport()
+    if m.reporting.activeRequestId <> invalid or m.reporting.queue.Count() = 0 then return
+
+    report = m.reporting.queue.Shift()
+    m.reporting.activeRequestId = report.requestId
+    task = m.reporting.tasks[m.reporting.nextTask]
+    ' The task that just published a response may still be running.
+    m.reporting.nextTask = (m.reporting.nextTask + 1) mod 2
+    task.request = report
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onReportResponse
+'-------------------------------------------------------------------------------
+sub onReportResponse(event as object)
+    response = event.getData()
+    if response = invalid or m.reporting.activeRequestId = invalid then return
+    if response.requestId <> m.reporting.activeRequestId then return
+
+    m.reporting.activeRequestId = invalid
+    dispatchNextReport()
+end sub

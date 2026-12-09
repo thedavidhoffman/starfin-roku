@@ -1,0 +1,76 @@
+import "pkg:/source/Format.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/video-player-helpers/PlaybackControlsLogic.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.labels = {
+        title: m.top.findNode("programTitle")
+        elapsed: m.top.findNode("elapsed")
+        remaining: m.top.findNode("remaining")
+    }
+    m.timeline = {
+        group: m.top.findNode("airingTimeline")
+        bar: m.top.findNode("progressBar")
+        playhead: m.top.findNode("playhead")
+    }
+    m.playPause = m.top.findNode("playPauseButton")
+    initHandlers()
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.top.observeField("airing", "onAiringChanged")
+    m.top.observeField("isPlaying", "onPlayingChanged")
+    m.playPause.observeField("buttonSelected", "onPlayPauseSelected")
+    onAiringChanged()
+    onPlayingChanged()
+end sub
+
+'-------------------------------------------------------------------------------
+' onAiringChanged
+'-------------------------------------------------------------------------------
+sub onAiringChanged()
+    airing = m.top.airing
+    m.timeline.group.visible = airing <> invalid and Number.ToFloat(airing.duration) > 0
+    if not m.timeline.group.visible then
+        m.labels.title.text = airing = invalid ? "Live TV" : Format.FirstNonEmpty([airing.title], "Live TV")
+        m.labels.remaining.text = "Live"
+        return
+    end if
+
+    m.labels.title.text = airing.title
+    progress = PlaybackControlsLogic.GetProgress(airing.position, airing.duration)
+    m.timeline.bar.width = 1714 * progress.fraction
+    m.timeline.playhead.translation = [m.timeline.bar.width - 10, -7]
+    m.labels.elapsed.text = PlaybackControlsLogic.FormatTime(progress.position)
+    m.labels.remaining.text = "-" + PlaybackControlsLogic.FormatTime(progress.duration - progress.position)
+end sub
+
+'-------------------------------------------------------------------------------
+' onPlayingChanged
+'-------------------------------------------------------------------------------
+sub onPlayingChanged()
+    iconName = m.top.isPlaying ? "pause" : "play"
+    prefix = "pkg:/images/icons/playback-controls/" + iconName
+    m.playPause.icon = prefix + "-unfocused.png"
+    m.playPause.focusedIcon = prefix + "-focused.png"
+end sub
+
+'-------------------------------------------------------------------------------
+' onPlayPauseSelected
+'-------------------------------------------------------------------------------
+sub onPlayPauseSelected()
+    m.top.playPausePressed = true
+end sub
+
+'-------------------------------------------------------------------------------
+' activate
+'-------------------------------------------------------------------------------
+sub activate()
+    m.playPause.setFocus(true)
+end sub

@@ -5,7 +5,66 @@ guide sends `Genres,Overview` in the `Fields` property of `POST /LiveTv/Programs
 to request descriptions alongside genre metadata. When a listing has no synopsis,
 the description stays empty.
 
-The channel column uses the channel's Jellyfin primary image as its logo when
-available. Roku's TimeGrid falls back to the channel number and name when the
-logo is missing or fails to load. The same image is available as a fallback for
-the program preview.
+The rounded channel cards use the channel's Jellyfin primary image as its logo
+when available and fall back to its number and name. From the first visible
+listing in a row, Left moves to the channel card and Right returns to the
+listings. A white border marks the focused card, and Up and Down move between
+channel cards. OK toggles that channel's favorite status. The heart updates
+after Jellyfin confirms the change. In Favorites, removing the focused channel
+moves focus to the next visible channel, or the previous one at the end.
+
+## Watching while browsing
+
+After a channel started from the guide begins playing, Back shrinks it into a
+window above the schedule on the right. If playback controls or a dialog are
+open, Back dismisses them first. The picture and audio continue through the same
+playback session. Each time the guide opens from fullscreen, it highlights the
+playing channel's program at the current playback time. It keeps the active
+Browse filter and retains the prior selection if that filter hides the airing.
+An unloaded listing uses its channel row until the schedule arrives.
+At the live edge, the guide continues to advance as time passes. When the
+stream is paused or delayed, the guide opens at the playback time.
+The 800×450 window has an 8-pixel top inset and shares its 8-pixel right inset
+with Browse on the 1920×1080 canvas. The clock appears in the guide-only view.
+
+With the video window open, four full-height channel rows reach the bottom of
+the screen. Browse takes the last time label's spot in the ruler in both views,
+and the final tick stays visible. The selected program's artwork sits at the
+upper left, with its title, episode, airtime, channel, and up to six lines of
+synopsis beside it. When artwork is unavailable, the text uses the full left
+column. The guide by itself uses five rows and a three-line synopsis.
+
+Select the playing channel to restore fullscreen immediately, or select a
+different channel to tune it fullscreen. In the guide, Back returns to the
+first listed program on the first channel under the active Browse settings
+and keeps the displayed time window. From there, Up focuses Browse, Right
+focuses the video window, and OK continues playback fullscreen. Down from the
+video returns to the schedule selection.
+
+Back at the first listing returns Home when the guide is open by itself.
+During windowed playback it opens a dialog with **Continue Watching
+Fullscreen** and **Stop Watching and Exit**. The playing title appears above
+two Media Actions-style cards, with **Continue Watching Fullscreen** focused
+when the dialog opens. Canceling the dialog restores
+guide focus. If the stream cannot recover, the guide restores its five-row
+layout and shows the playback error. Channels launched directly from Home
+still return Home.
+
+## Live TV playback controls
+
+Live TV uses a dedicated player for both channel launches from Home and
+playback started in the guide. It owns the video window and airing controls.
+The playback controller owns the active player, and both players use the
+existing Jellyfin playback-info and playstate tasks. Live TV sends its playback
+reports in order, and pending reports finish when the player closes or retunes.
+
+Fullscreen playback shows the airing's program title. The read-only timeline
+uses the program's scheduled start and end and Roku's rendered video timestamp
+when the stream provides one in UTC. Otherwise the player estimates its position
+from tune-in time and holds the playhead during pause and buffering. The
+player loads schedule information for the tuned channel when the playing
+position falls outside the known airing. When airtimes are unavailable, the
+controls show **Live** in place of the timeline.
+
+Live TV keeps Play/Pause and hides the Media Options button. The timeline
+cannot take focus and does not seek.

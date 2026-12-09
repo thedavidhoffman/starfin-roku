@@ -1,0 +1,394 @@
+import "pkg:/source/ActivePlayback.bs"
+import "pkg:/source/Logger.bs"
+import "pkg:/source/MediaControl.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/PlaybackMode.bs"
+import "pkg:/source/PlaybackRequest.bs"
+import "pkg:/source/Playstate.bs"
+import "pkg:/source/Remote.bs"
+import "pkg:/source/RequestFailure.bs"
+import "pkg:/source/Spinner.bs"
+import "pkg:/source/SubtitlePlayback.bs"
+import "pkg:/source/TaskControl.bs"
+import "pkg:/source/TimerControl.bs"
+import "pkg:/source/VideoPlayerState.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/components/pages/LiveTV/LiveTvPlayer/LiveAiring.bs"
+import "pkg:/components/pages/LiveTV/LiveTvPlayer/LiveTvRecovery.bs"
+
+namespace LiveTvSession
+
+    enum Phase
+        Stopped = "stopped"
+        Resolving = "resolving"
+        Active = "active"
+    end enum
+
+end namespace
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    initLiveAiring()
+    initHandlers()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.log = new Logger("LiveTvPlayer", m.global.logService)
+    m.videoPlayer = m.top.findNode("videoPlayer")
+    m.controls = m.top.findNode("playbackControls")
+    m.presentation = {
+        background: m.top.findNode("videoBackground")
+        startupTitle: m.top.findNode("startupTitle")
+        hideTimer: m.top.findNode("controlsHideTimer")
+    }
+    m.tasks = {
+        playbackInfo: m.top.findNode("playbackInfoTask")
+        playstateTimer: m.top.findNode("playstateTimer")
+    }
+    m.playback = {
+        phase: LiveTvSession.Phase.Stopped
+        requestId: 0
+        pending: invalid
+        accepted: invalid
+        reportedStart: false
+        paused: false
+        pauseAfterReconnect: false
+    }
+    m.captions = { pendingUrl: "", originalMode: invalid }
+    m.recovery = {
+        bufferTimer: m.top.findNode("recoveryBufferTimer")
+        stableTimer: m.top.findNode("recoveryStableTimer")
+        originalMode: PlaybackMode.Mode.Automatic
+        sameModeRetryUsed: false
+        lastPercent: -1
+        lastPosition: 0
+        stalledSeconds: 0
+        stuckAtHundredSeconds: 0
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.tasks.playbackInfo.observeField("response", "onPlaybackInfoResponse")
+    m.tasks.playstateTimer.observeField("fire", "reportPlaystateUpdate")
+    m.videoPlayer.observeField("state", "onVideoStateChanged")
+    m.videoPlayer.observeField("availableSubtitleTracks", "onAvailableSubtitleTracksChanged")
+    m.controls.observeField("playPausePressed", "togglePlayback")
+    m.presentation.hideTimer.observeField("fire", "hideControls")
+    m.recovery.bufferTimer.observeField("fire", "onRecoveryBufferTimer")
+    m.recovery.stableTimer.observeField("fire", "onRecoveryStableTimer")
+    m.top.observeField("guideWindow", "onGuideWindowChanged")
+    m.top.observeField("playRequest", "onPlayRequestChanged")
+    onGuideWindowChanged()
+    onPlayRequestChanged()
+end sub
+
+'-------------------------------------------------------------------------------
+' onPlayRequestChanged
+'-------------------------------------------------------------------------------
+sub onPlayRequestChanged()
+    request = m.top.playRequest
+    if request = invalid or request.itemId = invalid or request.itemId = "" then return
+
+    stopForRemoval()
+    m.top.ready = false
+    m.recovery.originalMode = PlaybackMode.Normalize(request.videoMode)
+    m.recovery.sameModeRetryUsed = false
+    m.playback.pauseAfterReconnect = false
+    resolveStream(m.recovery.originalMode)
+end sub
+
+'-------------------------------------------------------------------------------
+' resolveStream
+'-------------------------------------------------------------------------------
+sub resolveStream(mode as string)
+    m.playback.requestId += 1
+    request = PlaybackRequest.WithChanges(m.top.playRequest, {
+        requestId: m.playback.requestId
+        videoMode: mode
+        startPositionTicks: 0&
+    })
+    m.playback.phase = LiveTvSession.Phase.Resolving
+    m.playback.pending = request
+    m.presentation.startupTitle.text = getLiveTvTitle(request.item)
+    m.presentation.startupTitle.visible = m.top.guideWindow = invalid and not m.top.ready
+    syncBufferingSpinner()
+    m.tasks.playbackInfo.request = request
+    m.tasks.playbackInfo.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onPlaybackInfoResponse
+'-------------------------------------------------------------------------------
+sub onPlaybackInfoResponse()
+    if m.playback.phase <> LiveTvSession.Phase.Resolving then return
+    response = m.tasks.playbackInfo.response
+    if response = invalid or Number.ToInteger(response.requestId, -1) <> m.playback.requestId then return
+
+    if response.ok <> true then
+        message = RequestFailure.GetDisplayMessage(response, "Unable to play this channel.")
+        recoverStream(message, true)
+        return
+    end if
+
+    request = m.playback.pending
+    item = response.item
+    if item = invalid then item = request.item
+    m.playback.accepted = ActivePlayback.Create(PlaybackRequest.WithChanges(request, { item: item }), response)
+    content = JellyfinAuth.CreateContent(request.server, response.streamUrl, request.token, request.userId)
+    content.streamFormat = response.streamFormat
+    content.title = getLiveTvTitle(item)
+    configureSubtitles(content, response)
+    startLiveAiring(request, item)
+    m.videoPlayer.content = content
+    m.playback.phase = LiveTvSession.Phase.Active
+    m.videoPlayer.control = MediaControl.Command.Play
+end sub
+
+'-------------------------------------------------------------------------------
+' onVideoStateChanged
+'-------------------------------------------------------------------------------
+sub onVideoStateChanged()
+    if m.playback.phase <> LiveTvSession.Phase.Active then return
+    state = VideoPlayerState.Normalize(m.videoPlayer.state)
+    syncBufferingSpinner()
+    updateLiveAiring()
+    updateRecoveryTimers(state)
+    m.controls.isPlaying = state = VideoPlayerState.Value.Playing or state = VideoPlayerState.Value.Buffering
+    if state = VideoPlayerState.Value.Playing then
+        m.presentation.startupTitle.visible = false
+        if not m.top.ready then m.top.ready = true
+        wasPaused = m.playback.paused
+        m.playback.paused = false
+        if not m.playback.reportedStart then
+            m.playback.reportedStart = true
+            reportPlaystate(Playstate.Status.Start)
+        else if wasPaused then
+            reportPlaystateUpdate()
+        end if
+        m.tasks.playstateTimer.control = TimerControl.Command.Start
+        if m.playback.pauseAfterReconnect then
+            m.playback.pauseAfterReconnect = false
+            m.videoPlayer.control = MediaControl.Command.Pause
+        end if
+    else if state = VideoPlayerState.Value.Paused then
+        m.playback.paused = true
+        m.tasks.playstateTimer.control = TimerControl.Command.Stop
+        reportPlaystateUpdate()
+    else if state = VideoPlayerState.Value.Error or state = VideoPlayerState.Value.Finished or (state = VideoPlayerState.Value.Stopped and m.playback.reportedStart) then
+        recoverStream("Unable to continue playing this channel.", false)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' configureSubtitles
+'-------------------------------------------------------------------------------
+sub configureSubtitles(content as object, response as object)
+    tracks = []
+    if response.externalSubtitleTracks <> invalid then
+        for each track in response.externalSubtitleTracks
+            tracks.Push(track.track)
+        end for
+    end if
+    if tracks.Count() > 0 then content.SubtitleTracks = tracks
+    if response.externalSubtitleTrack <> invalid then
+        m.captions.pendingUrl = response.externalSubtitleTrack.deliveryUrl
+    else
+        setCaptionMode("Off")
+        m.videoPlayer.subtitleTrack = ""
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onAvailableSubtitleTracksChanged
+'-------------------------------------------------------------------------------
+sub onAvailableSubtitleTracksChanged()
+    if m.captions.pendingUrl = "" then return
+    trackName = SubtitlePlayback.FindAvailableTrackName(m.videoPlayer.availableSubtitleTracks, m.captions.pendingUrl)
+    if trackName = "" then return
+    m.captions.pendingUrl = ""
+    setCaptionMode("On")
+    m.videoPlayer.subtitleTrack = trackName
+end sub
+
+'-------------------------------------------------------------------------------
+' setCaptionMode
+'-------------------------------------------------------------------------------
+sub setCaptionMode(mode as string)
+    if m.captions.originalMode = invalid then m.captions.originalMode = m.videoPlayer.globalCaptionMode
+    m.videoPlayer.globalCaptionMode = mode
+end sub
+
+'-------------------------------------------------------------------------------
+' reportPlaystateUpdate
+'-------------------------------------------------------------------------------
+sub reportPlaystateUpdate()
+    if m.playback.reportedStart then reportPlaystate(Playstate.Status.Update)
+end sub
+
+'-------------------------------------------------------------------------------
+' reportPlaystate
+'-------------------------------------------------------------------------------
+sub reportPlaystate(status as string)
+    accepted = m.playback.accepted
+    if accepted = invalid then return
+    m.top.playstateReporter.callFunc("enqueueReport", {
+        server: accepted.session.server
+        token: accepted.session.token
+        userId: accepted.session.userId
+        itemId: accepted.session.itemId
+        playSessionId: accepted.playSessionId
+        mediaSourceId: accepted.mediaSourceId
+        liveStreamId: accepted.liveStreamId
+        playMethod: accepted.playMethod
+        canSeek: false
+        status: status
+        position: Number.ToFloat(m.videoPlayer.position, 0)
+        isPaused: m.playback.paused
+    })
+end sub
+
+'-------------------------------------------------------------------------------
+' stopForRemoval
+'-------------------------------------------------------------------------------
+sub stopForRemoval()
+    if m.playback.phase = LiveTvSession.Phase.Stopped then return
+    m.playback.phase = LiveTvSession.Phase.Stopped
+    m.tasks.playbackInfo.control = TaskControl.Command.Stop
+    m.tasks.playstateTimer.control = TimerControl.Command.Stop
+    stopRecoveryTimers()
+    stopLiveAiring()
+    if m.playback.reportedStart or (m.playback.accepted <> invalid and m.playback.accepted.liveStreamId <> "") then
+        reportPlaystate(Playstate.Status.Stop)
+    end if
+    m.playback.reportedStart = false
+    m.playback.accepted = invalid
+    m.playback.pending = invalid
+    m.playback.paused = false
+    m.captions.pendingUrl = ""
+    m.videoPlayer.subtitleTrack = ""
+    if m.captions.originalMode <> invalid then
+        m.videoPlayer.globalCaptionMode = m.captions.originalMode
+        m.captions.originalMode = invalid
+    end if
+    m.presentation.startupTitle.visible = false
+    hideControls()
+    m.videoPlayer.control = MediaControl.Command.Stop
+    if m.top.guideWindow = invalid then Spinner.Hide()
+end sub
+
+'-------------------------------------------------------------------------------
+' getRestorePlaybackRequest
+'-------------------------------------------------------------------------------
+function getRestorePlaybackRequest() as dynamic
+    return m.top.playRequest
+end function
+
+'-------------------------------------------------------------------------------
+' getProgramTitle
+'-------------------------------------------------------------------------------
+function getProgramTitle() as string
+    airing = m.controls.airing
+    if airing = invalid then return "Live TV"
+    return airing.title
+end function
+
+'-------------------------------------------------------------------------------
+' onGuideWindowChanged
+'-------------------------------------------------------------------------------
+sub onGuideWindowChanged()
+    window = m.top.guideWindow
+    if window = invalid then window = { translation: [0, 0], width: 1920, height: 1080 }
+    for each surface in [m.presentation.background, m.videoPlayer]
+        surface.translation = window.translation
+        surface.width = window.width
+        surface.height = window.height
+    end for
+    if m.top.guideWindow <> invalid then
+        m.presentation.startupTitle.visible = false
+        hideControls()
+        Spinner.Hide()
+    else if m.playback.phase <> LiveTvSession.Phase.Stopped then
+        syncBufferingSpinner()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' syncBufferingSpinner
+'-------------------------------------------------------------------------------
+sub syncBufferingSpinner()
+    if m.top.guideWindow <> invalid then return
+    buffering = VideoPlayerState.Normalize(m.videoPlayer.state) = VideoPlayerState.Value.Buffering
+    if m.playback.phase = LiveTvSession.Phase.Resolving or buffering then
+        Spinner.Show(0)
+    else
+        Spinner.Hide()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' showControls
+'-------------------------------------------------------------------------------
+sub showControls()
+    if not m.top.ready then return
+    m.controls.visible = true
+    m.controls.callFunc("activate")
+    m.presentation.hideTimer.control = TimerControl.Command.Stop
+    m.presentation.hideTimer.control = TimerControl.Command.Start
+end sub
+
+'-------------------------------------------------------------------------------
+' hideControls
+'-------------------------------------------------------------------------------
+sub hideControls()
+    m.presentation.hideTimer.control = TimerControl.Command.Stop
+    if not m.controls.visible then return
+    m.controls.visible = false
+    if m.top.guideWindow = invalid then m.top.setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' togglePlayback
+'-------------------------------------------------------------------------------
+sub togglePlayback()
+    if m.playback.phase <> LiveTvSession.Phase.Active then return
+    state = VideoPlayerState.Normalize(m.videoPlayer.state)
+    if state = VideoPlayerState.Value.Paused then
+        m.videoPlayer.control = MediaControl.Command.Resume
+    else if state = VideoPlayerState.Value.Playing or state = VideoPlayerState.Value.Buffering then
+        m.videoPlayer.control = MediaControl.Command.Pause
+    end if
+    if m.controls.visible then showControls()
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press or m.top.guideWindow <> invalid then return false
+    if key = Remote.Key.Back then
+        if m.controls.visible then
+            hideControls()
+        else if m.top.ready and m.top.playRequest.returnToLiveTvGuide = true then
+            m.top.guideRequested = true
+        else
+            stopForRemoval()
+            m.top.closeRequested = true
+        end if
+    else if key = Remote.Key.Play or key = Remote.Key.PlayPause then
+        togglePlayback()
+    else if key = Remote.Key.Up or key = Remote.Key.Down or key = Remote.Key.OK then
+        showControls()
+    else
+        return false
+    end if
+    return true
+end function
