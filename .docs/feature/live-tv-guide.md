@@ -27,12 +27,13 @@ stream is paused or delayed, the guide opens at the playback time.
 The 800×450 window has an 8-pixel top inset and shares its 8-pixel right inset
 with Browse on the 1920×1080 canvas. The clock appears in the guide-only view.
 
-With the video window open, four full-height channel rows reach the bottom of
-the screen. Browse takes the last time label's spot in the ruler in both views,
-and the final tick stays visible. The selected program's artwork sits at the
-upper left, with its title, episode, airtime, channel, and up to six lines of
-synopsis beside it. When artwork is unavailable, the text uses the full left
-column. The guide by itself uses five rows and a three-line synopsis.
+Four full-height channel rows reach the bottom of the screen in both views.
+The ruler and Browse stay in place when the video window opens. Browse takes
+the last time label's spot and the final tick stays visible. The selected
+program's artwork sits at the upper left, with its title, episode, airtime,
+channel, and up to six lines of synopsis beside it. In the guide-only view, a
+typical portrait poster grows to 288 × 432 pixels. When artwork is unavailable,
+the text starts at the left preview margin.
 
 Select the playing channel to restore fullscreen immediately, or select a
 different channel to tune it fullscreen. In the guide, Back returns to the
@@ -46,9 +47,9 @@ During windowed playback it opens a dialog with **Continue Watching
 Fullscreen** and **Stop Watching and Exit**. The playing title appears above
 two Media Actions-style cards, with **Continue Watching Fullscreen** focused
 when the dialog opens. Canceling the dialog restores
-guide focus. If the stream cannot recover, the guide restores its five-row
-layout and shows the playback error. Channels launched directly from Home
-still return Home.
+guide focus. If the stream cannot recover, the guide restores the larger
+program preview and shows the playback error. Channels launched directly from
+Home still return Home.
 
 ## Live TV playback controls
 

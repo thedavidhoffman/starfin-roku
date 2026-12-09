@@ -20,13 +20,15 @@ import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/store/LiveTvBrowseStore.bs"
 
 const PREVIEW_ARTWORK_MAX_WIDTH = 576
-const PREVIEW_ARTWORK_MAX_HEIGHT = 324
+const PREVIEW_ARTWORK_MAX_HEIGHT = 432
 const PREVIEW_ARTWORK_LEFT = -32
 const PREVIEW_ARTWORK_TOP = -12
+const GUIDE_PREVIEW_TEXT_WIDTH = 1120
+' Right edge in preview-local coordinates, leaving space for the guide clock.
+const GUIDE_PREVIEW_TEXT_RIGHT = 1584
 const WINDOWED_PREVIEW_WIDTH = 960
 const WINDOWED_ARTWORK_MAX_WIDTH = 320
 const WINDOWED_ARTWORK_MAX_HEIGHT = 360
-const GUIDE_RULER_LABEL_CENTER_Y = 20
 
 '-------------------------------------------------------------------------------
 ' init
@@ -149,15 +151,6 @@ sub onWindowedPlaybackChanged()
     restoreScheduleFocus = not windowed and m.top.visible and target.hasFocus()
     target.visible = windowed
     m.guidePlayback.clock.visible = not windowed
-    ' Align the last tile with the screen edge after the ruler and four row slots.
-    guideTop = windowed ? 503 : 368
-    m.guideGrid.translation = [0, guideTop]
-    m.guideGrid.visibleRowCount = windowed ? 4 : 5
-    browseButton = m.browse.button
-    browseTop = guideTop + GUIDE_RULER_LABEL_CENTER_Y - browseButton.buttonHeight / 2
-    browseLeft = windowed ? target.translation[0] + target.width - browseButton.buttonWidth : 1668
-    browseButton.translation = [browseLeft, browseTop]
-    m.browse.emptyLabel.translation = [64, guideTop + 132]
     emptyWidth = windowed ? WINDOWED_PREVIEW_WIDTH : 1100
     m.emptyPreviewTitle.width = emptyWidth
     m.emptyPreviewMessage.width = emptyWidth
@@ -786,7 +779,6 @@ sub onGuideSelectionChanged()
     metadataTop = episode = "" ? 60 : 102
     m.preview.metadata.translation = [0, metadataTop]
     m.preview.metadata.text = metadata
-    m.preview.overview.translation = [0, metadataTop + 84]
     m.preview.overview.text = overview
     if m.preview.artwork.uri <> artworkUri then m.preview.artwork.uri = artworkUri
     updatePreviewArtworkLayout()
@@ -812,18 +804,26 @@ sub updatePreviewArtworkLayout()
         end if
         artwork.width = imageWidth
         artwork.height = imageHeight
-        artwork.translation = [PREVIEW_ARTWORK_LEFT, PREVIEW_ARTWORK_TOP + (maxHeight - imageHeight) / 2]
+        artworkTop = PREVIEW_ARTWORK_TOP
+        if windowed then artworkTop += (maxHeight - imageHeight) / 2
+        artwork.translation = [PREVIEW_ARTWORK_LEFT, artworkTop]
         textLeft = PREVIEW_ARTWORK_LEFT + imageWidth + 24
     end if
 
     artwork.visible = hasArtwork
-    textWidth = (windowed ? WINDOWED_PREVIEW_WIDTH : 1728) - textLeft
+    textWidth = WINDOWED_PREVIEW_WIDTH - textLeft
+    if not windowed then
+        textWidth = GUIDE_PREVIEW_TEXT_RIGHT - textLeft
+        if textWidth > GUIDE_PREVIEW_TEXT_WIDTH then textWidth = GUIDE_PREVIEW_TEXT_WIDTH
+    end if
     m.preview.text.translation = [textLeft, 0]
     m.preview.title.width = textWidth
     m.preview.episode.width = textWidth
     m.preview.metadata.width = textWidth
-    m.preview.overview.width = (windowed ? WINDOWED_PREVIEW_WIDTH : 1484) - textLeft
-    m.preview.overview.maxLines = windowed ? 6 : 3
+    m.preview.overview.width = textWidth
+    overviewGap = 84
+    if not windowed and m.preview.episode.visible then overviewGap = 60
+    m.preview.overview.translation = [0, m.preview.metadata.translation[1] + overviewGap]
 end sub
 
 '-------------------------------------------------------------------------------

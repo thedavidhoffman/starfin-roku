@@ -42,7 +42,9 @@ describe('Live TV guide playback', function () {
     const channelId = await waitFor(async () => {
       return await hasFocus(grid) && await value(environment, selectedChannel);
     }, 'a focused Live TV channel', 60000);
-    assert.equal(await value(environment, grid + '.visibleRowCount'), 5);
+    assert.equal(await value(environment, grid + '.#rowsViewport.clippingRect.height'), 520);
+    assert.deepEqual(await value(environment, grid + '.translation'), [0, 503]);
+    assert.deepEqual(await value(environment, guide + '.#browseButton.translation'), [1692, 499]);
 
     await press(environment, 'Info');
     assert.equal(await value(environment, '#overlayHost.getChildCount()'), 0);
@@ -78,7 +80,8 @@ describe('Live TV guide playback', function () {
     await press(environment, 'Back');
     await waitFor(async () => (await value(environment, guide + '.windowedPlayback')) === true
       && await hasFocus(grid), 'the windowed guide with schedule focus');
-    assert.equal(await value(environment, grid + '.visibleRowCount'), 4);
+    assert.equal(await value(environment, grid + '.#rowsViewport.clippingRect.height'), 520);
+    assert.deepEqual(await value(environment, grid + '.translation'), [0, 503]);
     assert.equal(await value(environment, selectedChannel), channelId);
     assert.equal(await value(environment, '#videoPlayer.width'), 800);
     assert.equal(await value(environment, '#videoPlayer.height'), 450);

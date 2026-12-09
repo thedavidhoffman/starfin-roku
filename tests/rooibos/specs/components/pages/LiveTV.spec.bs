@@ -11,6 +11,7 @@ namespace tests
             m.node.liveTvState.isLoading = false
             m.node.liveTvState.hasLoaded = false
             m.node.liveTvState.genres = {}
+            m.node.liveTvState.guideContent = invalid
             m.top.playSelected = invalid
             m.top.favoriteRequested = invalid
             m.top.fullscreenRequested = false
@@ -25,61 +26,6 @@ namespace tests
         @it("leaves the preview background transparent")
         function _()
             m.assertInvalid(m.top.findNode("previewBg"))
-        end function
-
-        @it("declares the titleLabel node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("titleLabel"))
-        end function
-
-        @it("declares the previewGroup node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("previewGroup"))
-        end function
-
-        @it("declares the previewTextGroup node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("previewTextGroup"))
-        end function
-
-        @it("declares the programTitle node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programTitle"))
-        end function
-
-        @it("declares the programMetaGroup node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programMetaGroup"))
-        end function
-
-        @it("declares the programTime node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programTime"))
-        end function
-
-        @it("declares the programDuration node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programDuration"))
-        end function
-
-        @it("declares the programChannel node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programChannel"))
-        end function
-
-        @it("declares the programEpisode node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programEpisode"))
-        end function
-
-        @it("declares the programOverview node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programOverview"))
-        end function
-
-        @it("declares the programImage node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("programImage"))
         end function
 
         @it("declares the emptyPreviewGroup node")
@@ -179,7 +125,6 @@ namespace tests
 
             guide.windowedPlayback = true
 
-            m.assertEqual(grid.visibleRowCount, 4)
             m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 520)
             m.assertEqual(grid.translation[1], 503)
             m.assertEqual(guide.findNode("browseButton").translation, [1692, 499])
@@ -189,20 +134,36 @@ namespace tests
             m.assertFalse(guide.findNode("previewArtwork").visible)
         end function
 
-        @it("restores the guide-only layout after windowed playback")
+        @it("keeps four rows and the same ruler position through both playback transitions")
         function _()
             guide = CreateObject("roSGNode", "LiveTV")
+            grid = guide.findNode("guideGrid")
+            browse = guide.findNode("browseButton")
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 520)
+            m.assertEqual(grid.translation, [0, 503])
+            m.assertEqual(browse.translation, [1692, 499])
+
             guide.windowedPlayback = true
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 520)
+            m.assertEqual(grid.translation, [0, 503])
+            m.assertEqual(browse.translation, [1692, 499])
 
             guide.windowedPlayback = false
 
-            grid = guide.findNode("guideGrid")
-            m.assertEqual(grid.visibleRowCount, 5)
-            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 650)
-            m.assertEqual(grid.translation[1], 368)
-            m.assertEqual(guide.findNode("browseButton").translation, [1668, 364])
-            m.assertEqual(guide.findNode("previewTitle").width, 1728)
-            m.assertEqual(guide.findNode("previewOverview").maxLines, 3)
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 520)
+            m.assertEqual(grid.translation, [0, 503])
+            m.assertEqual(browse.translation, [1692, 499])
+        end function
+
+        @it("lays out the guide-only preview at the left margin when artwork is missing")
+        function _()
+            guide = CreateObject("roSGNode", "LiveTV")
+
+            m.assertFalse(guide.findNode("previewArtwork").visible)
+            m.assertEqual(guide.findNode("previewText").translation, [0, 0])
+            m.assertEqual(guide.findNode("previewTitle").width, 1120)
+            m.assertEqual(guide.findNode("previewOverview").width, 1120)
+            m.assertEqual(guide.findNode("previewOverview").maxLines, 6)
         end function
 
         @it("hides the guide clock during windowed playback and restores it on return")
@@ -235,7 +196,7 @@ namespace tests
             m.assertTrue(window.translation[1] + window.height < button.translation[1])
         end function
 
-        @it("updates schedule demand without changing the selected channel and time")
+        @it("preserves schedule demand and selection when playback windows the guide")
         function _()
             channels = []
             for channelIndex = 1 to 20
@@ -254,7 +215,7 @@ namespace tests
             windowDemand = grid.callFunc("getScheduleDemand")
             m.assertEqual(selection.channelId, "channel-1")
             m.assertEqual(grid.selection, selection)
-            m.assertEqual(windowDemand.channelIndexes.Count(), fullDemand.channelIndexes.Count() - 1)
+            m.assertEqual(windowDemand.channelIndexes, fullDemand.channelIndexes)
         end function
 
         @it("provides the channel title and identity for a row without a logo")
@@ -294,37 +255,22 @@ namespace tests
             m.assertEqual(guideChannel.HDPosterUrl, guideChannel.HDSmallIconUrl)
         end function
 
-        @it("adds valid schedule programs to their channel")
-        function _()
-            grid = m.top.findNode("guideGrid")
-            'bs:disable-next-line 1140
-            grid.content = buildGuideChannels([m.createChannel("channel-1", "7", "News")])
-            program = m.createProgram("program-1", "channel-1")
-
-            'bs:disable-next-line 1140
-            addSchedulePrograms([program])
-
-            m.assertEqual(grid.content.getChild(0).getChildCount(), 1)
-            m.assertEqual(grid.content.getChild(0).getChild(0).Title, "Program")
-        end function
-
         @it("ignores schedule programs for unknown channels")
         function _()
-            grid = m.top.findNode("guideGrid")
-            'bs:disable-next-line 1140
-            grid.content = buildGuideChannels([m.createChannel("channel-1", "7", "News")])
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
 
-            'bs:disable-next-line 1140
-            addSchedulePrograms([m.createProgram("program-1", "missing")])
+            grid.callFunc("refreshSchedule", [0], [m.createProgram("program-1", "missing")])
 
-            m.assertEqual(grid.content.getChild(0).getChildCount(), 0)
+            m.assertEqual(grid.selection.channelId, "channel-1")
+            m.assertEqual(grid.selection.programId, "")
+            m.assertTrue(grid.selection.isScheduleGap)
         end function
 
         @describe("preview rendering")
 
-        @it("fits windowed artwork and narrows the adjacent program text")
+        @it("resizes a portrait poster and text column through both playback transitions")
         function _()
-            m.top.windowedPlayback = true
             originalArtwork = m.node.preview.artwork
             artwork = { uri: "artwork", loadStatus: "ready", bitmapWidth: 400, bitmapHeight: 600 }
             m.node.preview.artwork = artwork
@@ -333,6 +279,14 @@ namespace tests
             updatePreviewArtworkLayout()
 
             m.assertTrue(artwork.visible)
+            m.assertEqual(artwork.width, 288)
+            m.assertEqual(artwork.height, 432)
+            m.assertEqual(artwork.translation, [-32, -12])
+            m.assertEqual(m.top.findNode("previewText").translation[0], 280)
+            m.assertEqual(m.top.findNode("previewOverview").width, 1120)
+
+            m.top.windowedPlayback = true
+
             m.assertEqual(artwork.width, 240)
             m.assertEqual(artwork.height, 360)
             m.assertEqual(m.top.findNode("previewText").translation[0], 232)
@@ -340,57 +294,79 @@ namespace tests
             m.assertEqual(m.top.findNode("previewEpisode").width, 728)
             m.assertEqual(m.top.findNode("previewMetadata").width, 728)
             m.assertEqual(m.top.findNode("previewOverview").width, 728)
+
+            m.top.windowedPlayback = false
+
+            m.assertEqual(artwork.width, 288)
+            m.assertEqual(artwork.height, 432)
+            m.assertEqual(m.top.findNode("previewOverview").width, 1120)
+            m.node.preview.artwork = originalArtwork
+        end function
+
+        @it("fits landscape artwork at the top left and keeps the title clear of the clock")
+        function _()
+            originalArtwork = m.node.preview.artwork
+            artwork = { uri: "artwork", loadStatus: "ready", bitmapWidth: 1600, bitmapHeight: 900 }
+            m.node.preview.artwork = artwork
+
+            'bs:disable-next-line 1140
+            updatePreviewArtworkLayout()
+
+            m.assertTrue(artwork.visible)
+            m.assertEqual(artwork.width, 576)
+            m.assertEqual(artwork.height, 324)
+            m.assertEqual(artwork.translation, [-32, -12])
+            m.assertEqual(m.top.findNode("previewText").translation[0], 568)
+            m.assertEqual(m.top.findNode("previewTitle").width, 1016)
             m.node.preview.artwork = originalArtwork
         end function
 
         @it("updates the compact preview when focus moves to another channel")
         function _()
-            'bs:disable-next-line 1140
-            content = buildGuideChannels([{ Id: "news", Name: "News" }, { Id: "sport", Name: "Sport" }])
-            m.node.liveTvState.guideContent = content
-            grid = m.top.findNode("guideGrid")
-            grid.content = content
-            grid.visible = true
+            grid = m.prepareGuide([{ Id: "news", Name: "News" }, { Id: "sport", Name: "Sport" }])
             m.top.windowedPlayback = true
-            grid.selection = { channelId: "news", programId: "", anchorTime: 1000 }
+            anchorTime = grid.selection.anchorTime
 
-            grid.selection = { channelId: "sport", programId: "", anchorTime: 1000 }
+            grid.callFunc("highlightAiring", 1, anchorTime)
 
             title = m.top.findNode("previewTitle")
             m.assertEqual(title.text, "Sport")
             m.assertEqual(title.width, 960)
         end function
 
-        @it("renders program preview fields")
+        @it("renders the selected listing title, episode, airtime, channel and synopsis")
         function _()
-            program = CreateObject("roSGNode", "ContentNode")
-            program.Title = "Movie"
-            program.Description = "Overview"
-            program.PlayDuration = 3600
-            program.AddFields({ channelName: "Channel", episodeTitle: "Pilot", startDate: "", endDate: "", channelImage: "channel.png", raw: invalid })
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
+            program = m.createProgram("program-1", "channel-1")
+            program.IsSeries = true
+            program.ParentIndexNumber = 2
+            program.IndexNumber = 3
+            program.EpisodeTitle = "Pilot"
 
-            'bs:disable-next-line 1140
-            renderProgramPreview(program)
+            grid.callFunc("refreshSchedule", [0], [program])
 
-            m.assertTrue(m.top.findNode("previewGroup").visible)
-            m.assertEqual(m.top.findNode("programTitle").text, "Movie")
-            m.assertEqual(m.top.findNode("programDuration").text, "1h 0m")
-            m.assertEqual(m.top.findNode("programChannel").text, "Channel")
-            m.assertEqual(m.top.findNode("programEpisode").text, "Pilot")
+            m.assertEqual(grid.selection.programId, "program-1")
+            m.assertTrue(m.top.findNode("programPreview").visible)
+            m.assertEqual(m.top.findNode("previewTitle").text, "Program")
+            m.assertEqual(m.top.findNode("previewEpisode").text, "S2 E3  |  Pilot")
+            m.assertEqual(m.top.findNode("previewMetadata").text, DateTime.ToLocalTimeRange(program.StartDate, program.EndDate) + "  |  7 News")
+            m.assertEqual(m.top.findNode("previewOverview").text, "Overview")
         end function
 
-        @it("renders channel fallback preview")
+        @it("falls back to channel details when the selected time has no listing")
         function _()
-            channel = CreateObject("roSGNode", "ContentNode")
-            channel.Title = "News"
-            channel.HDPosterUrl = "channel.png"
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
 
-            'bs:disable-next-line 1140
-            renderChannelPreview(channel)
+            grid.callFunc("refreshSchedule", [0], [])
 
-            m.assertEqual(m.top.findNode("programTitle").text, "News")
-            m.assertEqual(m.top.findNode("programOverview").text, "No schedule information")
-            m.assertEqual(m.top.findNode("programImage").uri, "channel.png")
+            m.assertTrue(m.top.findNode("programPreview").visible)
+            m.assertEqual(m.top.findNode("previewTitle").text, "7 News")
+            m.assertEqual(m.top.findNode("previewMetadata").text, "No program data")
+            m.assertFalse(m.top.findNode("previewEpisode").visible)
+            m.assertEqual(m.top.findNode("previewOverview").text, "")
+            m.assertFalse(m.top.findNode("previewArtwork").visible)
         end function
 
         @it("renders an empty preview message")
@@ -398,20 +374,10 @@ namespace tests
             'bs:disable-next-line 1140
             showEmptyPreview("No channels", "Nothing available")
 
-            m.assertFalse(m.top.findNode("previewGroup").visible)
+            m.assertFalse(m.top.findNode("programPreview").visible)
             m.assertTrue(m.top.findNode("emptyPreviewGroup").visible)
             m.assertEqual(m.top.findNode("emptyPreviewTitle").text, "No channels")
             m.assertEqual(m.top.findNode("emptyPreviewMessage").text, "Nothing available")
-        end function
-
-        @it("formats season and episode identity")
-        function _()
-            program = { raw: { ParentIndexNumber: 2, IndexNumber: 3 }, episodeTitle: "Title" }
-
-            'bs:disable-next-line 1140
-            text = getProgramEpisodeText(program)
-
-            m.assertEqual(text, "S2 E3  |  Title")
         end function
 
         @describe("playback payloads")
@@ -466,13 +432,13 @@ namespace tests
         @it("deactivation stops loading and batching")
         function _()
             m.node.liveTvState.isLoading = true
-            m.node.liveTvState.schedule.backgroundLoading = true
+            m.node.liveTvState.schedule.prefetchQueued = true
             m.top.findNode("scheduleBatchTimer").control = "start"
 
             m.top.callFunc("deactivate")
 
             m.assertFalse(m.node.liveTvState.isLoading)
-            m.assertFalse(m.node.liveTvState.schedule.backgroundLoading)
+            m.assertFalse(m.node.liveTvState.schedule.prefetchQueued)
             m.assertEqual(m.top.findNode("scheduleBatchTimer").control, "stop")
         end function
 
@@ -588,26 +554,38 @@ namespace tests
         private sub prepareFavoriteChannel(isFavorite as boolean)
             channel = m.createChannel("channel-1", "7", "News")
             channel.UserData = { IsFavorite: isFavorite }
-            'bs:disable-next-line 1140
-            content = buildGuideChannels([channel])
-            m.node.liveTvState.guideContent = content
-            m.node.guideGrid.content = content
-            now = DateTime.NowSeconds()
-            m.node.guideGrid.scheduleWindow = { startTime: now - 3600, endTime: now + 10800 }
+            m.prepareGuide([channel])
         end sub
+
+        private function prepareGuide(channels as object) as object
+            'bs:disable-next-line 1140
+            content = buildGuideChannels(channels)
+            m.node.liveTvState.guideContent = content
+            grid = m.node.guideGrid
+            grid.visible = true
+            grid.content = content
+            now = DateTime.NowSeconds()
+            grid.scheduleWindow = { startTime: now - 3600, endTime: now + 10800 }
+            return grid
+        end function
 
         function createChannel(id as string, channelNumber as string, name as string) as object
             return { Id: id, Number: channelNumber, Name: name, ImageTags: {} }
         end function
 
         function createProgram(id as string, channelId as string) as object
+            now = DateTime.NowSeconds()
+            guideStart = now - 1800
+            guideEnd = now + 1800
             return {
                 Id: id
                 ChannelId: channelId
                 Name: "Program"
                 Overview: "Overview"
-                StartDate: "2026-08-24T12:00:00Z"
-                EndDate: "2026-08-24T13:00:00Z"
+                StartDate: DateTime.SecondsToIso(guideStart)
+                EndDate: DateTime.SecondsToIso(guideEnd)
+                guideStart: guideStart
+                guideEnd: guideEnd
                 IsLive: false
                 IsRepeat: false
                 Genres: []
