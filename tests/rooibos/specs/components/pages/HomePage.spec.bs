@@ -14,18 +14,13 @@ namespace tests
             preferences = { homesection0: "smalllibrarytiles", homesection1: "resume", homesection2: "resumeaudio", homesection3: "nextup", homesection4: "latestmedia", homesection5: "livetv", homesection6: "none" }
             m.node.homeState.layout = { preferences: preferences, resolved: HomeLayout.Resolve(preferences, false), loading: false }
             getGlobalAa().holdHomePreferences = false
-            getGlobalAa().holdHomeDismissals = false
             m.node.top.removeChild(m.node.watchingController)
             m.node.watchingController = CreateObject("roSGNode", "HomeWatchingControllerTestHarness")
             m.node.top.appendChild(m.node.watchingController)
             'bs:disable-next-line 1140
             observeWatchingController()
             m.node.watchingController.callFunc("resetSession", m.node.homeState.request)
-            m.node.watchingController.callFunc("exposeTestContext")
-            m.watching = getGlobalAa().homeWatchingTestContext
-            getGlobalAa().Delete("homeWatchingTestContext")
-            m.watching.state.awaitingLayout = false
-            m.watching.state.sync.active = true
+            m.node.watchingController.callFunc("initializeWatchingFixture", m.node.homeState.layout.resolved)
             m.node.homeState.rows = {}
             m.node.homeState.sectionItems = {}
             m.node.homeState.latestLibraries = {}
@@ -34,12 +29,9 @@ namespace tests
             m.top.settings = { "home-episode-images": "episode-with-logo" }
             'bs:disable-next-line 1140
             resolveHomeLayout()
-            m.watching.state.layout = m.node.homeState.layout.resolved
             m.node.homeState.episodeImageMode = "episode-with-logo"
             m.node.watchingController.episodeImageMode = "episode-with-logo"
-            m.node.homeState.refresh = { initial: false, blocking: false, ownsSpinner: false, pendingCore: {}, messages: [] }
-            m.watching.state.items.continueWatching = []
-            m.watching.state.items.nextUp = []
+            m.node.homeState.refresh = { initial: false, blocking: false, ownsSpinner: false, pendingCore: {}, messages: [], messagesSuppressed: false }
             m.node.homeState.focusedShelfIndex = 0
             m.node.homeState.focus = { playbackOverlayOpen: false, returnTarget: invalid }
             m.top.overlayRequested = invalid
@@ -58,6 +50,14 @@ namespace tests
             end if
         end function
 
+        private function watchingState() as object
+            return m.node.watchingController.callFunc("getWatchingTestState")
+        end function
+
+        private sub respondToWatchingTask(task as object, response as object)
+            task.response = response
+        end sub
+
         protected override function afterEach()
             m.node.homeState.layout.loading = true
             m.node.watchingController.callFunc("resetSession", invalid)
@@ -67,7 +67,6 @@ namespace tests
             if m.focusTestSurface <> invalid then m.top.getScene().removeChild(m.focusTestSurface)
             getGlobalAa().Delete("homeTestContext")
             getGlobalAa().Delete("homeStatusCapture")
-            getGlobalAa().Delete("holdHomeDismissals")
         end function
 
         @describe("home deletion refresh")
@@ -90,8 +89,8 @@ namespace tests
             m.node.homeState.rowOrder = ["continueWatching", "continueListening", "nextUp"]
             'bs:disable-next-line 1140
             addRow("continueListening", "Continue Listening", [{ Id: "track", Type: "Audio" }])
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie" }]
-            m.watching.state.items.nextUp = [{ Id: "episode", Type: "Episode" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "episode", Type: "Episode" }])
             m.node.watchingController.callFunc("refreshWatchingRows")
 
             published = m.node.watchingController.rowsChanged
@@ -107,24 +106,24 @@ namespace tests
 
         @it("hides a movie only after the preference save succeeds")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             collector = CreateObject("roSGNode", "LogService")
-            m.watching.log = new Logger("HomeWatchingController", collector)
+            m.node.watchingController.callFunc("captureWatchingLogs", collector)
             movie = { Id: "movie", Type: "Movie", UserData: { PlaybackPositionTicks: 3000000000& } }
-            m.watching.state.items.continueWatching = [movie]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [movie])
             m.node.watchingController.callFunc("refreshWatchingRows")
 
             m.hideHomeTestMovie()
-            cutoffTask = m.watching.state.dismissals.task
+            cutoffTask = m.watchingState().dismissals.task
             m.assertEqual(cutoffTask.request.targets, { movie: "Movie" })
             cutoffTask.response = { ok: true, payload: { movie: 1500& } }
-            readTask = m.watching.state.dismissals.task
+            readTask = m.watchingState().dismissals.task
             m.assertEqual(readTask.functionName, "readPreferences")
             readTask.response = { ok: true, payload: { CustomPrefs: { other: "retain" } } }
-            writeTask = m.watching.state.dismissals.task
+            writeTask = m.watchingState().dismissals.task
             m.assertEqual(writeTask.functionName, "writePreferences")
             m.assertEqual(writeTask.request.document.CustomPrefs.other, "retain")
-            m.assertEqual(ParseJson(writeTask.request.document.CustomPrefs.hiddenContinueWatching).movie, 1500&)
+            m.assertEqual(ParseJson(writeTask.request.document.CustomPrefs.hiddenContinueWatching).movie, 1500)
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.UserData.PlaybackPositionTicks, 3000000000&)
             m.assertEqual(collector.callFunc("getSnapshot").Count(), 0)
 
@@ -142,17 +141,17 @@ namespace tests
         @it("logs the series returning once across repeated combined row refreshes")
         function _()
             collector = CreateObject("roSGNode", "LogService")
-            m.watching.log = new Logger("HomeWatchingController", collector)
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "playing", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.items.nextUp = [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.dismissals.hidden = { watching: { series: 1500& }, nextUp: { series: 1500& } }
+            m.node.watchingController.callFunc("captureWatchingLogs", collector)
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "playing", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedDismissedItems", { watching: { series: 1500& }, nextUp: { series: 1500& } })
             controller = m.node.watchingController
             controller.callFunc("refreshWatchingRows")
             controller.callFunc("refreshWatchingRows")
             controller.callFunc("requestHomeDismissalActivity")
 
-            m.watching.state.dismissals.activity.task.response = { ok: true, payload: { series: 2000& } }
+            m.respondToWatchingTask(m.watchingState().dismissals.activity.task, { ok: true, payload: { series: 2000& } })
             controller.callFunc("refreshWatchingRows")
 
             entries = collector.callFunc("getSnapshot")
@@ -165,17 +164,17 @@ namespace tests
         @it("logs a dismissed series returning to Continue Watching even when its cutoff decision stays visible")
         function _()
             collector = CreateObject("roSGNode", "LogService")
-            m.watching.log = new Logger("HomeWatchingController", collector)
+            m.node.watchingController.callFunc("captureWatchingLogs", collector)
             controller = m.node.watchingController
-            m.watching.state.dismissals.hidden.watching.series = 1000&
-            m.watching.state.dismissals.activity.dates.series = 2000&
-            m.watching.state.items.continueWatching = [{ Id: "earlier", Type: "Episode", SeriesId: "series" }]
+            m.node.watchingController.callFunc("seedDismissedCutoff", "watching", "series", 1000&)
+            m.node.watchingController.callFunc("seedWatchingActivityDate", "series", 2000&)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "earlier", Type: "Episode", SeriesId: "series" }])
             controller.callFunc("refreshWatchingRows")
             collector.callFunc("clear")
 
-            m.watching.state.items.continueWatching = [{ Id: "unrelated", Type: "Movie" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "unrelated", Type: "Movie" }])
             controller.callFunc("refreshWatchingRows")
-            m.watching.state.items.continueWatching = [{ Id: "later", Type: "Episode", SeriesId: "series" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "later", Type: "Episode", SeriesId: "series" }])
             controller.callFunc("refreshWatchingRows")
             controller.callFunc("refreshWatchingRows")
 
@@ -190,33 +189,33 @@ namespace tests
             m.stubCall(AppMessage.Show, m.captureStatusMessage)
             m.hideHomeTestMovie()
 
-            m.watching.state.dismissals.task.response = { ok: true, payload: {} }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: {} })
 
-            m.assertInvalid(m.watching.state.dismissals.task)
-            m.assertFalse(m.watching.state.dismissals.hidden.watching.DoesExist("movie"))
+            m.assertInvalid(m.watchingState().dismissals.task)
+            m.assertFalse(m.watchingState().dismissals.hidden.watching.DoesExist("movie"))
             m.assertEqual(getGlobalAa().homeStatusCapture.writes, 1)
         end function
 
         @it("uses a series cutoff for both shelves when hiding a Next Up episode")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             episode = { Id: "upcoming", Type: "Episode", SeriesId: "series" }
-            m.watching.state.items.nextUp = [episode]
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [episode])
             action = "HideFromNextUpAndContinueWatching"
             origin = {
                 server: "http://server", token: "token", userId: "user", item: episode
                 homeDismissalActions: [action]
             }
             m.top.callFunc("handleHomeDismissalSelected", { itemId: "upcoming", action: action }, origin)
-            cutoffTask = m.watching.state.dismissals.task
+            cutoffTask = m.watchingState().dismissals.task
             m.assertEqual(cutoffTask.request.targets, { series: "Series" })
             cutoffTask.response = { ok: true, payload: { series: 0& } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: {} } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
 
-            writeTask = m.watching.state.dismissals.task
+            writeTask = m.watchingState().dismissals.task
             preferences = writeTask.request.document.CustomPrefs
-            m.assertEqual(ParseJson(preferences.hiddenContinueWatching), { series: 0& })
-            m.assertEqual(ParseJson(preferences.hiddenNextUp), { series: 0& })
+            m.assertEqual(ParseJson(preferences.hiddenContinueWatching), { series: 0 })
+            m.assertEqual(ParseJson(preferences.hiddenNextUp), { series: 0 })
             writeTask.response = { ok: true }
             m.assertInvalid(m.node.homeState.rows.nextUp)
         end function
@@ -225,26 +224,26 @@ namespace tests
         @params(true)
         @params(false)
         function _(arrivesBeforeCutoff as boolean)
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             movie = { Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:01Z" } }
-            m.watching.state.items.continueWatching = [movie]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [movie])
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "other", itemType: "Movie" })
-            oldTask = m.watching.state.tasks.continueWatching
+            oldTask = m.watchingState().tasks.continueWatching
             stale = { ok: true, action: "continueWatching", payload: { Items: [movie] } }
             m.hideHomeTestMovie()
             if arrivesBeforeCutoff then oldTask.response = stale
 
-            m.watching.state.dismissals.task.response = { ok: true, payload: { movie: 0& } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: {} } }
-            m.watching.state.dismissals.task.response = { ok: true }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { movie: 0& } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true })
             if not arrivesBeforeCutoff then oldTask.response = stale
 
-            m.assertEqual(m.watching.state.dismissals.hidden.watching.movie, 0&)
+            m.assertEqual(m.watchingState().dismissals.hidden.watching.movie, 0&)
             m.assertInvalid(m.node.homeState.rows.continueWatching)
             if not arrivesBeforeCutoff then
-                replacement = m.watching.state.tasks.continueWatching
+                replacement = m.watchingState().tasks.continueWatching
                 m.assertFalse(oldTask.isSameNode(replacement))
                 replacement.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
                 m.assertInvalid(m.node.homeState.rows.continueWatching)
@@ -253,31 +252,31 @@ namespace tests
 
         @it("keeps playback newer than the cutoff when the movie refreshes during a hide save")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             m.hideHomeTestMovie()
             playedAt = DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z")
-            m.watching.state.dismissals.task.response = { ok: true, payload: { movie: playedAt } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: {} } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { movie: playedAt } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "another-movie", itemType: "Movie" })
             movie = { Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:01Z" } }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [movie] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
-            m.watching.state.dismissals.task.response = { ok: true }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [movie] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true })
 
-            m.assertEqual(m.watching.state.dismissals.hidden.watching.movie, playedAt)
+            m.assertEqual(m.watchingState().dismissals.hidden.watching.movie, playedAt)
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "movie")
         end function
 
         @it("keeps newer episode playback received during a series hide save")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             episode = { Id: "playing", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:00:00Z" } }
-            m.watching.state.items.continueWatching = [episode]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [episode])
             action = "HideFromContinueWatching"
             origin = {
                 server: "http://server", token: "token", userId: "user", item: episode
@@ -285,43 +284,43 @@ namespace tests
             }
             cutoff = DateTime.FromUtcIsoMilliseconds(episode.UserData.LastPlayedDate)
             m.top.callFunc("handleHomeDismissalSelected", { itemId: episode.Id, action: action }, origin)
-            m.watching.state.dismissals.task.response = { ok: true, payload: { series: cutoff } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: {} } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { series: cutoff } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie" })
             replay = { Id: "playing", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:00:01Z" } }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [replay] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
-            m.watching.state.dismissals.task.response = { ok: true }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [replay] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true })
 
-            m.assertEqual(m.watching.state.dismissals.hidden.watching.series, cutoff)
+            m.assertEqual(m.watchingState().dismissals.hidden.watching.series, cutoff)
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "playing")
         end function
 
         @it("projects a previously hidden movie from Jellyfin data without writing preferences")
         function _()
-            getGlobalAa().holdHomeDismissals = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:01Z" } }]
+            m.node.watchingController.holdDismissalResponse = true
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-08-19T12:00:01Z" } }])
             m.node.watchingController.callFunc("refreshHomeDismissalPreferences")
             hidden = Json.Serialize({ movie: DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z") })
 
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: { hiddenContinueWatching: hidden } } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: { hiddenContinueWatching: hidden } } })
 
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "movie")
-            m.assertTrue(m.watching.state.dismissals.hidden.watching.DoesExist("movie"))
-            m.assertInvalid(m.watching.state.dismissals.task)
-            m.assertInvalid(m.watching.state.dismissals.activity.task)
+            m.assertTrue(m.watchingState().dismissals.hidden.watching.DoesExist("movie"))
+            m.assertInvalid(m.watchingState().dismissals.task)
+            m.assertInvalid(m.watchingState().dismissals.activity.task)
         end function
 
         @it("keeps a Continue Watching hide from leaking through duplicate Next Up in the combined row")
         function _()
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "running", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.items.nextUp = [
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "running", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [
                 { Id: "upcoming", Type: "Episode", SeriesId: "series" }
                 { Id: "another", Type: "Episode", SeriesId: "another-series" }
-            ]
-            m.watching.state.dismissals.hidden.watching.series = 1000&
+            ])
+            m.node.watchingController.callFunc("seedDismissedCutoff", "watching", "series", 1000&)
 
             m.node.watchingController.callFunc("refreshWatchingRows")
 
@@ -332,36 +331,36 @@ namespace tests
 
         @it("reveals Next Up after newer series activity without deleting the hide")
         function _()
-            getGlobalAa().holdHomeDismissals = true
-            m.watching.state.items.nextUp = [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }]
+            m.node.watchingController.holdDismissalResponse = true
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }])
             m.node.watchingController.callFunc("refreshHomeDismissalPreferences")
             hideTime = DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z")
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: { hiddenNextUp: Json.Serialize({ series: hideTime }) } } }
-            activityTask = m.watching.state.dismissals.activity.task
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: { hiddenNextUp: Json.Serialize({ series: hideTime }) } } })
+            activityTask = m.watchingState().dismissals.activity.task
             m.assertEqual(activityTask.request.targets, { series: "Series" })
             m.assertInvalid(m.node.homeState.rows.nextUp)
 
             activityTask.response = { ok: true, payload: { series: hideTime + 1& } }
 
             m.assertEqual(m.node.homeState.rows.nextUp.getChild(0).raw.Id, "upcoming")
-            m.assertEqual(m.watching.state.dismissals.hidden.nextUp.series, hideTime)
-            m.assertInvalid(m.watching.state.dismissals.task)
+            m.assertEqual(m.watchingState().dismissals.hidden.nextUp.series, hideTime)
+            m.assertInvalid(m.watchingState().dismissals.task)
         end function
 
         @it("updates combined menu eligibility without replacing the visible card")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             playing = { Id: "playing", Type: "Episode", SeriesId: "series" }
-            m.watching.state.items.continueWatching = [playing]
-            m.watching.state.items.nextUp = [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.dismissals.hidden.nextUp = { series: 1000& }
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [playing])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedDismissedSection", "nextUp", { series: 1000& })
             controller = m.node.watchingController
             controller.callFunc("refreshWatchingRows")
             original = m.node.homeState.rows.continueWatching
             m.assertEqual(controller.callFunc("getWatchingHideActions", "continueWatching", playing), ["HideFromContinueWatching"])
 
             controller.callFunc("requestHomeDismissalActivity")
-            m.watching.state.dismissals.activity.task.response = { ok: true, payload: { series: 2000& } }
+            m.respondToWatchingTask(m.watchingState().dismissals.activity.task, { ok: true, payload: { series: 2000& } })
 
             m.assertTrue(original.isSameNode(m.node.homeState.rows.continueWatching))
             m.assertEqual(controller.callFunc("getWatchingHideActions", "continueWatching", playing), ["HideFromContinueWatching", "HideFromNextUpAndContinueWatching"])
@@ -372,56 +371,56 @@ namespace tests
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             cutoff = DateTime.FromUtcIsoMilliseconds("2026-08-19T12:00:00Z")
-            m.watching.state.dismissals.hidden.watching.series = cutoff
-            m.watching.state.dismissals.activity.dates.series = cutoff
+            m.node.watchingController.callFunc("seedDismissedCutoff", "watching", "series", cutoff)
+            m.node.watchingController.callFunc("seedWatchingActivityDate", "series", cutoff)
             episode = { Id: "playing", Type: "Episode", SeriesId: "series", UserData: { LastPlayedDate: "2026-08-19T12:00:01Z" } }
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie" })
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [episode] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [episode] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
 
-            activityTask = m.watching.state.dismissals.activity.task
+            activityTask = m.watchingState().dismissals.activity.task
             m.assertEqual(activityTask.request.targets, { series: "Series" })
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "playing")
 
             activityTask.response = { ok: true, payload: {} }
 
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "playing")
-            m.assertEqual(m.watching.state.dismissals.hidden.watching.series, cutoff)
+            m.assertEqual(m.watchingState().dismissals.hidden.watching.series, cutoff)
         end function
 
         @it("reveals a confirmed series before the remaining series finish")
         function _()
-            m.watching.state.items.nextUp = [
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [
                 { Id: "upcoming", Type: "Episode", SeriesId: "series" }
                 { Id: "slow-upcoming", Type: "Episode", SeriesId: "slow-series" }
-            ]
-            m.watching.state.dismissals.hidden.nextUp = { series: 1000&, "slow-series": 1000& }
+            ])
+            m.node.watchingController.callFunc("seedDismissedSection", "nextUp", { series: 1000&, "slow-series": 1000& })
             m.node.watchingController.callFunc("requestHomeDismissalActivity")
-            activityTask = m.watching.state.dismissals.activity.task
+            activityTask = m.watchingState().dismissals.activity.task
             m.assertEqual(activityTask.request.targets, { series: "Series", "slow-series": "Series" })
 
             activityTask.activityResult = { series: 2000& }
 
-            m.assertTrue(activityTask.isSameNode(m.watching.state.dismissals.activity.task))
+            m.assertTrue(activityTask.isSameNode(m.watchingState().dismissals.activity.task))
             m.assertEqual(m.node.homeState.rows.nextUp.getChildCount(), 1)
             m.assertEqual(m.node.homeState.rows.nextUp.getChild(0).raw.Id, "upcoming")
 
             activityTask.response = { ok: true, payload: { series: 2000& } }
 
-            m.assertInvalid(m.watching.state.dismissals.activity.task)
+            m.assertInvalid(m.watchingState().dismissals.activity.task)
             m.assertEqual(m.node.homeState.rows.nextUp.getChildCount(), 1)
         end function
 
         @it("keeps a fresh hide cutoff when the background task repeats an already applied result")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             episode = { Id: "upcoming", Type: "Episode", SeriesId: "series" }
-            m.watching.state.items.nextUp = [episode, { Id: "other", Type: "Episode", SeriesId: "other-series" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [episode, { Id: "other", Type: "Episode", SeriesId: "other-series" }])
             storedHides = { series: 1000&, "other-series": 1000& }
-            m.watching.state.dismissals.hidden.nextUp = storedHides
+            m.node.watchingController.callFunc("seedDismissedSection", "nextUp", storedHides)
             m.node.watchingController.callFunc("requestHomeDismissalActivity")
-            backgroundTask = m.watching.state.dismissals.activity.task
+            backgroundTask = m.watchingState().dismissals.activity.task
             backgroundTask.activityResult = { series: 2000& }
             m.assertEqual(m.node.homeState.rows.nextUp.getChild(0).raw.Id, "upcoming")
             action = "HideFromNextUpAndContinueWatching"
@@ -431,12 +430,12 @@ namespace tests
             }
 
             m.top.callFunc("handleHomeDismissalSelected", { itemId: episode.Id, action: action }, origin)
-            m.watching.state.dismissals.task.response = { ok: true, payload: { series: 3000& } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: { hiddenNextUp: Json.Serialize(storedHides) } } }
-            m.watching.state.dismissals.task.response = { ok: true }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { series: 3000& } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: { hiddenNextUp: Json.Serialize(storedHides) } } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true })
             backgroundTask.response = { ok: true, payload: { series: 2000&, "other-series": 2500& } }
 
-            m.assertEqual(m.watching.state.dismissals.activity.dates.series, 3000&)
+            m.assertEqual(m.watchingState().dismissals.activity.dates.series, 3000&)
             m.assertEqual(m.node.homeState.rows.nextUp.getChildCount(), 1)
             m.assertEqual(m.node.homeState.rows.nextUp.getChild(0).raw.Id, "other")
         end function
@@ -476,7 +475,7 @@ namespace tests
         @it("passes the focused episode still and series logo to Title Actions")
         function _()
             episode = { Id: "episode", Type: "Episode", SeriesId: "series", ImageTags: { Primary: "still" }, ParentLogoItemId: "series", ParentLogoImageTag: "logo" }
-            m.watching.state.items.continueWatching = [episode]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [episode])
             m.node.watchingController.callFunc("refreshWatchingRows")
             'bs:disable-next-line 1140
             focusShelf(0, "episode")
@@ -492,36 +491,36 @@ namespace tests
 
         @it("preserves a hide action when the original card disappears before Options closes")
         function _()
-            getGlobalAa().holdHomeDismissals = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie" }]
+            m.node.watchingController.holdDismissalResponse = true
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie" }])
             m.node.watchingController.callFunc("refreshWatchingRows")
             'bs:disable-next-line 1140
             focusShelf(0, "movie")
             'bs:disable-next-line 1140
             m.assertTrue(openFocusedMediaActions())
             origin = m.top.overlayRequested
-            m.watching.state.items.continueWatching = []
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [])
             m.node.watchingController.callFunc("refreshWatchingRows")
 
             m.top.callFunc("handleHomeDismissalSelected", { itemId: "movie", action: "HideFromContinueWatching" }, origin)
-            m.watching.state.dismissals.task.response = { ok: true, payload: { movie: 1000& } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: {} } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { movie: 1000& } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
 
-            stored = ParseJson(m.watching.state.dismissals.task.request.document.CustomPrefs.hiddenContinueWatching)
-            m.assertEqual(stored.movie, 1000&)
+            stored = ParseJson(m.watchingState().dismissals.task.request.document.CustomPrefs.hiddenContinueWatching)
+            m.assertEqual(stored.movie, 1000)
         end function
 
         @it("does not use an activity response from the previous account")
         function _()
-            m.watching.state.items.nextUp = [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.dismissals.hidden.nextUp.series = 1000&
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "upcoming", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedDismissedCutoff", "nextUp", "series", 1000&)
             m.node.watchingController.callFunc("requestHomeDismissalActivity")
-            activityTask = m.watching.state.dismissals.activity.task
+            activityTask = m.watchingState().dismissals.activity.task
 
             m.top.loadRequest = { server: "http://server", token: "other-token", userId: "other-user" }
             activityTask.response = { ok: true, payload: { series: 2000& } }
 
-            m.assertEqual(m.watching.state.dismissals.activity.dates, {})
+            m.assertEqual(m.watchingState().dismissals.activity.dates, {})
             m.assertInvalid(m.node.homeState.rows.nextUp)
         end function
 
@@ -529,21 +528,21 @@ namespace tests
         function _()
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
-            m.watching.state.dismissals.hidden = { watching: { series: 1000& }, nextUp: { series: 1000& } }
-            m.watching.state.items.nextUp = [{ Id: "old-next", Type: "Episode", SeriesId: "series" }]
+            m.node.watchingController.callFunc("seedDismissedItems", { watching: { series: 1000& }, nextUp: { series: 1000& } })
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "old-next", Type: "Episode", SeriesId: "series" }])
             m.node.watchingController.callFunc("requestHomeDismissalActivity")
-            oldLookup = m.watching.state.dismissals.activity.task
+            oldLookup = m.watchingState().dismissals.activity.task
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie" })
             oldLookup.activityResult = { series: 5000& }
             oldLookup.response = { ok: true, payload: { series: 5000& } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "fresh-next", Type: "Episode", SeriesId: "series" }] } }
-            m.assertInvalid(m.watching.state.dismissals.activity.task)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "playing", Type: "Episode", SeriesId: "series" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "fresh-next", Type: "Episode", SeriesId: "series" }] } })
+            m.assertInvalid(m.watchingState().dismissals.activity.task)
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "playing", Type: "Episode", SeriesId: "series" }] } })
 
-            newLookup = m.watching.state.dismissals.activity.task
+            newLookup = m.watchingState().dismissals.activity.task
             m.assertEqual(newLookup.request.targets, { series: "Series" })
-            m.assertInvalid(m.watching.state.dismissals.activity.dates.series)
+            m.assertInvalid(m.watchingState().dismissals.activity.dates.series)
             newLookup.response = { ok: true, payload: { series: 1001& } }
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "playing")
         end function
@@ -553,31 +552,32 @@ namespace tests
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             episode = { Id: "upcoming", Type: "Episode", SeriesId: "series" }
-            m.watching.state.dismissals.hidden.nextUp.series = 1000&
-            m.watching.state.dismissals.activity.dates.series = 2000&
-            m.watching.state.items.nextUp = [episode]
+            m.node.watchingController.callFunc("seedDismissedCutoff", "nextUp", "series", 1000&)
+            m.node.watchingController.callFunc("seedWatchingActivityDate", "series", 2000&)
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [episode])
             m.node.watchingController.callFunc("refreshWatchingRows")
             m.assertEqual(m.node.homeState.rows.nextUp.getChild(0).raw.Id, "upcoming")
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie" })
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [episode] } }
-            m.watching.state.dismissals.activity.task.activityResult = { series: 0& }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [episode] } })
+            activityTask = m.watchingState().dismissals.activity.task
+            activityTask.activityResult = { series: 0& }
 
             m.assertInvalid(m.node.homeState.rows.nextUp)
         end function
 
         @it("reports a failed save when the same account returns to Home")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             m.stubCall(AppMessage.Show, m.captureStatusMessage)
             m.node.homeState.sync.loaded = true
             m.hideHomeTestMovie()
-            m.watching.state.dismissals.task.response = { ok: true, payload: { movie: 1000& } }
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: {} } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { movie: 1000& } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
 
             m.top.callFunc("deactivate")
-            m.watching.state.dismissals.task.response = { ok: false }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: false })
             m.assertEqual(getGlobalAa().homeStatusCapture.writes, 0)
 
             m.top.callFunc("activate")
@@ -597,8 +597,17 @@ namespace tests
         function sectionTasks() as object
             tasks = {}
             tasks.Append(m.node.tasks)
-            tasks.Append(m.watching.state.tasks)
+            tasks.Append(m.watchingState().tasks)
             return tasks
+        end function
+
+        private function sortedTaskKeys(keys as object) as object
+            normalized = []
+            for each key in keys
+                normalized.Push(LCase(key))
+            end for
+            normalized.Sort()
+            return normalized
         end function
 
         @describe("Home episode artwork")
@@ -701,7 +710,7 @@ namespace tests
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             m.startPermissionRefresh({ canAccessLiveTv: false })
             m.top.settings = { "home-episode-images": "series" }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", ImageTags: { Primary: "still" }, ParentThumbItemId: "series", ParentThumbImageTag: "thumb", ParentLogoItemId: "series", ParentLogoImageTag: "logo" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", ImageTags: { Primary: "still" }, ParentThumbItemId: "series", ParentThumbImageTag: "thumb", ParentLogoItemId: "series", ParentLogoImageTag: "logo" }] } })
             m.assertTrue(Instr(1, m.node.homeState.rows.nextUp.getChild(0).HDPosterUrl, "/series/Images/Thumb") > 0)
         end function
 
@@ -1272,7 +1281,7 @@ namespace tests
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("HomePage", collector)
             m.top.ready = false
-            m.node.homeState.refresh = { blocking: true, pendingCore: {}, messages: [] }
+            m.node.homeState.refresh = { initial: false, blocking: true, ownsSpinner: false, pendingCore: {}, messages: [], messagesSuppressed: false }
 
             'bs:disable-next-line 1140
             finishHomeRefreshIfReady()
@@ -1617,8 +1626,8 @@ namespace tests
 
         @it("filters Next Up items already represented by item id")
         function _()
-            m.watching.state.items.continueWatching = [{ Id: "episode-1", SeriesId: "series-1" }]
-            m.watching.state.items.nextUp = [{ Id: "episode-1" }, { Id: "episode-2", SeriesId: "series-2" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "episode-1", SeriesId: "series-1" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "episode-1" }, { Id: "episode-2", SeriesId: "series-2" }])
 
             items = m.node.watchingController.callFunc("buildWatchingShelfData").nextUp
 
@@ -1628,8 +1637,8 @@ namespace tests
 
         @it("filters Next Up items already represented by series id")
         function _()
-            m.watching.state.items.continueWatching = [{ Id: "episode-1", SeriesId: "series-1" }]
-            m.watching.state.items.nextUp = [{ Id: "episode-2", SeriesId: "series-1" }, { Id: "episode-3", SeriesId: "series-2" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "episode-1", SeriesId: "series-1" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "episode-2", SeriesId: "series-1" }, { Id: "episode-3", SeriesId: "series-2" }])
 
             items = m.node.watchingController.callFunc("buildWatchingShelfData").nextUp
 
@@ -1688,14 +1697,14 @@ namespace tests
         @it("does not complete the active refresh from a stale response")
         function _()
             m.startFocusRefresh(false)
-            staleTask = m.watching.state.tasks.continueWatching
+            staleTask = m.watchingState().tasks.continueWatching
             'bs:disable-next-line 1140
             refreshPlaybackRows(false)
 
             staleTask.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "stale-item" }] } }
 
-            m.assertTrue(m.watching.state.pending.DoesExist("continueWatching"))
-            m.assertInvalid(m.watching.state.items.continueWatching)
+            m.assertTrue(m.watchingState().pending.DoesExist("continueWatching"))
+            m.assertInvalid(m.watchingState().items.continueWatching)
         end function
 
         @it("rejects a task from an earlier account session")
@@ -1780,22 +1789,22 @@ namespace tests
         @it("retains a favorite change when a later response reconstructs Next Up")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", UserData: { IsFavorite: false } }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", UserData: { IsFavorite: false } }] } })
             m.top.callFunc("recordMediaChange", { itemId: "episode", action: "favorite", value: true })
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
 
             m.assertTrue(m.node.homeState.rows.nextUp.getChild(0).raw.UserData.IsFavorite)
-            m.assertTrue(m.watching.state.items.nextUp[0].UserData.IsFavorite)
+            m.assertTrue(m.watchingState().items.nextUp[0].UserData.IsFavorite)
         end function
 
         @it("retains playback progress when Next Up is reconstructed")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", UserData: {} }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", UserData: {} }] } })
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "episode", positionTicks: 120000000 })
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
 
             m.assertEqual(Number.ToInteger(m.node.homeState.rows.nextUp.getChild(0).raw.UserData.PlaybackPositionTicks, -1), 120000000)
         end function
@@ -1806,9 +1815,7 @@ namespace tests
             previous = m.node.tasks.continueListening
             generation = m.node.homeState.queryId
 
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
 
@@ -1817,8 +1824,8 @@ namespace tests
             m.assertTrue(m.node.homeState.refresh.pendingCore.DoesExist("libraries"))
             m.assertTrue(m.node.homeState.refresh.pendingCore.DoesExist("continueListening"))
             m.assertEqual(m.node.tasks.continueListening.request.homeQueryId, generation + 1)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
             m.assertTrue(m.node.homeState.refresh.blocking)
 
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [] } }
@@ -1834,9 +1841,7 @@ namespace tests
             m.finishOtherHomeRows()
             row = m.node.homeState.rows.continueWatching
 
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
 
@@ -1858,9 +1863,7 @@ namespace tests
             'bs:disable-next-line 1001
             m.stubCall(runLatestMediaTasks, m.captureLatestRestart)
 
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
 
@@ -1883,9 +1886,7 @@ namespace tests
             m.node.homeState.latestLibraries = { movies: { id: "movies", name: "Movies", collectionType: "movies" }, completed: { id: "completed", name: "Completed", collectionType: "movies" } }
             m.node.homeState.rowOrder.Push("latest:movies")
 
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
             m.assertEqual(m.node.homeState.latestTasks.Count(), 1)
@@ -1903,15 +1904,11 @@ namespace tests
         @it("repeated playback refreshes retain unfinished core work without duplicate tasks")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
             previous = m.node.tasks.libraries
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
 
@@ -1926,9 +1923,7 @@ namespace tests
         function _()
             m.stubCall(AppMessage.Show, m.captureStatusMessage)
             m.startFocusRefresh(false)
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
             for each action in ["libraries", "continueWatching", "nextUp"]
@@ -1946,9 +1941,7 @@ namespace tests
         function _()
             m.startFocusRefresh(false)
             previous = m.node.tasks.continueListening
-            m.watching.state.sync.revision++
-            HomeRefresh.Require(m.watching.state.sync, "continueWatching")
-            HomeRefresh.Require(m.watching.state.sync, "nextUp")
+            m.node.watchingController.callFunc("advanceWatchingTestRevision")
             'bs:disable-next-line 1140
             refreshPlaybackRows(true)
 
@@ -1979,8 +1972,8 @@ namespace tests
             Spinner.Show(0)
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", positionTicks: 120000000 })
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
 
             m.assertEqual(m.top.getScene().findNode("loadingSpinner").control, "start")
         end function
@@ -2004,7 +1997,7 @@ namespace tests
             panel = m.focusTestSurface.findNode("tvPanel")
             m.assertTrue(panel.isInFocusChain())
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
             m.assertTrue(panel.isInFocusChain())
 
             m.finishOtherHomeRows()
@@ -2055,7 +2048,7 @@ namespace tests
         function _()
             m.startFocusRefresh(false)
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
 
             m.assertTrue(m.top.hasFocus())
             m.assertFalse(m.node.homeState.shelfNodes[0].isInFocusChain())
@@ -2064,7 +2057,7 @@ namespace tests
 
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [m.createLibrary("collections", "boxsets")] } }
             m.node.tasks.continueListening.response = { ok: true, action: "continueListening", payload: { Items: [] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
 
             m.assertTrue(m.top.ready)
             m.assertEqual(m.node.homeState.focusedShelfIndex, 0)
@@ -2084,9 +2077,9 @@ namespace tests
             m.assertFalse(m.top.ready)
             m.assertFalse(m.node.homeState.sync.loaded)
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
             m.node.tasks.continueListening.response = { ok: true, action: "continueListening", payload: { Items: [] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
 
             m.assertTrue(m.top.ready)
             m.assertTrue(m.node.homeState.shelfNodes[0].isInFocusChain())
@@ -2219,9 +2212,9 @@ namespace tests
         function _()
             m.stubCall(AppMessage.Show, m.captureStatusMessage)
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
             m.node.tasks.continueListening.response = { ok: true, action: "continueListening", payload: { Items: [] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
 
             m.node.tasks.libraries.response = { ok: false, action: "libraries", failureKind: "timeout" }
 
@@ -2250,7 +2243,7 @@ namespace tests
         @it("does not navigate into partial startup shelves")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [m.createLibrary("collections", "boxsets")] } }
 
             'bs:disable-next-line 1140
@@ -2391,7 +2384,7 @@ namespace tests
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             m.node.homeState.request.permissions = { canAccessLiveTv: false }
-            if m.watching.state.layout.combined then m.top.settings = { "combine-continue-watching-next-up": "on" }
+            if m.watchingState().layout.combined then m.top.settings = { "combine-continue-watching-next-up": "on" }
             'bs:disable-next-line 1140
             refreshHomeData(blocking)
             if blocking = false then m.top.callFunc("focusHome")
@@ -2528,8 +2521,8 @@ namespace tests
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             m.startPermissionRefresh({ canAccessLiveTv: false })
-            m.watching.state.tasks.continueWatching.response = { ok: false, action: "continueWatching", failureKind: "accessDenied" }
-            m.watching.state.tasks.nextUp.response = { ok: false, action: "nextUp", failureKind: "timeout" }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: false, action: "continueWatching", failureKind: "accessDenied" })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: false, action: "nextUp", failureKind: "timeout" })
             m.assertEqual(getGlobalAa().homeStatusCapture.writes, 0)
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [] } }
             m.node.tasks.continueListening.response = { ok: true, action: "continueListening", payload: { Items: [] } }
@@ -2547,11 +2540,11 @@ namespace tests
             'bs:disable-next-line 1001
             m.stubCall(runHomeTask, m.createControlledHomeTask)
             m.startPermissionRefresh({ canAccessLiveTv: false })
-            m.watching.state.tasks.nextUp.response = { ok: false, action: "nextUp", failureKind: "timeout" }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: false, action: "nextUp", failureKind: "timeout" })
 
             m.top.callFunc("suppressRefreshMessages")
             m.node.tasks.continueListening.response = { ok: false, action: "continueListening", failureKind: "timeout" }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Name: "Fixture", Type: "Movie", ImageTags: {} }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Name: "Fixture", Type: "Movie", ImageTags: {} }] } })
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [] } }
 
             m.assertTrue(m.top.ready)
@@ -2586,7 +2579,7 @@ namespace tests
             m.top.callFunc("suppressRefreshMessages")
 
             m.startPermissionRefresh({ canAccessLiveTv: false })
-            m.watching.state.tasks.continueWatching.response = { ok: false, action: "continueWatching", failureKind: "timeout" }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: false, action: "continueWatching", failureKind: "timeout" })
             for each action in ["nextUp", "continueListening", "libraries"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -2914,6 +2907,21 @@ namespace tests
             m.assertEqual(m.node.homeState.sectionItems["latest:movies"][0].Id, "other-movie")
         end function
 
+        @it("refreshes episode counts after a completion reported as progress")
+        function _()
+            m.top.visible = true
+            originalRefresh = m.node.episodeCountRefresh
+            m.node.episodeCountRefresh = { request: invalid }
+            'bs:disable-next-line 1140
+            addRow("latest:tv", "TV", [{ Id: "series", Type: "Series" }])
+
+            m.top.callFunc("recordMediaChange", { itemId: "episode", itemType: "Episode", action: "progress", isFinished: true })
+
+            countRequest = m.node.episodeCountRefresh.request
+            m.node.episodeCountRefresh = originalRefresh
+            m.assertNotInvalid(countRequest)
+        end function
+
         @it("invalidates a grouped TV shelf after progress changes an unlisted episode")
         function _()
             m.top.callFunc("deactivate")
@@ -2961,20 +2969,20 @@ namespace tests
             m.assertTrue(m.node.homeState.sectionItems["latest:movies"][0].UserData.Played)
             m.assertTrue(m.node.homeState.rows["latest:movies"].getChild(0).raw.UserData.Played)
             m.assertTrue(m.node.homeState.rows.continueWatching.getChild(0).raw.UserData.Played)
-            m.assertTrue(HomeRefresh.NeedsRefresh(m.watching.state.sync, "nextUp", true))
+            m.assertTrue(HomeRefresh.NeedsRefresh(m.watchingState().sync, "nextUp", true))
         end function
 
         @it("a departing refresh cannot acknowledge a subsequent mutation")
         function _()
             m.startFocusRefresh(true)
-            captured = m.watching.state.tasks.continueWatching.request.homeRevision
+            captured = m.watchingState().tasks.continueWatching.request.homeRevision
             m.top.callFunc("deactivate")
             m.top.callFunc("recordMediaChange", { itemId: "movie", action: "watched", value: true })
 
             m.finishOtherHomeRows()
 
-            m.assertEqual(m.watching.state.sync.applied.continueWatching, captured)
-            m.assertTrue(HomeRefresh.NeedsRefresh(m.watching.state.sync, "continueWatching", true))
+            m.assertEqual(m.watchingState().sync.applied.continueWatching, captured)
+            m.assertTrue(HomeRefresh.NeedsRefresh(m.watchingState().sync, "continueWatching", true))
             m.assertFalse(m.top.visible)
         end function
 
@@ -2983,7 +2991,7 @@ namespace tests
             m.startFocusRefresh(false)
             m.top.callFunc("recordMediaChange", { itemId: "episode", action: "favorite", value: true })
 
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", UserData: { IsFavorite: false } }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "episode", Type: "Episode", UserData: { IsFavorite: false } }] } })
 
             m.assertTrue(m.node.homeState.rows.nextUp.getChild(0).raw.UserData.IsFavorite)
         end function
@@ -2992,7 +3000,7 @@ namespace tests
         function _()
             m.startFocusRefresh(true)
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
 
             m.assertEqual(m.top.getScene().findNode("loadingSpinner").control, "start")
             m.assertFalse(m.top.visible)
@@ -3009,14 +3017,14 @@ namespace tests
             m.top.callFunc("deactivate")
             m.top.callFunc("recordMediaChange", { itemId: "movie", action: "watched", value: true })
             m.top.callFunc("activate")
-            failedTask = m.watching.state.tasks.continueWatching
+            failedTask = m.watchingState().tasks.continueWatching
 
             failedTask.response = { ok: false, action: "continueWatching" }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
 
-            m.assertTrue(m.watching.state.tasks.continueWatching.isSameNode(failedTask))
+            m.assertTrue(m.watchingState().tasks.continueWatching.isSameNode(failedTask))
             m.assertTrue(m.node.homeState.rows.DoesExist("continueWatching"))
-            m.assertTrue(HomeRefresh.NeedsRefresh(m.watching.state.sync, "continueWatching", true))
+            m.assertTrue(HomeRefresh.NeedsRefresh(m.watchingState().sync, "continueWatching", true))
         end function
 
         @it("retries a failed section on the next activation")
@@ -3025,8 +3033,8 @@ namespace tests
             m.startFocusRefresh(false)
             m.node.tasks.continueListening.response = { ok: false, action: "continueListening" }
             failedTask = m.node.tasks.continueListening
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [] } }
 
             m.top.callFunc("activate")
@@ -3042,8 +3050,8 @@ namespace tests
             m.top.callFunc("recordMediaChange", { itemId: "book", itemType: "AudioBook", action: "progress", positionTicks: 120000000 })
 
             m.assertTrue(m.node.homeState.sync.required.DoesExist("continueListening"))
-            m.assertFalse(m.watching.state.sync.required.DoesExist("continueWatching"))
-            m.assertFalse(m.watching.state.sync.required.DoesExist("nextUp"))
+            m.assertFalse(m.watchingState().sync.required.DoesExist("continueWatching"))
+            m.assertFalse(m.watchingState().sync.required.DoesExist("nextUp"))
         end function
 
         @it("settling an older audio report does not replay its progress over a newer stop")
@@ -3071,7 +3079,7 @@ namespace tests
             items = reconcileHomeSnapshot([{ Id: "movie", Type: "Movie", UserData: {} }], revision)
 
             m.assertEqual(Number.ToInteger(items[0].UserData.PlaybackPositionTicks, 0), 200000000)
-            m.assertFalse(items[0].UserData.Played)
+            m.assertTrue(items[0].UserData.Played)
         end function
 
         @it("ignores media changes from another account")
@@ -3108,10 +3116,10 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["libraries", "continueWatching", "continueListening", "nextUp"]
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
-            m.watching.state.items.nextUp = [{ Id: "next", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.items.recentPlayedEpisodes = [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "next", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "recentPlayedEpisodes", [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }])
             m.node.watchingController.callFunc("refreshWatchingRows")
 
             row = m.node.homeState.rows.continueWatching
@@ -3119,7 +3127,7 @@ namespace tests
             m.assertEqual(row.getChild(0).raw.Id, "next")
             m.assertEqual(row.getChild(1).raw.Id, "movie")
             m.assertFalse(m.node.homeState.rows.DoesExist("nextUp"))
-            m.assertEqual(m.watching.state.items.continueWatching.Count(), 1)
+            m.assertEqual(m.watchingState().items.continueWatching.Count(), 1)
         end function
 
         @it("restores separate rows when combining is disabled")
@@ -3127,12 +3135,12 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["libraries", "continueWatching", "continueListening", "nextUp"]
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
-            m.watching.state.items.nextUp = [{ Id: "next", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.items.recentPlayedEpisodes = [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "next", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "recentPlayedEpisodes", [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }])
             m.node.watchingController.callFunc("refreshWatchingRows")
-            m.watching.state.layout.combined = false
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", false)
 
             m.node.watchingController.callFunc("refreshWatchingRows")
 
@@ -3145,7 +3153,7 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["libraries", "continueWatching", "continueListening", "nextUp"]
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.node.watchingController.callFunc("refreshWatchingRows")
 
             m.assertFalse(m.node.homeState.rows.DoesExist("continueWatching"))
@@ -3157,15 +3165,15 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["libraries", "continueWatching", "continueListening", "nextUp"]
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
-            m.watching.state.items.nextUp = [{ Id: "next", Type: "Episode", SeriesId: "series" }]
-            m.watching.state.items.recentPlayedEpisodes = [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
-            m.watching.state.layout.combined = false
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "next", Type: "Episode", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "recentPlayedEpisodes", [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }])
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", false)
             m.node.watchingController.callFunc("refreshWatchingRows")
             'bs:disable-next-line 1140
             focusShelf(1, "next")
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
 
             m.node.watchingController.callFunc("refreshWatchingRows")
 
@@ -3178,16 +3186,16 @@ namespace tests
 
         @it("projects responses arriving recentPlayedEpisodes, nextUp, continueWatching")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             payloads = {
                 continueWatching: [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
                 nextUp: [{ Id: "episode", Type: "Episode", SeriesId: "series" }]
                 recentPlayedEpisodes: [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
             }
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: payloads.recentPlayedEpisodes } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: payloads.nextUp } }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: payloads.continueWatching } }
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: payloads.recentPlayedEpisodes } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: payloads.nextUp } })
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: payloads.continueWatching } })
 
             row = m.node.homeState.rows.continueWatching
             m.assertEqual(row.getChild(0).raw.Id, "episode")
@@ -3197,16 +3205,16 @@ namespace tests
 
         @it("projects responses arriving continueWatching, nextUp, recentPlayedEpisodes")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             payloads = {
                 continueWatching: [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
                 nextUp: [{ Id: "episode", Type: "Episode", SeriesId: "series" }]
                 recentPlayedEpisodes: [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
             }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: payloads.continueWatching } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: payloads.nextUp } }
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: payloads.recentPlayedEpisodes } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: payloads.continueWatching } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: payloads.nextUp } })
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: payloads.recentPlayedEpisodes } })
 
             row = m.node.homeState.rows.continueWatching
             m.assertEqual(row.getChild(0).raw.Id, "episode")
@@ -3216,16 +3224,16 @@ namespace tests
 
         @it("projects responses arriving nextUp, recentPlayedEpisodes, continueWatching")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             payloads = {
                 continueWatching: [{ Id: "movie", Type: "Movie", UserData: { LastPlayedDate: "2026-11-10T12:00:00Z" } }]
                 nextUp: [{ Id: "episode", Type: "Episode", SeriesId: "series" }]
                 recentPlayedEpisodes: [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
             }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: payloads.nextUp } }
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: payloads.recentPlayedEpisodes } }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: payloads.continueWatching } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: payloads.nextUp } })
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: payloads.recentPlayedEpisodes } })
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: payloads.continueWatching } })
 
             row = m.node.homeState.rows.continueWatching
             m.assertEqual(row.getChild(0).raw.Id, "episode")
@@ -3242,30 +3250,30 @@ namespace tests
         @it("finishes with retained history after a history failure")
         function _()
             m.stubCall(AppMessage.Show, m.captureStatusMessage)
-            m.watching.state.layout.combined = true
-            m.watching.state.items.recentPlayedEpisodes = [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }]
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "recentPlayedEpisodes", [{ SeriesId: "series", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }])
             m.startFocusRefresh(false)
             m.finishOtherHomeRows()
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: false, action: "recentPlayedEpisodes", failureKind: "timeout" }
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: false, action: "recentPlayedEpisodes", failureKind: "timeout" })
 
             m.assertTrue(m.top.ready)
-            m.assertEqual(m.watching.state.items.recentPlayedEpisodes.Count(), 1)
+            m.assertEqual(m.watchingState().items.recentPlayedEpisodes.Count(), 1)
             m.assertEqual(getGlobalAa().homeStatusCapture.writes, 1)
         end function
 
         @it("cancels history and ignores its late result when disabled")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
-            oldTask = m.watching.state.tasks.recentPlayedEpisodes
+            oldTask = m.watchingState().tasks.recentPlayedEpisodes
             m.top.settings = { "combine-continue-watching-next-up": "off" }
             'bs:disable-next-line 1140
             onSettingsChanged()
             oldTask.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [{ SeriesId: "stale" }] } }
 
-            m.assertFalse(m.watching.state.pending.DoesExist("recentPlayedEpisodes"))
-            m.assertFalse(m.watching.state.sync.required.DoesExist("recentPlayedEpisodes"))
-            m.assertInvalid(m.watching.state.items.recentPlayedEpisodes)
+            m.assertFalse(m.watchingState().pending.DoesExist("recentPlayedEpisodes"))
+            m.assertFalse(m.watchingState().sync.required.DoesExist("recentPlayedEpisodes"))
+            m.assertInvalid(m.watchingState().items.recentPlayedEpisodes)
             m.assertInvalid(oldTask.getParent())
         end function
 
@@ -3277,52 +3285,52 @@ namespace tests
             'bs:disable-next-line 1140
             onSettingsChanged()
 
-            m.assertTrue(m.watching.state.pending.DoesExist("recentPlayedEpisodes"))
+            m.assertTrue(m.watchingState().pending.DoesExist("recentPlayedEpisodes"))
             m.assertEqual(m.node.homeState.rows.continueWatching.title, "Continue Watching & Next Up")
         end function
 
         @it("clears history when session context changes")
         function _()
-            m.watching.state.items.recentPlayedEpisodes = [{ SeriesId: "old-account" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "recentPlayedEpisodes", [{ SeriesId: "old-account" }])
             m.top.loadRequest = { server: "http://other", token: "token", userId: "other" }
 
-            m.assertInvalid(m.watching.state.items.recentPlayedEpisodes)
+            m.assertInvalid(m.watchingState().items.recentPlayedEpisodes)
         end function
 
         @it("rejects a superseded history response after refresh restart")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
-            oldTask = m.watching.state.tasks.recentPlayedEpisodes
+            oldTask = m.watchingState().tasks.recentPlayedEpisodes
             'bs:disable-next-line 1140
             refreshPlaybackRows(false)
             oldTask.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [{ SeriesId: "stale" }] } }
 
-            m.assertInvalid(m.watching.state.items.recentPlayedEpisodes)
-            m.assertFalse(m.watching.state.tasks.recentPlayedEpisodes.isSameNode(oldTask))
+            m.assertInvalid(m.watchingState().items.recentPlayedEpisodes)
+            m.assertFalse(m.watchingState().tasks.recentPlayedEpisodes.isSameNode(oldTask))
         end function
 
         @it("refreshes history after video progress changes")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             m.finishOtherHomeRows()
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } }
-            oldTask = m.watching.state.tasks.recentPlayedEpisodes
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } })
+            oldTask = m.watchingState().tasks.recentPlayedEpisodes
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie", positionTicks: 120000000 })
 
-            m.assertFalse(m.watching.state.tasks.recentPlayedEpisodes.isSameNode(oldTask))
-            m.assertTrue(m.watching.state.pending.DoesExist("recentPlayedEpisodes"))
+            m.assertFalse(m.watchingState().tasks.recentPlayedEpisodes.isSameNode(oldTask))
+            m.assertTrue(m.watchingState().pending.DoesExist("recentPlayedEpisodes"))
         end function
 
         @it("keeps Settings focused while combined responses arrive")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             m.openFocusTestSettings()
             m.finishOtherHomeRows()
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } })
 
             m.assertTrue(m.focusTestSurface.findNode("tvPanel").isInFocusChain())
             m.assertTrue(m.top.ready)
@@ -3330,14 +3338,14 @@ namespace tests
 
         @it("advances from a finished episode to Next Up")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             m.finishOtherHomeRows()
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } })
             m.top.callFunc("recordMediaChange", { action: "watched", itemId: "finished", itemType: "Episode", value: true })
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode", SeriesId: "s" }] } }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [{ SeriesId: "s", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode", SeriesId: "s" }] } })
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: [{ SeriesId: "s", UserData: { LastPlayedDate: "2026-11-11T12:00:00Z" } }] } })
 
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "next")
         end function
@@ -3345,10 +3353,10 @@ namespace tests
         @it("keeps a usable combined row when history has never loaded")
         function _()
             m.stubCall(AppMessage.Show, m.captureStatusMessage)
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             m.finishOtherHomeRows()
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: false, action: "recentPlayedEpisodes", failureKind: "timeout" }
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: false, action: "recentPlayedEpisodes", failureKind: "timeout" })
 
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "movie")
             m.assertTrue(m.top.ready)
@@ -3356,35 +3364,35 @@ namespace tests
 
         @it("does not refresh history for favorite-only changes")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
             m.finishOtherHomeRows()
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } }
-            oldTask = m.watching.state.tasks.recentPlayedEpisodes
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } })
+            oldTask = m.watchingState().tasks.recentPlayedEpisodes
 
             m.top.callFunc("recordMediaChange", { action: "favorite", itemId: "movie", itemType: "Movie", value: true })
 
-            m.assertTrue(m.watching.state.tasks.recentPlayedEpisodes.isSameNode(oldTask))
-            m.assertFalse(m.watching.state.pending.DoesExist("recentPlayedEpisodes"))
+            m.assertTrue(m.watchingState().tasks.recentPlayedEpisodes.isSameNode(oldTask))
+            m.assertFalse(m.watchingState().pending.DoesExist("recentPlayedEpisodes"))
         end function
 
         @it("does not let an older history request acknowledge newer progress")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             m.startFocusRefresh(false)
-            oldTask = m.watching.state.tasks.recentPlayedEpisodes
+            oldTask = m.watchingState().tasks.recentPlayedEpisodes
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie", positionTicks: 120000000 })
-            required = m.watching.state.sync.required.recentPlayedEpisodes
+            required = m.watchingState().sync.required.recentPlayedEpisodes
 
             oldTask.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } }
 
-            m.assertTrue(m.watching.state.sync.applied.recentPlayedEpisodes < required)
+            m.assertTrue(m.watchingState().sync.applied.recentPlayedEpisodes < required)
 
             ' Initial refresh starts follow-up requests after its other core responses settle.
             m.finishOtherHomeRows()
 
-            m.assertFalse(m.watching.state.tasks.recentPlayedEpisodes.isSameNode(oldTask))
-            m.assertEqual(m.watching.state.tasks.recentPlayedEpisodes.request.homeRevision, required)
+            m.assertFalse(m.watchingState().tasks.recentPlayedEpisodes.isSameNode(oldTask))
+            m.assertEqual(m.watchingState().tasks.recentPlayedEpisodes.request.homeRevision, required)
         end function
 
         @it("returns selection to Next Up when splitting the combined shelf")
@@ -3392,13 +3400,13 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["continueWatching", "nextUp"]
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie" }]
-            m.watching.state.items.nextUp = [{ Id: "next", Type: "Episode" }]
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "next", Type: "Episode" }])
             m.node.watchingController.callFunc("refreshWatchingRows")
             'bs:disable-next-line 1140
             focusShelf(0, "next")
-            m.watching.state.layout.combined = false
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", false)
 
             m.node.watchingController.callFunc("refreshWatchingRows")
 
@@ -3409,13 +3417,13 @@ namespace tests
 
         @it("keeps My Media startup focus when combined video data arrives first")
         function _()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
             'bs:disable-next-line 1001
             m.stubCall(runLatestMediaTasks, m.createControlledLatestTasks)
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } }
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [] } }
-            m.watching.state.tasks.recentPlayedEpisodes.response = { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "movie", Type: "Movie" }] } })
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [] } })
+            m.respondToWatchingTask(m.watchingState().tasks.recentPlayedEpisodes, { ok: true, action: "recentPlayedEpisodes", payload: { Items: [] } })
             m.node.tasks.continueListening.response = { ok: true, action: "continueListening", payload: { Items: [] } }
             m.node.tasks.libraries.response = { ok: true, action: "libraries", payload: { Items: [m.createLibrary("movies", "movies")] } }
             for each task in m.node.homeState.latestTasks
@@ -3431,8 +3439,8 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["continueWatching", "nextUp"]
-            m.watching.state.layout.combined = true
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie", UserData: { PlaybackPositionTicks: 120000000 } }]
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie", UserData: { PlaybackPositionTicks: 120000000 } }])
             m.node.watchingController.callFunc("refreshWatchingRows")
             'bs:disable-next-line 1140
             focusShelf(0, "movie")
@@ -3450,7 +3458,7 @@ namespace tests
         @it("keeps a newer selection after exit cancellation restores the native control directly")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
             for each action in ["libraries", "continueListening", "nextUp"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -3462,7 +3470,7 @@ namespace tests
             m.top.getScene().appendChild(m.focusTestSurface)
             m.focusTestSurface.callFunc("openConfirmation")
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "a", itemType: "Movie", positionTicks: 10000000 })
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode" }] } })
 
             m.assertEqual(m.node.homeState.focus.returnTarget.itemId, "a")
             m.assertTrue(m.focusTestSurface.isInFocusChain())
@@ -3472,7 +3480,7 @@ namespace tests
             returnControl.setFocus(true)
             returnControl.jumpToRowItem = [0, 1]
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
 
             m.assertTrue(shelf.isInFocusChain())
             m.assertEqual(shelf.callFunc("getFocusedItem").Id, "b")
@@ -3482,7 +3490,7 @@ namespace tests
         @it("preserves Continue Watching nodes and selection when only Next Up responds")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
             for each action in ["libraries", "continueListening", "nextUp"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -3494,7 +3502,7 @@ namespace tests
             'bs:disable-next-line 1140
             focusShelf(0, "b")
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "a", itemType: "Movie", positionTicks: 10000000 })
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode" }] } })
 
             m.assertTrue(shelf.isSameNode(m.node.homeState.shelfNodes[0]))
             m.assertTrue(row.isSameNode(shelf.rowContent))
@@ -3505,7 +3513,7 @@ namespace tests
         @it("refilters Next Up after Continue Watching gains a matching series")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
             for each action in ["libraries", "continueListening", "nextUp"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -3513,10 +3521,10 @@ namespace tests
             focusShelf(0, "a")
             shelf = m.node.homeState.shelfNodes[0]
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "a", itemType: "Movie", positionTicks: 10000000 })
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode", SeriesId: "series" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode", SeriesId: "series" }] } })
             m.assertTrue(m.node.homeState.rows.DoesExist("nextUp"))
 
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "resume", Type: "Episode", SeriesId: "series" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "resume", Type: "Episode", SeriesId: "series" }] } })
 
             m.assertFalse(m.node.homeState.rows.DoesExist("nextUp"))
             m.assertEqual(m.node.homeState.rows.continueWatching.getChild(0).raw.Id, "resume")
@@ -3525,7 +3533,7 @@ namespace tests
         @it("defers merged selection while Settings owns focus and consumes it on return")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
             for each action in ["libraries", "continueListening", "nextUp"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -3533,11 +3541,11 @@ namespace tests
             focusShelf(0, "a")
             shelf = m.node.homeState.shelfNodes[0]
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "a", itemType: "Movie", positionTicks: 10000000 })
-            m.watching.state.tasks.nextUp.response = { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.nextUp, { ok: true, action: "nextUp", payload: { Items: [{ Id: "next", Type: "Episode" }] } })
             'bs:disable-next-line 1140
             focusShelf(1, "next")
             m.openFocusTestSettings()
-            m.watching.state.layout.combined = true
+            m.node.watchingController.callFunc("setWatchingFixtureCombined", true)
 
             m.node.watchingController.callFunc("refreshWatchingRows")
 
@@ -3551,7 +3559,7 @@ namespace tests
         @it("falls back to the nearest item when a deferred item disappears")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
             for each action in ["libraries", "continueListening", "nextUp"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -3562,7 +3570,7 @@ namespace tests
             focusShelf(0, "b")
             m.openFocusTestSettings()
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "a", itemType: "Movie", positionTicks: 10000000 })
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }] } })
             m.assertTrue(m.focusTestSurface.isInFocusChain())
 
             m.top.callFunc("focusHome")
@@ -3574,7 +3582,7 @@ namespace tests
         @it("preserves a return target when an open playback overlay prevents restoration")
         function _()
             m.startFocusRefresh(false)
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [{ Id: "a", Type: "Movie" }, { Id: "b", Type: "Movie" }] } })
             for each action in ["libraries", "continueListening", "nextUp"]
                 m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: [] } }
             end for
@@ -3594,8 +3602,8 @@ namespace tests
             'bs:disable-next-line 1140
             clearRows()
             m.node.homeState.rowOrder = ["continueWatching", "nextUp"]
-            m.watching.state.items.continueWatching = [{ Id: "movie", Type: "Movie" }]
-            m.watching.state.items.nextUp = [{ Id: "next", Type: "Episode" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "movie", Type: "Movie" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "next", Type: "Episode" }])
             m.node.watchingController.callFunc("refreshWatchingRows")
             resumeRow = m.node.homeState.rows.continueWatching
             nextRow = m.node.homeState.rows.nextUp
@@ -3632,18 +3640,18 @@ namespace tests
 
         @it("keeps the watching-only startup spinner until hide preferences settle")
         function _()
-            getGlobalAa().holdHomeDismissals = true
+            m.node.watchingController.holdDismissalResponse = true
             m.startLayoutRefresh()
             preferences = m.emptyLayout()
             preferences.homesection0 = "resume"
             m.node.tasks.homePreferences.response = { ok: true, payload: { CustomPrefs: preferences } }
             movie = { Id: "movie", Type: "Movie" }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [movie] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [movie] } })
 
             spinnerNode = m.top.getScene().findNode("loadingSpinner")
             m.assertEqual(spinnerNode.control, "start")
             m.assertFalse(m.top.ready)
-            m.watching.state.dismissals.task.response = { ok: true, payload: { CustomPrefs: { hiddenContinueWatching: Json.Serialize({ movie: 0& }) } } }
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: { hiddenContinueWatching: Json.Serialize({ movie: 0& }) } } })
 
             m.assertInvalid(m.node.homeState.rows.continueWatching)
             m.assertEqual(spinnerNode.control, "stop")
@@ -3699,8 +3707,8 @@ namespace tests
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie", positionTicks: 100 })
 
             m.assertEqual(m.sectionTasks().Count(), 0)
-            m.assertFalse(m.watching.state.sync.required.DoesExist("continueWatching"))
-            m.assertFalse(m.watching.state.sync.required.DoesExist("nextUp"))
+            m.assertFalse(m.watchingState().sync.required.DoesExist("continueWatching"))
+            m.assertFalse(m.watchingState().sync.required.DoesExist("nextUp"))
         end function
 
         @it("does not revive hidden listening after audio report settlement")
@@ -3722,8 +3730,8 @@ namespace tests
             'bs:disable-next-line 1140
             resolveHomeLayout()
             m.node.watchingController.callFunc("setWatchingLayout", m.node.homeState.layout.resolved)
-            m.watching.state.items.continueWatching = [{ Id: "old", SeriesId: "series" }]
-            m.watching.state.items.nextUp = [{ Id: "next", SeriesId: "series" }]
+            m.node.watchingController.callFunc("seedWatchingItems", "continueWatching", [{ Id: "old", SeriesId: "series" }])
+            m.node.watchingController.callFunc("seedWatchingItems", "nextUp", [{ Id: "next", SeriesId: "series" }])
 
             items = m.node.watchingController.callFunc("buildWatchingShelfData").nextUp
 
@@ -3741,7 +3749,7 @@ namespace tests
             m.top.settings = { "combine-continue-watching-next-up": "on" }
 
             m.assertEqual(m.top.settings["combine-continue-watching-next-up"], "on")
-            m.assertFalse(m.watching.state.layout.combined)
+            m.assertFalse(m.watchingState().layout.combined)
             m.assertFalse(m.sectionTasks().DoesExist("recentPlayedEpisodes"))
         end function
 
@@ -3844,10 +3852,7 @@ namespace tests
             m.top.settings = { "combine-continue-watching-next-up": setting }
             m.node.tasks.homePreferences.response = { ok: true, payload: { CustomPrefs: preferences } }
             label = Strings.Join(wire, ",") + "; combine=" + setting
-            actualRequests = m.sectionTasks().Keys()
-            actualRequests.Sort()
-            expectedRequests.Sort()
-            m.assertEqual(actualRequests, expectedRequests, label)
+            m.assertEqual(m.sortedTaskKeys(m.sectionTasks().Keys()), m.sortedTaskKeys(expectedRequests), label)
             payloads = {
                 continueWatching: [{ Id: "movie", Type: "Movie", ImageTags: {} }]
                 nextUp: [{ Id: "episode", Type: "Episode", SeriesId: "series", ImageTags: {} }]
@@ -3855,8 +3860,8 @@ namespace tests
                 recentPlayedEpisodes: []
             }
 
-            for each action in actualRequests
-                m.sectionTasks()[action].response = { ok: true, action: action, payload: { Items: payloads[action] } }
+            for each action in expectedRequests
+                m.respondToWatchingTask(m.sectionTasks()[action], { ok: true, action: action, payload: { Items: payloads[action] } })
             end for
 
             rendered = []
@@ -3970,13 +3975,13 @@ namespace tests
             preferences.homesection0 = "resume"
             m.top.settings = { "combine-continue-watching-next-up": "on" }
             m.node.tasks.homePreferences.response = { ok: true, payload: { CustomPrefs: preferences } }
-            m.watching.state.tasks.continueWatching.response = { ok: true, action: "continueWatching", payload: { Items: [] } }
+            m.respondToWatchingTask(m.watchingState().tasks.continueWatching, { ok: true, action: "continueWatching", payload: { Items: [] } })
 
             m.top.callFunc("recordMediaChange", { action: "progress", itemId: "movie", itemType: "Movie", positionTicks: 100 })
 
-            m.assertEqual(m.sectionTasks().Keys(), ["continueWatching"])
-            m.assertFalse(m.watching.state.sync.required.DoesExist("recentPlayedEpisodes"))
-            m.assertFalse(m.watching.state.sync.required.DoesExist("nextUp"))
+            m.assertEqual(m.sortedTaskKeys(m.sectionTasks().Keys()), ["continuewatching"])
+            m.assertFalse(m.watchingState().sync.required.DoesExist("recentPlayedEpisodes"))
+            m.assertFalse(m.watchingState().sync.required.DoesExist("nextUp"))
         end function
 
         function startLayoutRefresh()

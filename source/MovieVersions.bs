@@ -1,6 +1,7 @@
 import "pkg:/source/String.bs"
 import "pkg:/source/PlaybackRequest.bs"
 import "pkg:/source/MediaItem.bs"
+import "pkg:/source/PlaybackProgress.bs"
 
 namespace MovieVersions
 
@@ -19,7 +20,13 @@ namespace MovieVersions
             sources.Push(source)
         end for
         if sources.Count() < 2 then return invalid
-        context = { itemId: Strings.ToString(item.Id), selectedSourceId: Strings.ToString(sources[0].Id), sources: sources, details: {} }
+        context = {
+            itemId: Strings.ToString(item.Id)
+            selectedSourceId: Strings.ToString(sources[0].Id)
+            catalogPlayed: item.UserData <> invalid and item.UserData.Played = true
+            sources: sources
+            details: {}
+        }
         for each source in sources
             if Strings.ToString(source.Id) = context.itemId then context.details[context.itemId] = PlaybackRequest.Create({ item: item }).item
         end for
@@ -77,7 +84,32 @@ namespace MovieVersions
                 sources.Push(source)
             end if
         end for
-        return { itemId: context.itemId, selectedSourceId: context.selectedSourceId, sources: sources, details: details }
+        catalogPlayed = context.catalogPlayed
+        if sourceId = context.itemId then catalogPlayed = item.UserData <> invalid and item.UserData.Played = true
+        return { itemId: context.itemId, selectedSourceId: context.selectedSourceId, catalogPlayed: catalogPlayed, sources: sources, details: details }
+    end function
+
+    '---------------------------------------------------------------------------
+    ' MovieVersions.InvalidateAlternateDetails
+    '---------------------------------------------------------------------------
+    function InvalidateAlternateDetails(context as object) as object
+        details = {}
+        if context.details[context.itemId] <> invalid then details[context.itemId] = context.details[context.itemId]
+        return { itemId: context.itemId, selectedSourceId: context.selectedSourceId, catalogPlayed: context.catalogPlayed, sources: context.sources, details: details }
+    end function
+
+    '---------------------------------------------------------------------------
+    ' MovieVersions.ApplyCompletion
+    '---------------------------------------------------------------------------
+    function ApplyCompletion(context as object) as object
+        details = {}
+        completion = { isFinished: true }
+        for each sourceId in context.details
+            item = PlaybackRequest.Create({ item: context.details[sourceId] }).item
+            PlaybackProgress.ApplyChangeToItem(item, completion)
+            details[sourceId] = item
+        end for
+        return { itemId: context.itemId, selectedSourceId: context.selectedSourceId, catalogPlayed: true, sources: context.sources, details: details }
     end function
 
     '---------------------------------------------------------------------------
@@ -85,7 +117,7 @@ namespace MovieVersions
     '---------------------------------------------------------------------------
     function Select(context as object, sourceId as string) as dynamic
         if FindSource(context, sourceId) = invalid or context.details[sourceId] = invalid then return invalid
-        return { itemId: context.itemId, selectedSourceId: sourceId, sources: context.sources, details: context.details }
+        return { itemId: context.itemId, selectedSourceId: sourceId, catalogPlayed: context.catalogPlayed, sources: context.sources, details: context.details }
     end function
 
     '---------------------------------------------------------------------------

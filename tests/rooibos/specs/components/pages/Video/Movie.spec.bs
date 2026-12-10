@@ -495,41 +495,48 @@ namespace tests
 
         @describe("watched and progress updates")
 
-        @it("marks an item watched and clears progress")
-        function _()
-            item = m.createMovie()
-            item.UserData = { Played: false, PlaybackPositionTicks: 500, PlayedPercentage: 50 }
-
-            'bs:disable-next-line 1140
-            updateItemWatchedState(item, true)
-
-            m.assertTrue(item.UserData.Played)
-            m.assertEqual(item.UserData.PlaybackPositionTicks, 0)
-            m.assertEqual(item.UserData.PlayedPercentage, 0)
-        end function
-
         @it("stores unfinished playback progress")
         function _()
             item = m.createMovie()
             item.RunTimeTicks = 1000
 
-            'bs:disable-next-line 1140
-            updateItemPlaybackProgress(item, { isFinished: false, positionTicks: 250, durationTicks: 1000 })
+            m.node.state.item = item
+
+            m.top.playbackProgressChange = { itemId: item.Id, isFinished: false, positionTicks: 250, durationTicks: 1000 }
 
             m.assertFalse(item.UserData.Played)
             m.assertEqual(item.UserData.PlaybackPositionTicks.ToStr(), "250")
             m.assertEqual(item.UserData.PlayedPercentage, 25.0)
         end function
 
-        @it("marks finished playback watched")
+        @it("shows Resume after a partial rewatch and keeps the watched action")
         function _()
             item = m.createMovie()
+            item.RunTimeTicks = 100000000&
+            item.UserData.Played = true
+            m.node.state.item = item
 
+            m.top.playbackProgressChange = { itemId: item.Id, isFinished: false, positionTicks: 25000000& }
+
+            m.assertTrue(m.node.mediaToolbar.isWatched)
+            m.assertTrue(m.node.mediaToolbar.findNode("resumeButton").visible)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 2)
+        end function
+
+        @it("marks finished playback watched and clears the bookmark")
+        function _()
+            item = m.createMovie()
+            item.UserData.PlaybackPositionTicks = 25000000&
+            m.node.state.item = item
             'bs:disable-next-line 1140
-            updateItemPlaybackProgress(item, { isFinished: true, positionTicks: 900, durationTicks: 1000 })
+            renderMovie(item)
+
+            m.top.playbackProgressChange = { itemId: item.Id, isFinished: true }
 
             m.assertTrue(item.UserData.Played)
             m.assertEqual(item.UserData.PlaybackPositionTicks, 0)
+            m.assertFalse(m.node.mediaToolbar.findNode("resumeButton").visible)
+            m.assertTrue(m.node.mediaToolbar.findNode("playButton").visible)
         end function
 
         @describe("events and lifecycle")
@@ -1086,30 +1093,112 @@ namespace tests
 
         @describe("watched response version correlation")
 
-        @it("updates only the captured version after switching before completion")
+        @it("reloads the selected alternate after Mark as Unwatched clears its bookmark on the server")
         function _()
-            request = m.beginVersionWatchedRequest()
-            selected = MovieVersions.Select(m.node.state.movieVersions, "version-2")
-            m.node.state.movieVersions = selected
-            m.node.state.item = MovieVersions.GetSelectedItem(selected)
+            refresh = m.beginWatchedVersionRefresh()
+            payload = TestMovieVersions.Create().details["version-2"]
+            payload.UserData = { Played: false, PlaybackPositionTicks: 0 }
+
+            m.deliverWatchedVersionRefresh(refresh, { ok: true, payload: payload })
+
+            m.assertEqual(m.node.state.movieVersions.selectedSourceId, "version-2")
+            m.assertFalse(m.node.state.item.UserData.Played)
+            m.assertEqual(m.node.state.item.UserData.PlaybackPositionTicks, 0)
+            m.assertTrue(m.node.mediaToolbar.findNode("playButton").visible)
+            m.assertFalse(m.node.mediaToolbar.findNode("resumeButton").visible)
+        end function
+
+        @it("uses the catalog watched state and the alternate bookmark after a watched action")
+        function _()
+            refresh = m.beginWatchedVersionRefresh()
+            payload = TestMovieVersions.Create().details["version-2"]
+            payload.UserData = { Played: true, PlaybackPositionTicks: 200000000& }
+
+            m.deliverWatchedVersionRefresh(refresh, { ok: true, payload: payload })
+
+            m.assertEqual(m.node.state.movieVersions.selectedSourceId, "version-2")
+            m.assertTrue(m.node.state.item.UserData.Played)
+            m.assertFalse(m.node.mediaToolbar.isWatched)
+            m.assertTrue(m.node.mediaToolbar.findNode("markWatchedButton").visible)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 20)
+            m.assertTrue(m.node.mediaToolbar.findNode("resumeButton").visible)
+        end function
+
+        @it("keeps focus on the paired watched action through an alternate refresh")
+        function _()
+            refresh = m.beginWatchedVersionRefresh()
+            watchedButton = m.node.mediaToolbar.findNode("markWatchedButton")
+            m.assertTrue(watchedButton.isInFocusChain())
+
+            m.deliverWatchedVersionRefresh(refresh, { ok: true, payload: TestMovieVersions.Create().details["version-2"] })
+
+            m.assertTrue(watchedButton.isInFocusChain())
+        end function
+
+        @it("preserves focus when the viewer has moved away from the watched action")
+        function _()
+            refresh = m.beginWatchedVersionRefresh("mediaInfoButton")
+            mediaInfoButton = m.node.mediaToolbar.findNode("mediaInfoButton")
+            m.assertTrue(mediaInfoButton.isInFocusChain())
+
+            m.deliverWatchedVersionRefresh(refresh, { ok: true, payload: TestMovieVersions.Create().details["version-2"] })
+
+            m.assertTrue(mediaInfoButton.isInFocusChain())
+        end function
+
+        @it("blocks stale playback after an alternate refresh fails and leaves the picker available")
+        function _()
+            refresh = m.beginWatchedVersionRefresh()
+            m.stubCall(AppMessage.Show, invalid)
+
+            m.deliverWatchedVersionRefresh(refresh, { ok: false, errorMessage: "Unavailable" })
+
+            m.assertFalse(m.node.state.mediaInfoPending)
+            m.assertInvalid(m.node.state.movieVersions.details["version-2"])
+            m.assertFalse(m.node.mediaToolbar.findNode("resumeButton").visible)
+            m.node.mediaToolbar.findNode("mediaInfoButton").buttonSelected = true
+            m.assertEqual(m.top.overlayRequested.optionsContext.selection.mediaSourceId, "version-2")
             'bs:disable-next-line 1140
-            renderMovie(m.node.state.item)
-            m.node.mediaToolbar.findNode("mediaInfoButton").setFocus(true)
+            m.assertInvalid(buildPlaySelection(invalid))
+        end function
 
+        @it("leaves the version picker available when leaving the shell cancels an alternate refresh")
+        function _()
+            m.beginWatchedVersionRefresh()
+
+            m.top.callFunc("deactivate")
+            m.top.callFunc("activate")
+
+            m.assertFalse(m.node.state.mediaInfoPending)
+            m.assertFalse(m.node.mediaToolbar.supportsPlayback)
+            m.node.mediaToolbar.findNode("mediaInfoButton").buttonSelected = true
+            m.assertEqual(m.top.overlayRequested.optionsContext.selection.mediaSourceId, "version-2")
+        end function
+
+        @it("uses freshly loaded details when visiting a previously cached alternate after a watched action")
+        function _()
+            request = m.beginVersionWatchedRequest("MarkAsUnwatched")
             m.completeWatchedRequest(request)
+            m.assertInvalid(m.node.state.movieVersions.details["version-2"])
+            'bs:disable-next-line 1140
+            onVideoToolbarMediaInfoSelected()
+            overlayRequest = m.top.overlayRequested
+            loaded = TestMovieVersions.Create().details["version-2"]
+            loaded.UserData = { Played: false, PlaybackPositionTicks: 0 }
+            versions = MovieVersions.CacheDetails(m.node.state.movieVersions, "version-2", loaded)
 
-            m.assertTrue(m.node.state.movieVersions.details["movie-1"].UserData.Played)
-            m.assertEqual(m.node.state.movieVersions.details["movie-1"].UserData.PlaybackPositionTicks, 0)
-            m.assertEqual(m.node.state.item.UserData.PlaybackPositionTicks, 150000000&)
-            m.assertFalse(m.node.state.item.UserData.Played = true)
-            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 15)
-            m.assertTrue(m.node.mediaToolbar.findNode("mediaInfoButton").hasFocus())
-            m.assertEqual(m.top.watchedStateChanged, { itemId: "movie-1", isWatched: true })
+            result = { mediaSourceId: "version-2", movieVersions: versions, audioStreamIndex: -1, subtitleStreamIndex: -2 }
+            m.top.callFunc("handleStreamOptionsOverlayClosed", { request: overlayRequest, overlay: { result: result } })
+
+            m.assertEqual(m.node.state.movieVersions.selectedSourceId, "version-2")
+            m.assertTrue(m.node.mediaToolbar.findNode("playButton").visible)
+            m.assertFalse(m.node.mediaToolbar.findNode("resumeButton").visible)
         end function
 
         @it("refreshes the selected version toolbar and focus after completion")
         function _()
             request = m.beginVersionWatchedRequest()
+            m.node.mediaToolbar.findNode("markWatchedButton").setFocus(true)
 
             m.completeWatchedRequest(request)
 
@@ -1128,8 +1217,11 @@ namespace tests
             loadRequest = m.createRequest()
             loadRequest.item = m.createMovie()
             m.top.loadRequest = loadRequest
+            detailsRequest = m.node.state.detailsLoad.active.request
             m.node.state.detailsTaskPool = originalPool
             m.assertInvalid(m.node.state.watched.pending)
+            'bs:disable-next-line 1140
+            handleMovieResponse({ response: { ok: true, action: "movie", requestId: detailsRequest.requestId, payload: loadRequest.item } })
             'bs:disable-next-line 1140
             runWatchedTask("MarkAsWatched")
             newRequest = m.node.watchedTask.request
@@ -1188,26 +1280,94 @@ namespace tests
             m.assertEqual(m.node.state.item.UserData.PlaybackPositionTicks, 300000000&)
         end function
 
-        @it("retains single-version movie watched behavior with correlated requests")
+        @it("switches from Resume to Play after marking a single-version movie watched")
         function _()
-            m.node.watchedTask = { request: invalid, response: invalid, control: "" }
-            AsyncLifecycle.Begin(m.node.state.lifecycle, "movie-1")
-            'bs:disable-next-line 1140
-            renderMovie(m.node.state.item)
+            m.prepareMovieWithBookmark(false)
+            m.assertTrue(m.node.mediaToolbar.findNode("resumeButton").visible)
 
-            'bs:disable-next-line 1140
-            runWatchedTask("MarkAsWatched")
+            m.node.mediaToolbar.findNode("markWatchedButton").buttonSelected = true
             request = m.node.watchedTask.request
-
             m.completeWatchedRequest(request)
 
             m.assertEqual(request.mediaSourceId, "")
             m.assertTrue(m.node.state.item.UserData.Played)
-            m.assertTrue(m.node.mediaToolbar.isWatched)
-            m.assertEqual(m.top.watchedStateChanged.itemId, "movie-1")
+            m.assertEqual(m.node.state.item.UserData.PlaybackPositionTicks, 0)
+            m.assertEqual(m.node.state.item.UserData.PlayedPercentage, 0)
+            m.assertFalse(m.node.mediaToolbar.findNode("resumeButton").visible)
+            m.assertFalse(m.node.mediaToolbar.findNode("restartButton").visible)
+            m.assertTrue(m.node.mediaToolbar.findNode("playButton").visible)
+            m.assertEqual(m.top.watchedStateChanged, { itemId: "movie-1", isWatched: true })
         end function
 
-        private function beginVersionWatchedRequest() as object
+        @it("switches from Resume to Play after marking a single-version movie unwatched")
+        function _()
+            m.prepareMovieWithBookmark(true)
+            m.assertTrue(m.node.mediaToolbar.findNode("resumeButton").visible)
+
+            m.node.mediaToolbar.findNode("markUnwatchedButton").buttonSelected = true
+            request = m.node.watchedTask.request
+            m.completeWatchedRequest(request)
+
+            m.assertEqual(request.action, "MarkAsUnwatched")
+            m.assertFalse(m.node.state.item.UserData.Played)
+            m.assertEqual(m.node.state.item.UserData.PlaybackPositionTicks, 0)
+            m.assertFalse(m.node.mediaToolbar.findNode("resumeButton").visible)
+            m.assertFalse(m.node.mediaToolbar.findNode("restartButton").visible)
+            m.assertTrue(m.node.mediaToolbar.findNode("playButton").visible)
+            m.assertEqual(m.top.watchedStateChanged, { itemId: "movie-1", isWatched: false })
+        end function
+
+        private sub prepareMovieWithBookmark(isWatched as boolean)
+            item = m.createMovie()
+            item.UserData = { Played: isWatched, PlaybackPositionTicks: 12000000000&, PlayedPercentage: 25 }
+            m.node.state.item = item
+            m.node.watchedTask = { request: invalid, response: invalid, control: "" }
+            AsyncLifecycle.Begin(m.node.state.lifecycle, item.Id)
+            'bs:disable-next-line 1140
+            renderMovie(item)
+        end sub
+
+        private function beginWatchedVersionRefresh(focusedButtonId = "" as string) as object
+            versions = TestMovieVersions.Create()
+            catalogItem = versions.details["movie-1"]
+            catalogItem.UserData.Played = true
+            versions = MovieVersions.CacheDetails(versions, "movie-1", catalogItem)
+            selected = MovieVersions.Select(versions, "version-2")
+            m.node.state.movieVersions = selected
+            m.node.state.item = MovieVersions.GetSelectedItem(selected)
+            m.node.watchedTask = { request: invalid, response: invalid, control: "" }
+            AsyncLifecycle.Begin(m.node.state.lifecycle, "movie-1")
+            'bs:disable-next-line 1140
+            renderMovie(m.node.state.item)
+            watchedButton = m.node.mediaToolbar.findNode("markUnwatchedButton")
+            watchedButton.setFocus(true)
+            watchedButton.buttonSelected = true
+            request = m.node.watchedTask.request
+            if focusedButtonId <> "" then m.node.mediaToolbar.findNode(focusedButtonId).setFocus(true)
+            m.node.state.detailsLoad = LatestRequestLifecycle.Create()
+            originalPool = m.node.state.detailsTaskPool
+            m.node.state.detailsTaskPool = { nodes: [{ request: invalid, control: "" }], nextIndex: 0 }
+
+            m.completeWatchedRequest(request)
+            refresh = m.node.state.detailsTaskPool.nodes[0].request
+            m.node.state.detailsTaskPool = originalPool
+
+            m.assertEqual(refresh.itemId, "version-2")
+            m.assertTrue(m.node.state.mediaInfoPending)
+            m.assertFalse(m.node.mediaToolbar.supportsPlayback)
+            m.assertEqual(m.node.state.movieVersions.details["movie-1"].UserData.PlaybackPositionTicks, 0)
+            m.assertEqual(m.top.watchedStateChanged, { itemId: "movie-1", isWatched: false })
+            return refresh
+        end function
+
+        private sub deliverWatchedVersionRefresh(request as object, response as object)
+            response.action = "movie"
+            response.requestId = request.requestId
+            'bs:disable-next-line 1140
+            handleMovieResponse({ response: response })
+        end sub
+
+        private function beginVersionWatchedRequest(action = "MarkAsWatched" as string) as object
             versions = TestMovieVersions.Create()
             m.node.state.movieVersions = versions
             m.node.state.item = MovieVersions.GetSelectedItem(versions)
@@ -1216,7 +1376,7 @@ namespace tests
             'bs:disable-next-line 1140
             renderMovie(m.node.state.item)
             'bs:disable-next-line 1140
-            runWatchedTask("MarkAsWatched")
+            runWatchedTask(action)
             return PlaybackRequest.Create(m.node.watchedTask.request)
         end function
 
@@ -1247,6 +1407,31 @@ namespace tests
             m.assertEqual(m.top.playSelected.item.UserData.PlaybackPositionTicks, 150000000&)
             m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 15)
             m.assertTrue(Instr(1, m.node.mediaToolbar.mediaInfoText, "720p") > 0)
+        end function
+
+        @it("keeps a cleared bookmark when Media Options returns an older versions snapshot")
+        function _()
+            request = m.beginVersionWatchedRequest()
+            'bs:disable-next-line 1140
+            onVideoToolbarMediaInfoSelected()
+            overlayRequest = m.top.overlayRequested
+            olderVersions = TestMovieVersions.Create()
+            m.completeWatchedRequest(request)
+
+            result = {
+                mediaSourceId: "version-2", movieVersions: olderVersions, maxVideoBitrate: 4000000
+                subtitleStreamIndex: -1, chapter: { startPositionTicks: 200000000& }
+            }
+            m.top.callFunc("handleStreamOptionsOverlayClosed", { request: overlayRequest, overlay: { result: result } })
+
+            m.assertEqual(m.node.state.maxVideoBitrate, 4000000)
+            m.assertFalse(m.node.state.selectedStreams.subtitleOff)
+            m.assertInvalid(m.top.playSelected)
+            m.assertEqual(m.node.state.movieVersions.selectedSourceId, "movie-1")
+            m.assertInvalid(m.node.state.movieVersions.details["version-2"])
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 0)
+            m.assertTrue(m.node.state.movieVersions.details["movie-1"].UserData.Played)
+            m.assertEqual(m.node.state.movieVersions.details["movie-1"].UserData.PlaybackPositionTicks, 0)
         end function
 
         @it("restarts the selected version at zero")
@@ -1293,6 +1478,46 @@ namespace tests
             m.assertEqual(m.node.state.movieVersions.selectedSourceId, "movie-1")
         end function
 
+        @it("updates the selected cut's progress while displaying the catalog watched action")
+        function _()
+            versions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+            m.node.state.movieVersions = versions
+            m.node.state.item = MovieVersions.GetSelectedItem(versions)
+
+            m.top.playbackProgressChange = { itemId: "movie-1", mediaSourceId: "version-2", played: true, catalogPlayed: false, positionTicks: 200000000& }
+
+            m.assertTrue(m.node.state.item.UserData.Played)
+            m.assertTrue(m.node.mediaToolbar.findNode("markWatchedButton").visible)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 20)
+        end function
+
+        @it("clears the selected alternate bookmark when the catalog source finishes")
+        function _()
+            versions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+            m.node.state.movieVersions = versions
+            m.node.state.item = MovieVersions.GetSelectedItem(versions)
+            'bs:disable-next-line 1140
+            renderMovie(m.node.state.item)
+
+            m.top.playbackProgressChange = { itemId: "movie-1", mediaSourceId: "movie-1", positionTicks: 0, isFinished: true, played: true }
+
+            m.assertTrue(m.node.mediaToolbar.findNode("markUnwatchedButton").visible)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 0)
+        end function
+
+        @it("shows catalog watched and clears the visible catalog bookmark when an alternate finishes")
+        function _()
+            versions = TestMovieVersions.Create()
+            m.node.state.movieVersions = versions
+            m.node.state.item = MovieVersions.GetSelectedItem(versions)
+
+            m.top.playbackProgressChange = { itemId: "movie-1", mediaSourceId: "version-2", isFinished: true, played: true, catalogPlayed: true }
+
+            m.assertTrue(m.node.mediaToolbar.findNode("markUnwatchedButton").visible)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 0)
+            m.assertEqual(m.node.state.movieVersions.selectedSourceId, "movie-1")
+        end function
+
         @it("retains watched state and cleared progress after switching versions")
         function _()
             versions = TestMovieVersions.Create()
@@ -1300,7 +1525,7 @@ namespace tests
             m.node.state.item = MovieVersions.GetSelectedItem(versions)
 
             'bs:disable-next-line 1140
-            updateItemWatchedState(m.node.state.item, true)
+            commitMoviePlaybackState({ action: "watched", value: true }, "movie-1")
             selected = MovieVersions.Select(MovieVersions.Select(m.node.state.movieVersions, "version-2"), "movie-1")
             restored = MovieVersions.GetSelectedItem(selected)
 
@@ -1317,10 +1542,11 @@ namespace tests
             m.node.state.item = MovieVersions.GetSelectedItem(versions)
 
             'bs:disable-next-line 1140
-            updateItemWatchedState(m.node.state.item, false)
+            commitMoviePlaybackState({ action: "watched", value: false }, "movie-1")
 
             m.assertFalse(MovieVersions.GetSelectedItem(m.node.state.movieVersions).UserData.Played)
             m.assertFalse(m.node.state.movieVersions.details["movie-1"].UserData.Played)
+            m.assertEqual(m.node.state.movieVersions.details["movie-1"].UserData.PlaybackPositionTicks, 0)
         end function
 
         @it("releases loading after initial version failure while guarding Play")
@@ -1341,17 +1567,21 @@ namespace tests
             m.assertInvalid(buildPlaySelection(invalid))
         end function
 
-        @it("does not mark unavailable selected-version metadata as watched")
+        @it("targets the catalog from the watched button while selected metadata is unavailable")
         function _()
             m.prepareUnavailableInitialVersion()
-            m.node.watchedTask.control = "stop"
-            m.node.watchedTask.request = invalid
-
+            m.node.watchedTask = { request: invalid, response: invalid, control: "" }
             'bs:disable-next-line 1140
-            runWatchedTask("MarkAsWatched")
+            renderMovie(m.node.state.item)
+            watchedButton = m.node.mediaToolbar.findNode("markWatchedButton")
 
-            m.assertInvalid(m.node.watchedTask.request)
-            m.assertInvalid(m.node.state.movieVersions.details["version-2"])
+            m.assertTrue(watchedButton.visible)
+            watchedButton.buttonSelected = true
+
+            m.assertEqual(m.node.watchedTask.request.itemId, "movie-1")
+            m.assertEqual(m.node.watchedTask.request.mediaSourceId, "version-2")
+            m.assertEqual(m.node.watchedTask.request.action, "MarkAsWatched")
+            m.assertFalse(m.node.mediaToolbar.supportsPlayback)
         end function
 
         @it("releases loading after mismatched initial version metadata")

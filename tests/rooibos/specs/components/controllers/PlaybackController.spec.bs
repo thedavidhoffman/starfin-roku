@@ -6,6 +6,7 @@ namespace tests
 
         protected override function beforeEach()
             m.top.callFunc("removePlayer")
+            m.node.episodeStopReports = CreateObject("roSGNode", "EpisodeStopReports")
             m.top.playRequest = invalid
             m.top.playerOpened = false
             m.top.playbackProgressChanged = invalid
@@ -17,6 +18,68 @@ namespace tests
             m.top.closed = invalid
             m.top.guideRequested = false
             m.top.liveTvPlaystateReporter = invalid
+        end function
+
+        @describe("episode stop report ordering")
+
+        @it("holds the newer bookmark until the earlier player's stop finishes")
+        function _()
+            episodeRequest = { itemId: "episode", item: { Id: "episode", Type: "Episode" } }
+            m.top.playRequest = episodeRequest
+            firstPlayer = m.node.player
+            firstProgress = m.createEpisodeReport("episode", "update", 20)
+            firstStop = m.createEpisodeReport("episode", "stop", 30)
+            firstPlayer.episodeStopReports.callFunc("submit", firstStop, firstProgress, "viewer")
+            m.top.callFunc("removePlayer")
+
+            m.top.playRequest = episodeRequest
+            newerStop = m.createEpisodeReport("episode", "stop", 90)
+            m.node.player.episodeStopReports.callFunc("submit", newerStop, invalid, "viewer")
+
+            m.assertInvalid(firstPlayer.getParent())
+            m.assertEqual(firstStop.control, "stop")
+            m.assertEqual(newerStop.control, "stop")
+
+            firstProgress.response = { ok: true }
+            m.assertEqual(firstStop.control, "run")
+            m.assertEqual(newerStop.control, "stop")
+
+            firstStop.response = { ok: true }
+            m.assertEqual(newerStop.control, "run")
+            m.assertEqual(newerStop.request.position, 90.0)
+            newerStop.response = { ok: true }
+        end function
+
+        @it("does not delay another episode behind a pending stop")
+        function _()
+            reports = m.node.episodeStopReports
+            firstProgress = m.createEpisodeReport("episode-1", "update", 20)
+            firstStop = m.createEpisodeReport("episode-1", "stop", 30)
+            otherStop = m.createEpisodeReport("episode-2", "stop", 90)
+            reports.callFunc("submit", firstStop, firstProgress, "viewer")
+
+            reports.callFunc("submit", otherStop, invalid, "viewer")
+
+            m.assertEqual(firstStop.control, "stop")
+            m.assertEqual(otherStop.control, "run")
+            otherStop.response = { ok: true }
+            firstProgress.response = { ok: true }
+            firstStop.response = { ok: true }
+        end function
+
+        @it("releases a newer stop after the previous stop fails")
+        function _()
+            reports = m.node.episodeStopReports
+            firstStop = m.createEpisodeReport("episode", "stop", 30)
+            newerStop = m.createEpisodeReport("episode", "stop", 90)
+            reports.callFunc("submit", firstStop, invalid, "viewer")
+            reports.callFunc("submit", newerStop, invalid, "viewer")
+            m.assertEqual(newerStop.control, "stop")
+
+            firstStop.response = { ok: false }
+
+            m.assertEqual(newerStop.control, "run")
+            newerStop.response = { ok: true }
         end function
 
         @describe("playback lifecycle")
@@ -52,7 +115,7 @@ namespace tests
             m.assertTrue(m.node.player.isSameNode(player))
             m.assertTrue(m.node.player.findNode("videoPlayer").isSameNode(video))
             m.assertFalse(m.top.callFunc("isGuideWindowVisible"))
-            m.assertEqual(video.width, 1920)
+            m.assertEqual(video.width, 1920.0)
             m.assertInvalid(m.top.closed)
         end function
 
@@ -282,6 +345,17 @@ namespace tests
             m.assertInvalid(m.node.player)
             m.assertInvalid(m.top.closed)
             m.assertEqual(m.countPlayers(), 0)
+        end function
+
+        private function createEpisodeReport(itemId as string, status as string, position as float) as object
+            report = CreateObject("roSGNode", "Group")
+            report.addFields({
+                request: { server: "http://server", token: "token", itemId: itemId, status: status, position: position }
+                response: {}
+                control: "stop"
+            })
+            report.response = invalid
+            return report
         end function
 
         private function countPlayers() as integer

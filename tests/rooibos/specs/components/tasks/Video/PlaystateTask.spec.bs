@@ -38,6 +38,29 @@ namespace tests
             end function)
         end sub
 
+        @describe("episode stop report")
+
+        @it("posts the submitted episode bookmark to Jellyfin")
+        function _()
+            getGlobalAa().episodeStopRequest = invalid
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                getGlobalAa().episodeStopRequest = { url: requestUrl, method: method, body: ParseJson(body) }
+                return { ok: true }
+            end function)
+            m.top.request = { server: "http://server", token: "token", itemId: "episode", status: "stop", position: 90 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            sent = getGlobalAa().episodeStopRequest
+            getGlobalAa().Delete("episodeStopRequest")
+            m.assertEqual(sent.url, "http://server/Sessions/Playing/Stopped")
+            m.assertEqual(sent.method, "POST")
+            m.assertEqual(sent.body.ItemId, "episode")
+            m.assertEqual(sent.body.PositionTicks, 900000000)
+            m.assertTrue(m.top.response.ok)
+        end function
+
         @describe("position conversion")
 
         @it("truncates fractional position seconds before converting to ticks")

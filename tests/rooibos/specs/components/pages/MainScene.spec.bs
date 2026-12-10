@@ -51,6 +51,82 @@ namespace tests
             m.global.showUnwatchedEpisodeCount = m.originalCountMode
         end function
 
+        @describe("movie progress routing")
+
+        @it("routes progress from playback to the opened movie, library, and Home once")
+        function _()
+            library = CreateObject("roSGNode", "VideoLibrary")
+            m.node.videoLibraryPage = library
+            'bs:disable-next-line 1140
+            movieShow({ itemId: "movie-1", item: { Id: "movie-1", Type: "Movie" } }, false)
+            movie = m.node.moviePage
+            getGlobalAa().homeMovieProgress = []
+            'bs:disable-next-line 1001
+            m.stubCall(recordHomeMediaChange, sub(change, itemType = "")
+                progressEvents = getGlobalAa().homeMovieProgress
+                progressEvents.Push(change)
+            end sub)
+            progress = { itemId: "movie-1", itemType: "Movie", mediaSourceId: "version-2", played: true, catalogPlayed: false, positionTicks: 12000000000& }
+
+            m.node.playbackController.playbackProgressChanged = progress
+
+            m.assertEqual(movie.playbackProgressChange, progress)
+            m.assertEqual(movie.findNode("mediaToolbar").resumePositionSeconds, 1200)
+            m.assertEqual(library.playbackProgressChange, progress)
+            m.assertEqual(getGlobalAa().homeMovieProgress.Count(), 1)
+            delivered = getGlobalAa().homeMovieProgress[0]
+            m.assertEqual(delivered.action, "progress")
+            m.assertEqual(delivered.itemType, "Movie")
+            m.assertEqual(delivered.mediaSourceId, "version-2")
+            m.assertTrue(delivered.played)
+            m.assertEqual(delivered.catalogPlayed, false)
+            m.assertFalse(movie.findNode("mediaToolbar").isWatched)
+            'bs:disable-next-line 1140
+            resetDynamicPages()
+        end function
+
+        @it("routes the server's refreshed episode bookmark and watched flag together")
+        function _()
+            episodePage = CreateObject("roSGNode", "TVEpisode")
+            library = CreateObject("roSGNode", "VideoLibrary")
+            m.node.tvEpisodePage = episodePage
+            m.node.videoLibraryPage = library
+            getGlobalAa().homeEpisodeProgress = []
+            'bs:disable-next-line 1001
+            m.stubCall(recordHomeMediaChange, sub(change, itemType = "")
+                progressEvents = getGlobalAa().homeEpisodeProgress
+                progressEvents.Push(change)
+            end sub)
+            progress = { itemId: "episode-1", itemType: "Episode", played: true, positionTicks: 400000000& }
+            episodePage.playbackProgressChanged = progress
+
+            'bs:disable-next-line 1140
+            tvEpisodeHandlePlaybackProgressChanged()
+
+            m.assertEqual(library.playbackProgressChange, progress)
+            m.assertEqual(getGlobalAa().homeEpisodeProgress.Count(), 1)
+            m.assertTrue(getGlobalAa().homeEpisodeProgress[0].played)
+            m.assertEqual(getGlobalAa().homeEpisodeProgress[0].positionTicks, 400000000&)
+            'bs:disable-next-line 1140
+            resetDynamicPages()
+        end function
+
+        @it("routes episode playback progress to a series retained behind episode and season pages")
+        function _()
+            seriesPage = CreateObject("roSGNode", "TVShow")
+            m.node.tvShowPage = seriesPage
+            m.node.tvSeasonPage = CreateObject("roSGNode", "TVSeason")
+            m.node.tvEpisodePage = CreateObject("roSGNode", "TVEpisode")
+            progress = { itemId: "episode-1", played: true, positionTicks: 400000000& }
+
+            'bs:disable-next-line 1140
+            routeTVShowPlaybackProgress(progress)
+
+            m.assertEqual(seriesPage.playbackProgressChange, progress)
+            'bs:disable-next-line 1140
+            resetDynamicPages()
+        end function
+
         @describe("Home media navigation")
 
         @it("routes a Home Options hide to the Home preference task")
@@ -2953,14 +3029,14 @@ namespace tests
             m.stubCall(prepareTVEpisodePageForClosedPlayer, sub(request)
                 getGlobalAa().preparedReturnRequest = request
             end sub)
-            request = { itemId: "episode-2", subtitleStreamIndex: -1 }
+            request = { itemId: "episode-2", subtitleStreamIndex: -1, episodeReturnProgress: { itemId: "episode-2", positionTicks: 400000000& } }
 
             'bs:disable-next-line 1140
             restorePlaybackReturn(request)
 
             m.assertEqual(getGlobalAa().preparedReturnRequest, request)
             m.assertEqual(destination.calls[0], { name: "applyPlaybackSelection", payload: request })
-            m.assertEqual(destination.calls[1].name, "refreshPlaybackState")
+            m.assertEqual(destination.calls[1], { name: "refreshPlaybackState", payload: request })
             m.assertEqual(destination.calls[2].name, "activate")
             m.assertFalse(original.visible)
             m.assertTrue(destination.visible)

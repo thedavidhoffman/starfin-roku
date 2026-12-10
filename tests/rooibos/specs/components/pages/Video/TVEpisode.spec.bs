@@ -227,16 +227,39 @@ namespace tests
             m.assertEqual(getAiredDateText({ AirDate: "2025-04-03T12:30:00Z" }), "2025-04-03")
         end function
 
-        @it("calculates item progress from played percentage and runtime")
+        @it("renders no progress for a watched episode without a bookmark")
         function _()
             'bs:disable-next-line 1140
-            m.assertEqual(getProgressPercent({ UserData: { Played: true, PlayedPercentage: 75 } }), 0.0)
+            content = buildEpisodeContentNode({ Type: "Episode", UserData: { Played: true, PlayedPercentage: 75 } })
+
+            m.assertEqual(content.progressPercent, 0.0)
+            m.assertEqual(content.progressWidth, 0)
+        end function
+
+        @it("caps a server percentage above one hundred at full width")
+        function _()
             'bs:disable-next-line 1140
-            m.assertEqual(getProgressPercent({ UserData: { Played: false, PlayedPercentage: 125 } }), 100.0)
+            content = buildEpisodeContentNode({ Type: "Episode", UserData: { Played: false, PlayedPercentage: 125 } })
+
+            m.assertEqual(content.progressPercent, 100.0)
+            m.assertEqual(content.progressWidth, 510)
+        end function
+
+        @it("renders bookmark progress using episode runtime")
+        function _()
             'bs:disable-next-line 1140
-            m.assertEqual(getProgressPercent({ UserData: { Played: false, PlaybackPositionTicks: 25000000& }, RunTimeTicks: 100000000& }), 25.0)
+            content = buildEpisodeContentNode({ Type: "Episode", RunTimeTicks: 100000000&, UserData: { Played: false, PlaybackPositionTicks: 25000000& } })
+
+            m.assertEqual(content.progressPercent, 25.0)
+            m.assertEqual(content.progressWidth, 127)
+        end function
+
+        @it("uses the server percentage to render a half-width progress bar")
+        function _()
             'bs:disable-next-line 1140
-            m.assertEqual(getProgressWidth({ UserData: { PlayedPercentage: 50 } }), 255)
+            content = buildEpisodeContentNode({ Type: "Episode", UserData: { PlayedPercentage: 50 } })
+
+            m.assertEqual(content.progressWidth, 255)
         end function
 
         @it("filters audio and subtitle streams and preserves source indexes")
@@ -291,8 +314,7 @@ namespace tests
 
             'bs:disable-next-line 1140
             updateItemPlaybackProgress(item, { positionTicks: 40000000&, durationTicks: 100000000&, isFinished: false })
-            'bs:disable-next-line 1140
-            expectedTicks = getPlaybackProgressTicks(40000000&)
+            expectedTicks = 40000000&
             m.assertFalse(item.raw.UserData.Played)
             m.assertEqual(item.raw.UserData.PlaybackPositionTicks, expectedTicks)
             m.assertEqual(item.raw.UserData.PlayedPercentage, 40.0)
@@ -314,6 +336,23 @@ namespace tests
             m.assertTrue(isItemWatched(episode))
             m.assertEqual(episode.raw.UserData.PlaybackPositionTicks, 0)
 
+        end function
+
+        @it("clears the episode's next play position when marking it unwatched")
+        function _()
+            episode = { itemId: "e1", itemType: "Episode", raw: { Type: "Episode", UserData: { Played: true, PlaybackPositionTicks: 25& } } }
+            queue = [{ itemId: "e1", startPositionTicks: 25& }, { itemId: "e2", startPositionTicks: 45& }]
+            m.node.state.playSelection = { itemId: "e1", item: episode.raw, startPositionTicks: 25&, playbackQueue: queue }
+
+            'bs:disable-next-line 1140
+            updateItemWatchedState(episode, false)
+
+            m.assertFalse(episode.raw.UserData.Played)
+            m.assertEqual(episode.raw.UserData.PlaybackPositionTicks, 0)
+            m.assertEqual(m.node.state.playSelection.startPositionTicks, 0&)
+            m.assertEqual(queue[0].startPositionTicks, 0&)
+            m.assertFalse(queue[0].item.UserData.Played)
+            m.assertEqual(queue[1].startPositionTicks, 45&)
         end function
 
         @it("builds the details task request and suppresses duplicate loads")
@@ -352,7 +391,7 @@ namespace tests
             'bs:disable-next-line 1140
             refreshPlaybackState()
 
-            m.assertTrue(m.node.state.playbackRefreshPending)
+            m.assertTrue(m.node.state.playbackRefresh.pending)
             m.assertEqual(m.node.episodeDetailsTask.request.itemId, "episode-2")
             m.assertEqual(m.node.episodeDetailsTask.request.requestId, 1)
             m.assertFalse(m.node.episodeDetailsTask.request.loadPlaybackQueue)
@@ -783,6 +822,131 @@ namespace tests
             m.assertEqual(m.node.state.playSelection.series.Name, "First")
         end function
 
+        @it("keeps Resume and the watched action after refreshing a watched episode's bookmark")
+        function _()
+            m.prepareProgressiveEpisode()
+            m.top.watchedStateChanged = invalid
+            'bs:disable-next-line 1140
+            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.playbackProgressChange = { itemId: "episode-1", played: true, positionTicks: 300000000& }
+            m.node.state.request.token = "token"
+            m.node.state.request.userId = "user"
+            m.node.state.detailsTaskPool.nextIndex = 1
+            stopReport = CreateObject("roSGNode", "PlaystateTask")
+            stopReport.request = { status: "stop", itemId: "episode-1" }
+            m.top.callFunc("refreshPlaybackState", { itemId: "episode-1", episodeStopReport: stopReport })
+            m.assertFalse(m.node.state.playbackRefresh.pending)
+            stopReport.response = { ok: true }
+            m.finishProgressiveEpisode()
+            refreshed = {
+                ok: true, action: "tvEpisodePrimary", requestId: 2, itemId: "episode-1"
+                payload: { Id: "episode-1", Type: "Episode", Name: "Refreshed", RunTimeTicks: 1200000000&, UserData: { Played: true, PlaybackPositionTicks: 400000000& } }
+            }
+
+            'bs:disable-next-line 1140
+            handleEpisodeDetailsResponse({ response: refreshed })
+
+            m.assertTrue(m.node.mediaToolbar.isWatched)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 40)
+            m.assertEqual(m.node.state.playSelection.startPositionTicks, 400000000&)
+            m.assertTrue(m.top.playbackProgressChanged.played)
+            m.assertEqual(m.top.playbackProgressChanged.positionTicks, 400000000&)
+            m.assertInvalid(m.top.watchedStateChanged)
+        end function
+
+        @it("retains the local bookmark when a read can still contain a stale nonzero position")
+        function _()
+            m.node.state.playbackRefresh.progress = { itemId: "episode-1", played: true, positionTicks: 300000000& }
+            item = { Id: "episode-1", Type: "Episode", UserData: { Played: true, PlaybackPositionTicks: 100000000& } }
+
+            'bs:disable-next-line 1140
+            change = reconcileRefreshedEpisodeProgress(item, false)
+
+            m.assertInvalid(change)
+            m.assertTrue(item.UserData.Played)
+            m.assertEqual(item.UserData.PlaybackPositionTicks, 300000000&)
+        end function
+
+        @it("accepts a cleared rewatch bookmark after Jellyfin confirms the stop")
+        function _()
+            m.node.state.playbackRefresh.progress = { itemId: "episode-1", played: true, positionTicks: 990000000& }
+            item = { Id: "episode-1", Type: "Episode", UserData: { Played: true, PlaybackPositionTicks: 0 } }
+
+            'bs:disable-next-line 1140
+            change = reconcileRefreshedEpisodeProgress(item, true)
+
+            m.assertTrue(change.played)
+            m.assertEqual(change.positionTicks, 0&)
+            m.assertFalse(change.isFinished)
+        end function
+
+        @it("restores the final autoplay episode bookmark while its report is in flight")
+        function _()
+            m.prepareProgressiveEpisode()
+            'bs:disable-next-line 1140
+            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            stopReport = CreateObject("roSGNode", "PlaystateTask")
+            stopReport.request = { status: "stop", itemId: "episode-1" }
+            returned = {
+                itemId: "episode-1"
+                episodeReturnProgress: { itemId: "episode-1", played: true, positionTicks: 300000000& }
+                episodeStopReport: stopReport
+            }
+
+            m.top.callFunc("refreshPlaybackState", returned)
+
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 30)
+            m.assertTrue(m.node.mediaToolbar.isWatched)
+            m.assertEqual(m.node.state.playSelection.startPositionTicks, 300000000&)
+            m.assertInvalid(m.node.state.detailsLoad.pending)
+            m.top.callFunc("suspendForPlayback")
+        end function
+
+        @it("keeps the replay bookmark while the prior stop completes and refreshes after the newer stop")
+        function _()
+            m.prepareProgressiveEpisode()
+            'bs:disable-next-line 1140
+            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.finishProgressiveEpisode()
+            originalTaskPool = m.node.state.detailsTaskPool
+            detailsTask = { request: invalid, control: "stop" }
+            m.node.state.detailsTaskPool = { nodes: [detailsTask], nextIndex: 0 }
+
+            priorStop = CreateObject("roSGNode", "PlaystateTask")
+            priorStop.request = { status: "stop", itemId: "episode-1", position: 20 }
+            m.top.callFunc("refreshPlaybackState", { itemId: "episode-1", episodeStopReport: priorStop })
+            m.top.callFunc("suspendForPlayback")
+
+            newerStop = CreateObject("roSGNode", "PlaystateTask")
+            newerStop.request = { status: "stop", itemId: "episode-1", position: 90 }
+            m.top.callFunc("refreshPlaybackState", {
+                itemId: "episode-1"
+                episodeReturnProgress: { itemId: "episode-1", played: false, positionTicks: 900000000& }
+                episodeStopReport: newerStop
+            })
+            priorStop.response = { ok: true }
+
+            m.assertFalse(m.node.state.playbackRefresh.pending)
+            m.assertInvalid(m.node.state.detailsLoad.pending)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 90)
+
+            newerStop.response = { ok: true }
+            m.node.state.detailsTaskPool = originalTaskPool
+            m.assertEqual(detailsTask.request.itemId, "episode-1")
+            m.assertEqual(detailsTask.request.requestId, 2)
+            refreshed = {
+                ok: true, action: "tvEpisodePrimary", requestId: 2, itemId: "episode-1"
+                payload: { Id: "episode-1", Type: "Episode", UserData: { Played: false, PlaybackPositionTicks: 900000000& } }
+            }
+            'bs:disable-next-line 1140
+            handleEpisodeDetailsResponse({ response: refreshed })
+
+            m.assertInvalid(m.node.state.playbackRefresh.stopReport)
+            m.assertFalse(m.node.state.playbackRefresh.pending)
+            m.assertEqual(m.node.state.playSelection.startPositionTicks, 900000000&)
+            m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 90)
+        end function
+
         @it("starts a queued playback refresh after ignoring stale supplemental data")
         function _()
             m.prepareProgressiveEpisode()
@@ -800,12 +964,12 @@ namespace tests
             m.assertInvalid(m.node.state.request.playbackQueue)
             m.assertEqual(m.node.state.detailsLoad.active.request.requestId, 2)
             m.assertTrue(m.node.state.detailsLoad.active.context.isPlaybackRefresh)
-            m.assertTrue(m.node.state.playbackRefreshPending)
+            m.assertTrue(m.node.state.playbackRefresh.pending)
             refreshed = { ok: true, action: "tvEpisodePrimary", requestId: 2, itemId: "episode-1", payload: { Id: "episode-1", Type: "Episode", Name: "Refreshed", UserData: { PlaybackPositionTicks: 900& } } }
             'bs:disable-next-line 1140
             handleEpisodeDetailsResponse({ response: refreshed })
 
-            m.assertFalse(m.node.state.playbackRefreshPending)
+            m.assertFalse(m.node.state.playbackRefresh.pending)
             m.assertEqual(m.node.state.playSelection.startPositionTicks, 900&)
             m.assertEqual(m.node.state.itemContent.raw.Name, "Refreshed")
         end function
@@ -832,6 +996,7 @@ namespace tests
             m.node.state.request = { server: "server", itemId: "episode-1", item: { Id: "episode-1", Type: "Episode" } }
             m.node.state.itemId = "episode-1"
             m.node.state.itemContent = invalid
+            m.node.state.playbackRefresh = { generation: 0, pending: false, progress: invalid, stopReport: invalid }
             m.node.state.layout.isCinematic = false
             m.node.state.mediaInfoPending = true
             m.node.state.selectedStreams = { audio: invalid, subtitle: invalid, subtitleOff: false }

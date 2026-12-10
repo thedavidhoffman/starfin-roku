@@ -1,5 +1,10 @@
 # Watched Indicators and Unwatched Episode Counts
 
+Movie and episode cards can show the watched check alongside a progress bar for
+a saved rewatch position. The bar uses the saved position and runtime when
+available, with Jellyfin's percentage as a fallback. A watched movie or episode
+with no saved position shows only its watched check.
+
 Settings > Current user > Theme contains side-by-side Watched indicator and
 Show unwatched episode count cards below the theme choices. Their widths follow
 the measured headings so trailing space is equal, with a 16px gap. Left/Right moves between badge cards, Up returns

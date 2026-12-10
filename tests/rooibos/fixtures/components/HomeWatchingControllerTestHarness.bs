@@ -1,10 +1,52 @@
-sub exposeTestContext()
-    getGlobalAa().homeWatchingTestContext = m
+import "pkg:/source/home-helpers/HomeLayout.bs"
+import "pkg:/source/home-helpers/HomeRefresh.bs"
+import "pkg:/source/Logger.bs"
+
+sub initializeWatchingFixture(layout as object)
+    m.state.awaitingLayout = false
+    m.state.sync.active = true
+    m.state.layout = layout
+    m.state.items.continueWatching = []
+    m.state.items.nextUp = []
 end sub
 
 function getWatchingTestState() as object
     return m.state
 end function
+
+sub setWatchingFixtureCombined(combined as boolean)
+    m.state.layout.combined = combined
+end sub
+
+sub seedWatchingItems(section as string, items as object)
+    m.state.items[section] = items
+end sub
+
+sub seedDismissedItems(hidden as object)
+    m.state.dismissals.hidden = hidden
+end sub
+
+sub seedDismissedSection(section as string, hidden as object)
+    m.state.dismissals.hidden[section] = hidden
+end sub
+
+sub seedDismissedCutoff(section as string, itemId as string, cutoff as longinteger)
+    m.state.dismissals.hidden[section][itemId] = cutoff
+end sub
+
+sub seedWatchingActivityDate(itemId as string, playedAt as longinteger)
+    m.state.dismissals.activity.dates[itemId] = playedAt
+end sub
+
+sub advanceWatchingTestRevision()
+    m.state.sync.revision += 1
+    HomeRefresh.Require(m.state.sync, HomeLayout.Section.Watching)
+    HomeRefresh.Require(m.state.sync, HomeLayout.Section.NextUp)
+end sub
+
+sub captureWatchingLogs(collector as object)
+    m.log = new Logger("HomeWatchingController", collector)
+end sub
 
 sub runWatchingTask(section as string, componentName as string)
     task = CreateObject("roSGNode", "Group")
@@ -28,7 +70,7 @@ sub runHomeDismissalTask(entryPoint as string, responseHandler as string, docume
     task.observeField("response", responseHandler)
     task.request = { document: document }
     m.top.taskCreated = task
-    if getGlobalAa().holdHomeDismissals <> true then task.response = { ok: true, payload: { CustomPrefs: {} } }
+    if not m.top.holdDismissalResponse then task.response = { ok: true, payload: { CustomPrefs: {} } }
 end sub
 
 function createHomeDismissalActivityTask(targets as object, responseHandler as string) as object
@@ -38,3 +80,4 @@ function createHomeDismissalActivityTask(targets as object, responseHandler as s
     task.observeField("response", responseHandler)
     return task
 end function
+

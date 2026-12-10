@@ -126,8 +126,7 @@ sub playerHandlePlaybackProgressChanged()
     normalized.action = MediaState.Change.Progress
     recordHomeMediaChange(normalized)
 
-    ' Keep sub-5% progress alive only for this navigation session; Jellyfin
-    ' remains authoritative after reload because it discards early resume points.
+    ' Publish local progress without waiting for the Jellyfin stop report.
     routeMoviePlaybackProgress(change)
     routeTVShowPlaybackProgress(change)
     routeTVEpisodePlaybackProgress(change)
@@ -167,7 +166,6 @@ end sub
 '-------------------------------------------------------------------------------
 sub routeTVShowPlaybackProgress(change as object)
     if m.tvShowPage = invalid then return
-    if m.tvSeasonPage <> invalid or m.tvEpisodePage <> invalid then return
 
     m.tvShowPage.playbackProgressChange = change
 end sub
@@ -338,6 +336,7 @@ sub prepareTVEpisodePageForClosedPlayer(playRequest as dynamic)
     if m.tvShowPage <> invalid and m.tvSeasonPage = invalid and m.tvEpisodePage = invalid then return
 
     if m.tvEpisodePage <> invalid then
+        m.tvEpisodePage.callFunc("deactivate")
         m.dynamicPageHost.removeChild(m.tvEpisodePage)
         m.tvEpisodePage = invalid
     end if
@@ -378,6 +377,7 @@ function buildClosedPlayerTVEpisodeLoadRequest(playRequest as dynamic) as dynami
         series: playRequest.series
         season: playRequest.season
         startPositionTicks: PlaybackProgress.GetTicksFromItem(item)
+        episodeReturnProgress: playRequest.episodeReturnProgress
         playbackQueue: playRequest.playbackQueue
         playbackQueueIndex: playRequest.playbackQueueIndex
         playbackQueueMode: playRequest.playbackQueueMode

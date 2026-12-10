@@ -63,6 +63,8 @@
 - Do not modify production source code or expand production interfaces solely to make a unit test possible or pass. Adapt the test to existing production behavior and boundaries. If a new unit test reveals a genuine production bug, stop and report the bug instead of silently changing production code as part of the test work.
 - During active development, update functional coverage and review the scoped code and documentation changes. Run checks only when authorized by the development-cycle verification gate.
 - Once the user declares the development cycle complete or explicitly requests comprehensive verification, run the full Rooibos suite on the configured development device for component or Roku behavior changes, plus applicable UI automation, and resolve failures. Documentation-only changes need a scoped diff review and whitespace check, not builds or runtime tests.
+- When a Rooibos failure is caused by the test, keep the completed results, fix the test, and resume from the corrected test. Rerun that case first, then continue with the remaining cases in the original order. If Rooibos cannot select the individual case, resume with the smallest supported selection that includes it. Do not restart the full suite after each test fix.
+- Before starting an authorized Rooibos run, post a progress update in chat naming the AGENTS.md Rooibos workflow and stating which tests will run. After each test fix, post another chat update before resuming. Name the corrected test and the scope of the rerun, and explain if the runner requires a broader selection. If the production-bug rule requires stopping, report the finding in chat at that point.
 - A successful test build does not verify SceneGraph runtime behavior. Describe runtime uncertainties during development and defer device checks until explicitly authorized. Clearly report what was verified and what remains deferred without treating deferred end-of-cycle checks as a blocker to incremental work.
 - Run device tests with `npm test -- --host <roku-host> --password "<developer-password>"`. Do not commit the developer password or place it in command examples with a real value.
 - If no test change is necessary, verify that the existing tests still cover the behavior and mention that in the final response.
@@ -128,7 +130,22 @@
 
 ## Code reviews
 
-When the user requests “code review,” review pending changes for correctness, regressions, cohesiveness, responsibility boundaries, fragmented state, duplicated logic, orphaned code, and proportionate refactoring opportunities. Focus on the current feature. Report actionable findings with severity and file/line references; distinguish introduced issues from preexisting ones. Avoid speculative redesigns and unrelated rabbit holes. Review source and diffs only; do not run builds, tests, automated validation, or UI checks unless explicitly authorized. Do not fix findings unless requested.
+- Review the pending diff against `HEAD` unless the user specifies another base or scope. Focus on regressions introduced or exposed by the change and identify preexisting issues as such.
+- Review every file in scope individually, including new and untracked files. Check each file's changes in context for correctness, responsibility, leftover code, and relevant coverage. For renamed or deleted files, check references that may still point to the old path.
+- Review the change set as a whole. Trace the callers and consumers needed to verify the affected workflows, especially where the changes cross state, event, or component boundaries. Report actionable findings from both passes.
+- For stateful changes, trace a reachable workflow from the initiating action through the state owner, event consumers, and reload from storage or the server when relevant. Check stale responses, duplicate events, and navigation during a request when the changed workflow makes those sequences reachable.
+- Report each finding with severity, file and line, the scenario that exposes it, and its concrete consequence. Identify missing regression coverage separately from confirmed bugs. If nothing actionable is found, say so.
+- On re-review, verify the fixes and trace the interactions they changed. Expand the review when the diff or a reachable call path warrants it.
+- Review source and diffs only unless the user explicitly authorizes a check under the development-cycle verification gate. Make fixes only when the user requests them.
+
+### Design and cleanup
+
+- **Orphans.** Look for code, fields, observers, tasks, helpers, tests, and documentation left behind when a caller or workflow moves. Check XML bindings, `callFunc` targets, and observer names alongside direct references before recommending removal.
+- **Repeated patches.** When several fixes touch the same workflow, trace its state owner, writers, readers, and event order. If the fixes share a structural cause such as competing writers or duplicated transitions, propose one bounded redesign. Name the proposed owner, the paths it replaces, and the regression coverage that establishes when the work is done.
+- **Refactoring opportunities.** Look for small, behavior-preserving changes that simplify the affected workflow, such as consolidating duplicated transition logic, reusing an existing API, or removing indirection that obscures ownership. Explain what gets simpler and which behavior the refactor must preserve. Report optional improvements separately from defects.
+- **Function responsibility.** A function should carry out one coherent operation. Flag unrelated responsibilities when they obscure ordering, side effects, or failure handling. Keep the steps of a coherent operation together when that makes the behavior easier to follow.
+- **Component responsibility.** Check that feature components own their state, requests, and rendering decisions. MainScene owns routing, top-level visibility, and focus restoration. Flag decisions that cross ownership boundaries or are made independently by multiple components.
+- **Helpers.** Reuse an existing helper when it expresses the same rule. Extract shared pure logic into `source/` when multiple consumers need it. Keep component-specific orchestration local. Flag helpers that duplicate a rule, hide a side effect, or wrap a single clear operation without clarifying it.
 
 ## Final change-set review
 

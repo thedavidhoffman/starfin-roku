@@ -115,11 +115,7 @@ end function
 '-------------------------------------------------------------------------------
 sub tvEpisodeHandleCloseRequested()
     clearStatus()
-    playbackProgressChange = invalid
-    watchedStateChange = invalid
     if m.tvEpisodePage <> invalid then
-        playbackProgressChange = m.tvEpisodePage.playbackProgressChanged
-        watchedStateChange = m.tvEpisodePage.watchedStateChanged
         m.tvEpisodePage.callFunc("deactivate")
         m.dynamicPageHost.removeChild(m.tvEpisodePage)
         m.tvEpisodePage = invalid
@@ -132,11 +128,6 @@ sub tvEpisodeHandleCloseRequested()
     else if m.tvSeasonPage <> invalid then
         m.tvSeasonPage.visible = true
         m.header.visible = false
-        if watchedStateChange <> invalid and watchedStateChange.isWatched = true then
-            m.tvSeasonPage.watchedStateChange = watchedStateChange
-        else if playbackProgressChange <> invalid then
-            m.tvSeasonPage.playbackProgressChange = playbackProgressChange
-        end if
         m.tvSeasonPage.callFunc("activate")
     else if m.tvShowPage <> invalid then
         m.tvShowPage.visible = true
@@ -145,7 +136,6 @@ sub tvEpisodeHandleCloseRequested()
     else if m.videoLibraryPage <> invalid then
         m.videoLibraryPage.visible = true
         m.header.visible = true
-        if playbackProgressChange <> invalid then m.videoLibraryPage.playbackProgressChange = playbackProgressChange
         m.videoLibraryPage.callFunc("activate")
     else if searchReturnToPage() then
         return
@@ -207,11 +197,7 @@ sub tvEpisodeHandleSeasonSelected()
     if selection.seasonId = invalid or selection.seasonId = "" then return
 
     clearStatus()
-    playbackProgressChange = invalid
-    watchedStateChange = invalid
     if m.tvEpisodePage <> invalid then
-        playbackProgressChange = m.tvEpisodePage.playbackProgressChanged
-        watchedStateChange = m.tvEpisodePage.watchedStateChanged
         m.tvEpisodePage.callFunc("deactivate")
         m.dynamicPageHost.removeChild(m.tvEpisodePage)
         m.tvEpisodePage = invalid
@@ -220,11 +206,6 @@ sub tvEpisodeHandleSeasonSelected()
     if m.tvSeasonPage <> invalid then
         m.tvSeasonPage.visible = true
         m.header.visible = false
-        if watchedStateChange <> invalid and watchedStateChange.isWatched = true then
-            m.tvSeasonPage.watchedStateChange = watchedStateChange
-        else if playbackProgressChange <> invalid then
-            m.tvSeasonPage.playbackProgressChange = playbackProgressChange
-        end if
         m.tvSeasonPage.callFunc("activate")
     else
         tvSeasonShow(selection)
@@ -239,8 +220,14 @@ sub tvEpisodeHandleWatchedStateChanged()
     change = m.tvEpisodePage.watchedStateChanged
     if change = invalid then return
 
-    recordHomeMediaChange({ itemId: change.itemId, action: MediaState.Change.Watched, value: change.isWatched = true }, MediaItem.Type.Episode)
-    if m.tvSeasonPage <> invalid then m.tvSeasonPage.watchedStateChange = change
+    mediaChange = { itemId: change.itemId, action: MediaState.Change.Watched, value: change.isWatched = true }
+    recordHomeMediaChange(mediaChange, MediaItem.Type.Episode)
+    if m.tvSeasonPage <> invalid then
+        m.tvSeasonPage.watchedStateChange = change
+    else if m.tvShowPage <> invalid then
+        m.tvShowPage.mediaStateChange = mediaChange
+    end if
+    if m.videoLibraryPage <> invalid then m.videoLibraryPage.mediaStateChange = mediaChange
 end sub
 
 '-------------------------------------------------------------------------------
@@ -251,6 +238,12 @@ sub tvEpisodeHandlePlaybackProgressChanged()
     change = m.tvEpisodePage.playbackProgressChanged
     if change = invalid then return
 
-    recordHomeMediaChange({ itemId: change.itemId, action: MediaState.Change.Progress, positionTicks: change.positionTicks, durationTicks: change.durationTicks, isFinished: change.isFinished }, MediaItem.Type.Episode)
-    if m.tvSeasonPage <> invalid then m.tvSeasonPage.playbackProgressChange = change
+    progress = {}
+    progress.Append(change)
+    progress.action = MediaState.Change.Progress
+    recordHomeMediaChange(progress, MediaItem.Type.Episode)
+    routeTVShowPlaybackProgress(change)
+    routeTVSeasonPlaybackProgress(change)
+    routeVideoLibraryPlaybackProgress(change)
+    routeHomeMediaLibraryPlaybackProgress(change)
 end sub

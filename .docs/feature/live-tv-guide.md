@@ -64,7 +64,9 @@ uses the program's scheduled start and end and Roku's rendered video timestamp
 when the stream provides one in UTC. Otherwise the player estimates its position
 from tune-in time and holds the playhead during pause and buffering. The
 player loads schedule information for the tuned channel when the playing
-position falls outside the known airing. When airtimes are unavailable, the
+position falls outside the known airing. The guide and schedule lookup preserve
+whole UTC seconds from the playhead. The live-edge comparison uses the
+fractional timestamp. When airtimes are unavailable, the
 controls show **Live** in place of the timeline.
 
 Live TV keeps Play/Pause and hides the Media Options button. The timeline

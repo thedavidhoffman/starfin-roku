@@ -8,13 +8,36 @@ starts the Jellyfin playback-stop report, stops the local Roku `Video` node, and
 requests navigation back to the originating detail page without waiting for the
 HTTP response.
 
+For movies, the final progress event carries the source ID and watched state of
+the cut that played. For movies with multiple cuts, it also carries the catalog
+movie's watched state. Completion marks the catalog and cached cuts watched and
+clears their bookmarks, matching Jellyfin 12.0. Partial progress updates the
+played cut. Home and library cards use the catalog watched state and the reported
+position. MainScene forwards the event once.
+
+Episodes also report their watched status with progress. A partial rewatch keeps
+its watched check without changing unwatched episode counts or advancing the
+series queue. The retained series page receives progress for its current Resume
+target even when playback started through a season. Episode details carry the
+final bookmark through playback return, including when autoplay opens a different
+episode. The page uses that bookmark until a details request made after a
+successful stop response returns saved state. A failed stop keeps the local
+bookmark, and an acknowledged stop can clear it if Jellyfin did not save a
+resume point. The page publishes any confirmed change to the surfaces that hold
+the episode. Confirmed watched actions clear the episode bookmark and update the
+matching entry used by Previous/Next.
+
 Production code references Roku `Video.state` strings through
 `VideoPlayerState.Value`. `VideoPlayerState.Normalize()` lowercases values at
 the SceneGraph boundary and maps absent or unknown states to `None`.
 
-The stop response has no UI or navigation side effects. This prevents server
-response time, including the extra time Jellyfin may need to terminate an HLS
-transcode, from delaying the local player close.
+An episode stop report waits for the current playback's in-flight start or
+progress report and any earlier stop for the same server, account, and episode.
+PlaybackController keeps this queue across player replacements so a quick
+replay saves its final position after the earlier stop. The page can observe
+the stop after the player closes. Server response time, including the time
+Jellyfin may need to terminate an HLS transcode, does not delay local close or
+focus restoration.
 
 ## Exhausted Playback Recovery
 
@@ -35,8 +58,9 @@ is still completing. The new `VideoPlayer` component owns a separate
 player retain the old session identity. New playback therefore starts
 immediately and does not wait for the prior stop response.
 
-Late stop responses are intentionally ignored. They cannot close, stop, or
-otherwise mutate the replacement player.
+An episode page releases its stop observer when another playback starts, when
+navigation changes the episode, or when a watched action succeeds. A late stop or
+details response cannot overwrite a newer local bookmark.
 
 ## Player Replacement
 

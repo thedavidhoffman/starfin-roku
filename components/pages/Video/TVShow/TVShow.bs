@@ -605,8 +605,6 @@ end sub
 sub onPlaybackProgressChange()
     change = m.top.playbackProgressChange
     if change = invalid then return
-    refreshEpisodeCounts()
-    if change.isFinished <> true then return
 
     queue = m.pageState.playbackQueue
     if queue = invalid then return
@@ -615,8 +613,24 @@ sub onPlaybackProgressChange()
     if currentIndex < 0 or currentIndex >= queue.Count() then return
 
     currentItem = queue[currentIndex]
+    if currentItem = invalid or currentItem.item = invalid then return
     if Strings.ToString(currentItem.itemId) <> Strings.ToString(change.itemId) then return
 
+    episode = currentItem.item
+    wasPlayed = episode.UserData <> invalid and episode.UserData.Played = true
+    PlaybackProgress.ApplyChangeToItem(episode, change)
+    currentItem.startPositionTicks = PlaybackProgress.GetTicksFromItem(episode)
+    if wasPlayed <> episode.UserData.Played then refreshEpisodeCounts()
+    if change.isFinished <> true then
+        if currentItem.startPositionTicks > 0 then
+            m.videoToolbar.resumeItem = episode
+        else if m.videoToolbar.resumeItem <> invalid and m.videoToolbar.resumeItem.Id = episode.Id then
+            m.videoToolbar.resumeItem = invalid
+        end if
+        return
+    end if
+
+    m.videoToolbar.resumeItem = invalid
     nextIndex = currentIndex + 1
     if nextIndex >= queue.Count() then return
 
@@ -624,7 +638,6 @@ sub onPlaybackProgressChange()
     if nextItem = invalid or nextItem.item = invalid then return
 
     m.pageState.playbackQueueIndex = nextIndex
-    m.videoToolbar.resumeItem = invalid
     m.videoToolbar.playItem = nextItem.item
 end sub
 
@@ -1166,6 +1179,12 @@ sub onMediaStateChange()
             m.top.seasonWatchedStateChange = { seasonId: change.itemId, unplayedItemCount: unplayedCount }
             return
         end if
+    end for
+    if m.pageState.playbackQueue = invalid then return
+    for each entry in m.pageState.playbackQueue
+        if Strings.ToString(entry.itemId) <> Strings.ToString(change.itemId) then continue for
+        invalidatePlaybackTargets()
+        return
     end for
 end sub
 

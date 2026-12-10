@@ -1,3 +1,5 @@
+import "pkg:/source/tests/source/MovieVersionFixture.bs"
+
 namespace tests
 
     @SGNode("VideoPlayer")
@@ -24,6 +26,9 @@ namespace tests
                 canSeek: true
             }
             m.node.playback.hasEmittedFinalProgress = false
+            m.node.playback.episodeProgressReport = invalid
+            m.node.playback.episodeStopReport = invalid
+            m.top.episodeStopReports = invalid
             m.node.playback.hasReportedStart = false
             m.node.videoPlayer = { state: "playing", position: 2, duration: 100 }
             m.node.playstateTask = { request: invalid, control: "stop" }
@@ -112,9 +117,15 @@ namespace tests
 
             'bs:disable-next-line 1140
             reportPlaystateStop()
+            'bs:disable-next-line 1140
+            emitPlaybackProgress(false)
+            'bs:disable-next-line 1140
+            restored = getRestorePlaybackRequest()
 
-            m.assertEqual(m.node.playstateTask.request.status, "stop")
-            m.assertEqual(m.node.playstateTask.request.position, 2.0)
+            m.assertEqual(restored.episodeStopReport.request.status, "stop")
+            m.assertEqual(restored.episodeStopReport.request.position, 2.0)
+            m.assertEqual(restored.episodeReturnProgress.positionTicks, 20000000&)
+            m.assertInvalid(m.node.playstateTask.request)
         end function
 
         @it("reports the full episode duration when playback is completed explicitly")
@@ -126,8 +137,29 @@ namespace tests
             'bs:disable-next-line 1140
             reportPlaystateStop(true)
 
-            m.assertEqual(m.node.playstateTask.request.status, "stop")
-            m.assertEqual(m.node.playstateTask.request.position, 100)
+            m.assertEqual(m.node.playback.episodeStopReport.request.status, "stop")
+            m.assertEqual(m.node.playback.episodeStopReport.request.position, 100)
+        end function
+
+        @it("returns local episode progress while its stop waits for the in-flight progress report")
+        function _()
+            m.setCurrentItem({ Id: "episode-1", Type: "Episode", Name: "Episode", UserData: {} })
+            m.node.playback.hasReportedStart = true
+            progressReport = CreateObject("roSGNode", "Group")
+            progressReport.addField("response", "assocarray", false)
+            m.node.playback.episodeProgressReport = progressReport
+
+            'bs:disable-next-line 1140
+            reportPlaystateStop()
+            'bs:disable-next-line 1140
+            emitPlaybackProgress(false)
+            'bs:disable-next-line 1140
+            restored = getRestorePlaybackRequest()
+
+            m.assertEqual(restored.episodeReturnProgress.positionTicks, 20000000&)
+            m.assertEqual(restored.episodeStopReport.request.position, 2.0)
+            m.assertFalse(LCase(restored.episodeStopReport.control) = "run")
+            m.assertInvalid(restored.episodeStopReport.response)
         end function
 
         @it("keeps episodes eligible for periodic progress reporting")
@@ -151,7 +183,62 @@ namespace tests
 
             m.assertNotInvalid(m.top.playbackProgressChanged)
             m.assertEqual(m.top.playbackProgressChanged.positionTicks, 20000000&)
+            m.assertEqual(m.top.playbackProgressChanged.itemType, "Movie")
+            m.assertFalse(m.top.playbackProgressChanged.played)
             m.assertEqual(item.UserData.PlaybackPositionTicks, 20000000&)
+        end function
+
+        @it("publishes the cut and catalog watched states separately when an alternate rewatch stops")
+        function _()
+            versions = TestMovieVersions.Create()
+            alternate = versions.details["version-2"]
+            alternate.UserData.Played = true
+            versions = MovieVersions.Select(MovieVersions.CacheDetails(versions, "version-2", alternate), "version-2")
+            m.setCurrentItem(MovieVersions.GetSelectedItem(versions))
+            m.node.activePlayback.request.movieVersions = versions
+            m.node.activePlayback.mediaSourceId = "version-2"
+
+            'bs:disable-next-line 1140
+            emitPlaybackProgress(false)
+
+            change = m.top.playbackProgressChanged
+            m.assertTrue(change.played)
+            m.assertEqual(change.catalogPlayed, false)
+            m.assertEqual(change.mediaSourceId, "version-2")
+            m.assertEqual(change.positionTicks, 20000000&)
+            m.assertTrue(m.node.activePlayback.request.item.UserData.Played)
+        end function
+
+        @it("publishes updated catalog watched status after finishing the catalog source")
+        function _()
+            versions = TestMovieVersions.Create()
+            m.setCurrentItem(MovieVersions.GetSelectedItem(versions))
+            m.node.activePlayback.request.movieVersions = versions
+            m.node.activePlayback.mediaSourceId = "movie-1"
+
+            'bs:disable-next-line 1140
+            emitPlaybackProgress(true)
+
+            m.assertTrue(m.top.playbackProgressChanged.catalogPlayed)
+            m.assertTrue(m.top.playbackProgressChanged.played)
+        end function
+
+        @it("finishing an alternate publishes catalog completion and clears restored bookmarks")
+        function _()
+            versions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+            m.setCurrentItem(MovieVersions.GetSelectedItem(versions))
+            m.node.activePlayback.request.movieVersions = versions
+            m.node.activePlayback.mediaSourceId = "version-2"
+
+            'bs:disable-next-line 1140
+            emitPlaybackProgress(true)
+            'bs:disable-next-line 1140
+            restored = getRestorePlaybackRequest()
+
+            m.assertTrue(m.top.playbackProgressChanged.catalogPlayed)
+            m.assertTrue(restored.movieVersions.details["movie-1"].UserData.Played)
+            m.assertEqual(restored.movieVersions.details["movie-1"].UserData.PlaybackPositionTicks, 0)
+            m.assertEqual(restored.movieVersions.details["version-2"].UserData.PlaybackPositionTicks, 0)
         end function
 
         @it("emits and applies local episode progress")
@@ -164,6 +251,20 @@ namespace tests
             emitPlaybackProgress(false)
 
             m.assertNotInvalid(m.top.playbackProgressChanged)
+            m.assertEqual(item.UserData.PlaybackPositionTicks, 20000000&)
+        end function
+
+        @it("publishes the watched flag with an episode's partial rewatch")
+        function _()
+            item = { Id: "episode-1", Type: "Episode", RunTimeTicks: 1000000000&, UserData: { Played: true } }
+            m.setCurrentItem(item)
+
+            'bs:disable-next-line 1140
+            emitPlaybackProgress(false)
+
+            m.assertEqual(m.top.playbackProgressChanged.itemType, "Episode")
+            m.assertTrue(m.top.playbackProgressChanged.played)
+            m.assertTrue(item.UserData.Played)
             m.assertEqual(item.UserData.PlaybackPositionTicks, 20000000&)
         end function
 

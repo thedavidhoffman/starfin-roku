@@ -291,15 +291,37 @@ namespace tests
             m.assertEqual(m.top.findNode("videoToolbar").playItem.Id, "episode-2")
         end function
 
-        @it("ignores unfinished playback for queue advancement")
+        @it("resumes a watched episode without advancing the queue after a partial rewatch")
         function _()
-            m.node.pageState.playbackQueue = [{ itemId: "episode-1", item: m.createEpisode("episode-1") }, { itemId: "episode-2", item: m.createEpisode("episode-2") }]
-            m.top.playbackProgressChange = { itemId: "episode-1", isFinished: false }
+            episode = m.createEpisode("episode-1")
+            episode.UserData = { Played: true }
+            m.node.pageState.playbackQueue = [{ itemId: "episode-1", item: episode }, { itemId: "episode-2", item: m.createEpisode("episode-2") }]
+            m.node.pageState.playbackQueueIndex = 0
+            m.top.playbackProgressChange = { itemId: "episode-1", played: true, positionTicks: 250000000& }
 
             'bs:disable-next-line 1140
             onPlaybackProgressChange()
 
             m.assertEqual(m.node.pageState.playbackQueueIndex, 0)
+            resumed = m.top.findNode("videoToolbar").resumeItem
+            m.assertEqual(resumed.Id, "episode-1")
+            m.assertTrue(resumed.UserData.Played)
+            m.assertEqual(resumed.UserData.PlaybackPositionTicks, 250000000&)
+        end function
+
+        @it("keeps the current Resume target when progress belongs to another item")
+        function _()
+            episode = m.createEpisode("episode-1")
+            episode.UserData = { Played: true, PlaybackPositionTicks: 250000000& }
+            m.node.pageState.playbackQueue = [{ itemId: "episode-1", item: episode }]
+            m.node.pageState.playbackQueueIndex = 0
+            toolbar = m.top.findNode("videoToolbar")
+            toolbar.resumeItem = episode
+
+            m.top.playbackProgressChange = { itemId: "unrelated", isFinished: true }
+
+            m.assertEqual(toolbar.resumeItem.Id, "episode-1")
+            m.assertEqual(toolbar.resumeItem.UserData.PlaybackPositionTicks, 250000000&)
         end function
 
         @it("updates season watched state from unplayed count")

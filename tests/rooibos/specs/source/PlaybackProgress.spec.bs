@@ -138,6 +138,28 @@ namespace tests
             m.assertEqual(item.UserData.PlayedPercentage, 25.0)
         end function
 
+        @it("retains a movie's watched status when saving partial rewatch progress")
+        function _()
+            movie = { Type: "Movie", RunTimeTicks: 100000000&, UserData: { Played: true } }
+
+            result = PlaybackProgress.ApplyChangeToItem(movie, { isFinished: false, positionTicks: 25000000& })
+
+            m.assertTrue(result)
+            m.assertTrue(movie.UserData.Played)
+            m.assertEqual(movie.UserData.PlaybackPositionTicks, 25000000&)
+            m.assertEqual(movie.UserData.PlayedPercentage, 25.0)
+        end function
+
+        @it("applies a movie event's explicit unwatched state over a stale watched item")
+        function _()
+            movie = { Type: "Movie", UserData: { Played: true } }
+
+            PlaybackProgress.ApplyChangeToItem(movie, { isFinished: false, played: false, positionTicks: 25000000& })
+
+            m.assertFalse(movie.UserData.Played)
+            m.assertEqual(movie.UserData.PlaybackPositionTicks, 25000000&)
+        end function
+
         @it("uses duration fallback when applying active progress")
         function _()
             item = {}
@@ -175,6 +197,29 @@ namespace tests
             m.assertTrue(result)
             m.assertEqual(item.UserData.PlaybackPositionTicks, 0&)
             m.assertEqual(item.UserData.PlayedPercentage, 0.0)
+        end function
+
+        @it("preserves an episode's watched flag when a partial progress event has no played value")
+        function _()
+            episode = { Type: "Episode", RunTimeTicks: 100000000&, UserData: { Played: true } }
+
+            PlaybackProgress.ApplyChangeToItem(episode, { positionTicks: 25000000& })
+
+            m.assertTrue(episode.UserData.Played)
+            m.assertEqual(episode.UserData.PlaybackPositionTicks, 25000000&)
+        end function
+
+        @describe("PlaybackProgress.ApplyChangeToCatalogItem")
+
+        @it("keeps the catalog movie unwatched when an alternate cut finishes")
+        function _()
+            item = { Type: "Movie", UserData: { Played: false, PlaybackPositionTicks: 25000000& } }
+
+            result = PlaybackProgress.ApplyChangeToCatalogItem(item, { isFinished: true, played: true, catalogPlayed: false })
+
+            m.assertTrue(result)
+            m.assertFalse(item.UserData.Played)
+            m.assertEqual(item.UserData.PlaybackPositionTicks, 0)
         end function
 
     end class

@@ -23,6 +23,7 @@ import "pkg:/source/Logger.bs"
 import "pkg:/source/AppMessage.bs"
 import "pkg:/source/Spinner.bs"
 import "pkg:/source/PlaybackProgress.bs"
+import "pkg:/source/MediaState.bs"
 import "pkg:/source/PlaybackMode.bs"
 import "pkg:/source/SubtitleSelection.bs"
 import "pkg:/source/MediaOptions.bs"
@@ -142,8 +143,7 @@ sub renderMovie(item as dynamic, logoPending = false as boolean)
         overview: Format.FirstNonEmpty([item.Overview], "")
     }
     m.supplements.people = getPeople(item)
-    m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(item))
-    m.mediaToolbar.isWatched = isItemWatched(item)
+    refreshMoviePlaybackToolbar(item)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -152,6 +152,10 @@ end sub
 sub activate()
     AsyncLifecycle.BeginFromField(m.state.lifecycle, m.state.request, "itemId")
     LatestRequestLifecycle.Activate(m.state.detailsLoad)
+    if m.state.mediaInfoPending and m.state.movieVersions <> invalid and m.state.detailsLoad.active = invalid then
+        m.state.mediaInfoPending = false
+        renderMovie(m.state.item)
+    end if
     m.supplements.callFunc("resume")
     if m.state.focusArea = MovieFocus.Area.Supplements and m.supplements.hasItems = true then
         focusSupplementalContent(false)
@@ -474,9 +478,23 @@ sub handleStreamOptionsOverlayClosed(closed as object)
     if item = invalid or item.Id <> session.itemId then return
     result = closed.overlay.result
     if result = invalid then return
+    if session.context.generation <> m.state.mediaOptions.generation then
+        settingsChanges = {}
+        if result.videoMode <> invalid then settingsChanges.videoMode = result.videoMode
+        if result.maxVideoBitrate <> invalid then settingsChanges.maxVideoBitrate = result.maxVideoBitrate
+        result = settingsChanges
+    end if
     if result.mediaSourceId <> invalid then
         if result.movieVersions = invalid or result.movieVersions.itemId <> item.Id then return
-        selected = MovieVersions.Select(result.movieVersions, result.mediaSourceId)
+        versions = m.state.movieVersions
+        if versions = invalid then return
+        ' Media Options opened with a snapshot. Keep the page's state for versions it already owns.
+        for each sourceId in result.movieVersions.details
+            if versions.details[sourceId] = invalid and MovieVersions.FindSource(versions, sourceId) <> invalid then
+                versions = MovieVersions.CacheDetails(versions, sourceId, result.movieVersions.details[sourceId])
+            end if
+        end for
+        selected = MovieVersions.Select(versions, result.mediaSourceId)
         if selected = invalid then return
         m.state.movieVersions = selected
         m.state.item = MovieVersions.GetSelectedItem(selected)
@@ -516,16 +534,19 @@ end sub
 '-------------------------------------------------------------------------------
 sub runWatchedTask(action as string)
     if m.state.watched.pending <> invalid then return
-    if m.state.movieVersions <> invalid and MovieVersions.GetSelectedItem(m.state.movieVersions) = invalid then return
+    versions = m.state.movieVersions
+    if versions = invalid and m.state.mediaInfoPending then return
     item = m.state.item
     request = m.state.request
     if item = invalid or request = invalid then return
 
     itemId = Format.FirstNonEmpty([item.Id, request.itemId], "")
-    if itemId = "" then return
-
     sourceId = ""
-    if m.state.movieVersions <> invalid then sourceId = m.state.movieVersions.selectedSourceId
+    if versions <> invalid then
+        itemId = versions.itemId
+        sourceId = versions.selectedSourceId
+    end if
+    if itemId = "" then return
     m.state.watched.nextRequestId += 1
     m.state.watched.pending = { itemId: itemId, mediaSourceId: sourceId, requestId: m.state.watched.nextRequestId, action: action }
     m.watchedTask.request = {
@@ -565,21 +586,14 @@ sub onWatchedTaskResponse()
     itemId = Strings.ToString(response.itemId)
     if itemId = "" or itemId <> Format.FirstNonEmpty([item.Id], "") then return
 
-    refreshSelected = true
-    if m.state.movieVersions <> invalid then
-        details = m.state.movieVersions.details[pending.mediaSourceId]
-        if details = invalid then return
-        item = PlaybackRequest.Create({ item: details }).item
-        refreshSelected = pending.mediaSourceId = m.state.movieVersions.selectedSourceId
+    isWatched = pending.action = WatchedAction.Command.MarkAsWatched
+    change = { action: MediaState.Change.Watched, value: isWatched }
+    if m.state.movieVersions = invalid then
+        commitMoviePlaybackState(change, "")
+    else
+        reconcileVersionsAfterWatchedAction(change)
     end if
-    isWatched = Strings.ToString(response.action) = WatchedAction.Command.MarkAsWatched
-    updateItemWatchedState(item, isWatched, pending.mediaSourceId)
-    if refreshSelected then
-        item = m.state.item
-        m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(item))
-        m.mediaToolbar.isWatched = isWatched
-        m.mediaToolbar.callFunc("focusWatchedAction")
-    end if
+
     m.top.watchedStateChanged = {
         itemId: itemId
         isWatched: isWatched
@@ -587,6 +601,23 @@ sub onWatchedTaskResponse()
     actionText = "Marked as unwatched"
     if isWatched then actionText = "Marked as watched"
     m.log.activity(actionText + " " + ActivityLog.ItemTitle(item, "movie"))
+end sub
+
+'-------------------------------------------------------------------------------
+' reconcileVersionsAfterWatchedAction
+'-------------------------------------------------------------------------------
+sub reconcileVersionsAfterWatchedAction(change as object)
+    ' The request targeted the catalog item. Jellyfin versions differ in how they update alternates.
+    m.state.mediaOptions.generation += 1
+    versions = MovieVersions.InvalidateAlternateDetails(m.state.movieVersions)
+    versions.catalogPlayed = change.value = true
+    m.state.movieVersions = versions
+    if versions.details[versions.itemId] <> invalid then commitMoviePlaybackState(change, versions.itemId)
+
+    if versions.details[versions.selectedSourceId] = invalid then
+        Spinner.Show()
+        loadMovieVersion(versions.selectedSourceId, true)
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
@@ -641,24 +672,12 @@ sub onPlaybackProgressChange()
     if currentItemId = "" and m.state.request <> invalid then currentItemId = Strings.ToString(m.state.request.itemId)
     if itemId = "" or itemId <> currentItemId then return
 
-    if m.state.movieVersions <> invalid then
-        sourceId = Strings.ToString(change.mediaSourceId, m.state.movieVersions.selectedSourceId)
-        details = m.state.movieVersions.details[sourceId]
-        if details <> invalid then
-            details = PlaybackRequest.Create({ item: details }).item
-            PlaybackProgress.ApplyChangeToItem(details, change)
-            storeUpdatedMovieItem(details, sourceId)
-        end if
-        if sourceId <> m.state.movieVersions.selectedSourceId then
-            m.top.playbackProgressChanged = change
-            return
-        end if
-    end if
-    if m.state.movieVersions = invalid then updateItemPlaybackProgress(item, change)
-    item = m.state.item
-    m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(item))
-    m.mediaToolbar.isWatched = isItemWatched(item)
-    m.top.playbackProgressChanged = change
+    sourceId = ""
+    if m.state.movieVersions <> invalid then sourceId = Strings.ToString(change.mediaSourceId, m.state.movieVersions.selectedSourceId)
+    stateChange = {}
+    stateChange.Append(change)
+    stateChange.action = MediaState.Change.Progress
+    commitMoviePlaybackState(stateChange, sourceId)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -742,75 +761,60 @@ function getPeople(item as dynamic) as object
 end function
 
 '-------------------------------------------------------------------------------
-' isItemWatched
+' commitMoviePlaybackState
 '-------------------------------------------------------------------------------
-function isItemWatched(item as dynamic) as boolean
-    if item = invalid then return false
-    if item.UserData = invalid then return false
-
-    return item.UserData.Played = true
-end function
-
-'-------------------------------------------------------------------------------
-' updateItemWatchedState
-'-------------------------------------------------------------------------------
-sub updateItemWatchedState(item as dynamic, isWatched as boolean, sourceId = "" as string)
-    if item = invalid then return
-    if item.UserData = invalid then item.UserData = {}
-
-    item.UserData.Played = isWatched
-    if isWatched then
-        item.UserData.PlayedPercentage = 0
-        item.UserData.PlaybackPositionTicks = 0
-    else
-        item.UserData.PlayedPercentage = 0
-    end if
-
-    storeUpdatedMovieItem(item, sourceId)
-end sub
-
-'-------------------------------------------------------------------------------
-' updateItemPlaybackProgress
-'-------------------------------------------------------------------------------
-sub updateItemPlaybackProgress(item as dynamic, change as object)
-    if item = invalid then return
-    if item.UserData = invalid then item.UserData = {}
-
-    if change.isFinished = true then
-        item.UserData.Played = true
-        item.UserData.PlayedPercentage = 0
-        item.UserData.PlaybackPositionTicks = 0
-    else
-        positionTicks = getPlaybackProgressTicks(change.positionTicks)
-        item.UserData.Played = false
-        item.UserData.PlaybackPositionTicks = positionTicks
-        item.UserData.PlayedPercentage = PlaybackProgress.GetPercentage(positionTicks, item.RunTimeTicks, change.durationTicks)
-    end if
-
-    storeUpdatedMovieItem(item)
-end sub
-
-'-------------------------------------------------------------------------------
-' storeUpdatedMovieItem
-'-------------------------------------------------------------------------------
-sub storeUpdatedMovieItem(item as object, sourceId = "" as string)
-    if m.state.movieVersions = invalid then
-        m.state.item = item
+sub commitMoviePlaybackState(change as object, sourceId as string)
+    item = m.state.item
+    versions = m.state.movieVersions
+    if versions <> invalid and change.action = MediaState.Change.Progress and change.isFinished = true then
+        m.state.movieVersions = MovieVersions.ApplyCompletion(versions)
+        selectedItem = MovieVersions.GetSelectedItem(m.state.movieVersions)
+        if selectedItem <> invalid then m.state.item = selectedItem
+        refreshMoviePlaybackToolbar(m.state.item)
         return
     end if
-    if sourceId = "" then sourceId = m.state.movieVersions.selectedSourceId
-    m.state.movieVersions = MovieVersions.CacheDetails(m.state.movieVersions, sourceId, item)
-    if sourceId = m.state.movieVersions.selectedSourceId then m.state.item = MovieVersions.GetSelectedItem(m.state.movieVersions)
+    if versions <> invalid then
+        details = versions.details[sourceId]
+        if details = invalid then return
+        item = PlaybackRequest.Create({ item: details }).item
+    end if
+
+    if change.action <> MediaState.Change.Progress then
+        MediaState.ApplyToItem(item, change)
+    else if versions = invalid then
+        PlaybackProgress.ApplyChangeToCatalogItem(item, change)
+    else
+        PlaybackProgress.ApplyChangeToItem(item, change)
+    end if
+
+    if versions = invalid then
+        m.state.item = item
+    else
+        updatedVersions = MovieVersions.CacheDetails(versions, sourceId, item)
+        m.state.movieVersions = updatedVersions
+        if sourceId = versions.selectedSourceId then
+            m.state.item = MovieVersions.GetSelectedItem(updatedVersions)
+        else if updatedVersions.catalogPlayed = versions.catalogPlayed then
+            return
+        end if
+    end if
+    refreshMoviePlaybackToolbar(m.state.item)
 end sub
 
 '-------------------------------------------------------------------------------
-' getPlaybackProgressTicks
+' refreshMoviePlaybackToolbar
 '-------------------------------------------------------------------------------
-function getPlaybackProgressTicks(value as dynamic) as longinteger
-    if value = invalid or value <= 0 then return 0
-
-    return value
-end function
+sub refreshMoviePlaybackToolbar(item as dynamic)
+    versions = m.state.movieVersions
+    hasVersionDetails = versions = invalid or versions.details[versions.selectedSourceId] <> invalid
+    m.mediaToolbar.supportsPlayback = hasVersionDetails
+    m.mediaToolbar.supportsWatchedActions = versions <> invalid or not m.state.mediaInfoPending
+    if not hasVersionDetails then item = invalid
+    m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(item))
+    isWatched = item <> invalid and item.UserData <> invalid and item.UserData.Played = true
+    if versions <> invalid then isWatched = versions.catalogPlayed
+    m.mediaToolbar.isWatched = isWatched
+end sub
 
 '-------------------------------------------------------------------------------
 ' getSubtitleStreams

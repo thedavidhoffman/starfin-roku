@@ -33,8 +33,12 @@ end sub
 '-------------------------------------------------------------------------------
 ' queueEpisodeDetailsLoad
 '-------------------------------------------------------------------------------
-sub queueEpisodeDetailsLoad(request as object, isPlaybackRefresh as boolean)
-    LatestRequestLifecycle.Queue(m.state.detailsLoad, request, { isPlaybackRefresh: isPlaybackRefresh })
+sub queueEpisodeDetailsLoad(request as object, isPlaybackRefresh as boolean, canReconcileProgress = false as boolean)
+    LatestRequestLifecycle.Queue(m.state.detailsLoad, request, {
+        isPlaybackRefresh: isPlaybackRefresh
+        canReconcileProgress: canReconcileProgress
+        playbackGeneration: m.state.playbackRefresh.generation
+    })
     startPendingEpisodeDetailsLoad()
 end sub
 
@@ -91,6 +95,7 @@ sub handleEpisodeDetailsResponse(task as dynamic)
             context = {}
             m.state.detailsLoad.active.context = context
         end if
+        if context.isPlaybackRefresh = true and context.playbackGeneration <> m.state.playbackRefresh.generation then return
         if action = TVEpisodeTaskResponse.Action.Primary then
             applyPrimaryEpisodeResponse(response, context)
         else
@@ -112,9 +117,13 @@ sub handleEpisodeDetailsResponse(task as dynamic)
 
     context = completion.context
     if context = invalid then context = {}
+    if context.isPlaybackRefresh = true and context.playbackGeneration <> m.state.playbackRefresh.generation then
+        startPendingEpisodeDetailsLoad()
+        return
+    end if
     if response.ok <> true then
         m.state.mediaInfoPending = false
-        if context.isPlaybackRefresh = true then m.state.playbackRefreshPending = false
+        if context.isPlaybackRefresh = true then m.state.playbackRefresh.pending = false
         renderEpisodeContent(m.state.itemContent, false)
         Spinner.Hide()
         message = (response.failureKind <> invalid ? "Unable to load this episode. " : "") + RequestFailure.GetDisplayMessage(response, "Unable to load this episode.")
@@ -148,15 +157,17 @@ sub applyPrimaryEpisodeResponse(response as object, context as object)
     context.primaryApplied = true
     m.state.mediaInfoPending = false
     isPlaybackRefresh = context.isPlaybackRefresh = true
+    playbackRefresh = m.state.playbackRefresh
     if isPlaybackRefresh then
-        m.state.playbackRefreshPending = false
+        playbackRefresh.pending = false
         m.state.request.startPositionTicks = invalid
     end if
     applyEpisodeSeriesResponse(response.series, context)
+    progressChange = reconcileRefreshedEpisodeProgress(response.payload, context.canReconcileProgress = true)
     applyEpisodeDetails(response.payload, context.seriesResolved <> true)
+    if progressChange <> invalid then m.top.playbackProgressChanged = progressChange
     m.cast.people = getPeople(response.payload)
     if isPlaybackRefresh <> true then m.log.activity("Viewing episode " + ActivityLog.EpisodeTitle(response.payload))
-    if isPlaybackRefresh then notifyRefreshedWatchedState(response.payload)
     Spinner.Hide()
 end sub
 
@@ -188,14 +199,65 @@ end sub
 '-------------------------------------------------------------------------------
 ' refreshPlaybackState
 '-------------------------------------------------------------------------------
-sub refreshPlaybackState()
+sub refreshPlaybackState(playRequest = invalid as dynamic)
+    if m.state.request = invalid then return
+    itemId = Strings.ToString(m.state.request.itemId)
+    if playRequest <> invalid and Strings.ToString(playRequest.itemId) <> itemId then return
+
+    cancelEpisodePlaybackRefresh()
+    playbackRefresh = m.state.playbackRefresh
+    if playRequest <> invalid then
+        progress = playRequest.episodeReturnProgress
+        if progress <> invalid and Strings.ToString(progress.itemId) = itemId then
+            playbackRefresh.progress = progress
+            updateItemPlaybackProgress(m.state.itemContent, progress)
+        end if
+        report = playRequest.episodeStopReport
+        if report <> invalid and report.request <> invalid and Strings.ToString(report.request.itemId) = itemId then
+            playbackRefresh.stopReport = report
+            report.observeFieldScoped("response", "onEpisodeStopReportResponse")
+            onEpisodeStopReportResponse()
+            return
+        end if
+    end if
+    queuePlaybackRefresh(false)
+end sub
+
+'-------------------------------------------------------------------------------
+' onEpisodeStopReportResponse
+'-------------------------------------------------------------------------------
+sub onEpisodeStopReportResponse(event = invalid as dynamic)
+    report = m.state.playbackRefresh.stopReport
+    if report = invalid or (event <> invalid and not report.isSameNode(event.getRoSGNode())) then return
+    response = report.response
+    if response = invalid then return
+
+    cancelEpisodePlaybackRefresh()
+    queuePlaybackRefresh(response.ok = true)
+end sub
+
+'-------------------------------------------------------------------------------
+' cancelEpisodePlaybackRefresh
+'-------------------------------------------------------------------------------
+sub cancelEpisodePlaybackRefresh()
+    playbackRefresh = m.state.playbackRefresh
+    if playbackRefresh.stopReport <> invalid then playbackRefresh.stopReport.unobserveFieldScoped("response")
+    playbackRefresh.stopReport = invalid
+    playbackRefresh.pending = false
+    playbackRefresh.generation += 1
+end sub
+
+'-------------------------------------------------------------------------------
+' queuePlaybackRefresh
+'-------------------------------------------------------------------------------
+sub queuePlaybackRefresh(canReconcileProgress as boolean)
     request = m.state.request
     if request = invalid then return
 
     itemId = Strings.ToString(request.itemId)
     if itemId = "" then return
 
-    m.state.playbackRefreshPending = true
+    m.state.playbackRefresh.pending = true
     queueEpisodeDetailsLoad({
         server: request.server
         token: request.token
@@ -203,23 +265,39 @@ sub refreshPlaybackState()
         itemId: itemId
         series: request.series
         loadPlaybackQueue: false
-    }, true)
+    }, true, canReconcileProgress)
 end sub
 
 '-------------------------------------------------------------------------------
-' notifyRefreshedWatchedState
+' reconcileRefreshedEpisodeProgress
 '-------------------------------------------------------------------------------
-sub notifyRefreshedWatchedState(item as dynamic)
-    if item = invalid or item.UserData = invalid then return
-    if item.UserData.Played <> true then return
+function reconcileRefreshedEpisodeProgress(item as dynamic, canReconcileProgress as boolean) as dynamic
+    previous = m.state.playbackRefresh.progress
+    if previous = invalid or item = invalid then return invalid
+    itemId = Strings.ToString(item.Id)
+    if itemId <> Strings.ToString(previous.itemId) then return invalid
+    if not canReconcileProgress or item.UserData = invalid or item.UserData.Played = invalid then
+        PlaybackProgress.ApplyChangeToItem(item, previous)
+        return invalid
+    end if
 
-    m.state.playbackProgressChange = invalid
-    m.top.playbackProgressChanged = invalid
-    m.top.watchedStateChanged = {
-        itemId: Strings.ToString(item.Id)
-        isWatched: true
+    played = item.UserData.Played = true
+    positionTicks = PlaybackProgress.GetTicksFromItem(item)
+    previousPosition = previous.positionTicks
+    if previous.isFinished = true then previousPosition = 0
+    if played = previous.played and positionTicks = previousPosition then return invalid
+
+    change = {
+        itemId: itemId
+        itemType: MediaItem.Type.Episode
+        played: played
+        positionTicks: positionTicks
+        durationTicks: item.RunTimeTicks
+        isFinished: played and positionTicks = 0 and previous.played = false
     }
-end sub
+    m.state.playbackRefresh.progress = change
+    return change
+end function
 
 '-------------------------------------------------------------------------------
 ' applyPlaybackQueueDetails
@@ -242,12 +320,7 @@ sub applyPlaybackQueueDetails(response as object)
         selection.season = m.state.request.season
         EpisodeQueueIdentity.Apply(selection, selection.playbackQueueScope, m.state.request.episodeQueueId)
         applySelectedStreamsToPlaySelection(selection)
-        for each entry in selection.playbackQueue
-            if Strings.ToString(entry.itemId) = selection.itemId then
-                entry.item = selection.item
-                entry.startPositionTicks = selection.startPositionTicks
-            end if
-        end for
+        syncEpisodeQueueSelection(selection)
     end if
     updateEpisodeBrowseState()
 end sub
@@ -280,6 +353,10 @@ sub applyEpisodeDetails(details as dynamic, logoPending = false as boolean)
 
     item = buildEpisodeContentNode(details)
     m.state.itemContent = item
-    m.state.playSelection = buildPlaySelection(details)
+    selection = buildPlaySelection(details)
+    m.state.playSelection = selection
+    if selection <> invalid and item.itemType = MediaItem.Type.Episode then
+        commitEpisodePlaybackState(item, details, selection.startPositionTicks)
+    end if
     renderEpisodeContent(item, logoPending)
 end sub

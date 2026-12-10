@@ -60,7 +60,16 @@ sub onWatchedTaskResponse()
     if itemId = "" or itemId <> Strings.ToString(item.itemId) then return
 
     isWatched = Strings.ToString(response.action) = WatchedAction.Command.MarkAsWatched
+    refreshWasPending = m.state.playbackRefresh.pending or m.state.playbackRefresh.stopReport <> invalid
+    cancelEpisodePlaybackRefresh()
     updateItemWatchedState(item, isWatched)
+    if m.state.request <> invalid then m.state.request.startPositionTicks = invalid
+    m.state.playbackRefresh.progress = invalid
+    if item.itemType = MediaItem.Type.Episode then
+        m.state.playbackRefresh.progress = { itemId: itemId, played: isWatched, positionTicks: 0 }
+    end if
+    m.top.playbackProgressChanged = invalid
+    if refreshWasPending then queuePlaybackRefresh(false)
     m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(item.raw))
     m.mediaToolbar.isWatched = isWatched
     m.mediaToolbar.callFunc("focusWatchedAction")
@@ -80,9 +89,6 @@ sub onPlaybackProgressChange()
     change = m.top.playbackProgressChange
     if change = invalid then return
 
-    m.state.playbackProgressChange = change
-    m.top.playbackProgressChanged = change
-
     item = m.state.itemContent
     if item = invalid or item.raw = invalid then
         return
@@ -93,9 +99,9 @@ sub onPlaybackProgressChange()
         return
     end if
 
+    cancelEpisodePlaybackRefresh()
+    m.state.playbackRefresh.progress = change
     updateItemPlaybackProgress(item, change)
-    m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(item.raw))
-    m.mediaToolbar.isWatched = isItemWatched(item)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -141,16 +147,12 @@ sub updateItemWatchedState(item as dynamic, isWatched as boolean)
         end if
     end if
 
-    if isWatched then
-        raw.UserData.PlayedPercentage = 0
-        raw.UserData.PlaybackPositionTicks = 0
-    else
-        raw.UserData.PlayedPercentage = 0
-    end if
+    raw.UserData.PlayedPercentage = 0
+    if isWatched or item.itemType = MediaItem.Type.Episode then raw.UserData.PlaybackPositionTicks = 0
 
-    item.raw = raw
-    m.state.itemContent = item
     if Strings.ToString(item.itemType) = MediaItem.Type.Season then
+        item.raw = raw
+        m.state.itemContent = item
         ' The season is the action target; its playable selection must remain an episode.
         request = m.state.request
         if request <> invalid and Type(request.playbackQueue) = "roArray" then
@@ -159,14 +161,14 @@ sub updateItemWatchedState(item as dynamic, isWatched as boolean)
                     if entry.item.UserData = invalid then entry.item.UserData = {}
                     entry.item.UserData.Played = isWatched
                     entry.item.UserData.PlayedPercentage = 0
-                    if isWatched then entry.item.UserData.PlaybackPositionTicks = 0
+                    entry.item.UserData.PlaybackPositionTicks = 0
                     entry.startPositionTicks = PlaybackProgress.GetTicksFromItem(entry.item)
                 end if
             end for
             m.state.playSelection = buildSeasonPlaySelection(request)
         end if
-    else if m.state.playSelection <> invalid then
-        m.state.playSelection.item = raw
+    else
+        commitEpisodePlaybackState(item, raw)
     end if
 end sub
 
@@ -177,32 +179,42 @@ sub updateItemPlaybackProgress(item as dynamic, change as object)
     if item = invalid or item.raw = invalid then return
 
     raw = item.raw
-    if raw.UserData = invalid then raw.UserData = {}
+    PlaybackProgress.ApplyChangeToItem(raw, change)
+    if m.state.request <> invalid then m.state.request.startPositionTicks = invalid
+    commitEpisodePlaybackState(item, raw)
+    m.mediaToolbar.resumePositionSeconds = PlaybackProgress.TicksToSeconds(PlaybackProgress.GetTicksFromItem(raw))
+    m.mediaToolbar.isWatched = isItemWatched(item)
+end sub
 
-    if change.isFinished = true then
-        raw.UserData.Played = true
-        raw.UserData.PlayedPercentage = 0
-        raw.UserData.PlaybackPositionTicks = 0
-    else
-        positionTicks = getPlaybackProgressTicks(change.positionTicks)
-        raw.UserData.Played = false
-        raw.UserData.PlaybackPositionTicks = positionTicks
-        raw.UserData.PlayedPercentage = PlaybackProgress.GetPercentage(positionTicks, raw.RunTimeTicks, change.durationTicks)
-    end if
-
+'-------------------------------------------------------------------------------
+' commitEpisodePlaybackState
+'-------------------------------------------------------------------------------
+sub commitEpisodePlaybackState(item as object, raw as object, positionTicks = invalid as dynamic)
     item.raw = raw
+    progressPercent = PlaybackProgress.GetDisplayPercentage(raw)
+    item.progressPercent = progressPercent
+    item.progressWidth = getProgressWidth(progressPercent)
     m.state.itemContent = item
-    if m.state.playSelection <> invalid then
-        m.state.playSelection.item = raw
-        m.state.playSelection.startPositionTicks = raw.UserData.PlaybackPositionTicks
+    if m.state.request <> invalid then m.state.request.item = raw
+    selection = m.state.playSelection
+    if selection <> invalid then
+        selection.item = raw
+        if positionTicks = invalid then positionTicks = PlaybackProgress.GetTicksFromItem(raw)
+        selection.startPositionTicks = positionTicks
+        syncEpisodeQueueSelection(selection)
     end if
 end sub
 
 '-------------------------------------------------------------------------------
-' getPlaybackProgressTicks
+' syncEpisodeQueueSelection
 '-------------------------------------------------------------------------------
-function getPlaybackProgressTicks(value as dynamic) as longinteger
-    if value = invalid or value <= 0 then return 0
+sub syncEpisodeQueueSelection(selection as dynamic)
+    if selection = invalid or Type(selection.playbackQueue) <> "roArray" then return
+    for each entry in selection.playbackQueue
+        if entry <> invalid and Strings.ToString(entry.itemId) = selection.itemId then
+            entry.item = selection.item
+            entry.startPositionTicks = selection.startPositionTicks
+        end if
+    end for
+end sub
 
-    return value
-end function

@@ -1,3 +1,6 @@
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/Number.bs"
+
 namespace PlaybackProgress
 
     '---------------------------------------------------------------------------
@@ -51,13 +54,51 @@ namespace PlaybackProgress
             item.UserData.PlaybackPositionTicks = 0
         else
             positionTicks = PlaybackProgress.__GetTicks(change.positionTicks)
-            item.UserData.Played = false
+            item.UserData.Played = GetPlayedAfterChange(item, change)
             item.UserData.PlaybackPositionTicks = positionTicks
             item.UserData.PlayedPercentage = PlaybackProgress.GetPercentage(positionTicks, item.RunTimeTicks, change.durationTicks)
         end if
 
         return true
 
+    end function
+
+    '---------------------------------------------------------------------------
+    ' PlaybackProgress.GetPlayedAfterChange
+    '---------------------------------------------------------------------------
+    function GetPlayedAfterChange(item as object, change as object) as boolean
+        if change.isFinished = true then return true
+        if item.Type <> MediaItem.Type.Movie and item.Type <> MediaItem.Type.Episode then return false
+        if change.played <> invalid then return change.played = true
+        return item.UserData <> invalid and item.UserData.Played = true
+    end function
+
+    '---------------------------------------------------------------------------
+    ' PlaybackProgress.GetDisplayPercentage
+    '---------------------------------------------------------------------------
+    function GetDisplayPercentage(item as dynamic) as float
+        if item = invalid or item.UserData = invalid then return 0
+        progressTicks = GetTicksFromItem(item)
+        if item.UserData.Played = true then
+            if item.Type <> MediaItem.Type.Movie and item.Type <> MediaItem.Type.Episode then return 0
+            if progressTicks <= 0 then return 0
+            if item.RunTimeTicks <> invalid and item.RunTimeTicks > 0 then return GetPercentage(progressTicks, item.RunTimeTicks)
+        end if
+        playedPercentage = Number.ToFloat(item.UserData.PlayedPercentage, 0)
+        if playedPercentage > 100 then return 100
+        if playedPercentage > 0 then return playedPercentage
+        return GetPercentage(progressTicks, item.RunTimeTicks)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' PlaybackProgress.ApplyChangeToCatalogItem
+    '---------------------------------------------------------------------------
+    function ApplyChangeToCatalogItem(item as dynamic, change as dynamic) as boolean
+        if not ApplyChangeToItem(item, change) then return false
+        if item.Type = MediaItem.Type.Movie and change.catalogPlayed <> invalid then
+            item.UserData.Played = change.catalogPlayed = true
+        end if
+        return true
     end function
 
     '---------------------------------------------------------------------------

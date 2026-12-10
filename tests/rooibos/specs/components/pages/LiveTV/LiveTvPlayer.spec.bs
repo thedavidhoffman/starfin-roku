@@ -169,8 +169,8 @@ namespace tests
             airing = m.node.controls.airing
             m.assertEqual(airing.title, "Nightly News")
             m.assertEqual(m.top.callFunc("getProgramTitle"), "Nightly News")
-            m.assertEqual(airing.duration, 3600)
-            m.assertEqual(airing.position, 1188)
+            m.assertEqual(airing.duration, 3600.0)
+            m.assertEqual(airing.position, 1188.0)
         end function
 
         @it("holds the estimated playhead through a pause")
@@ -200,7 +200,7 @@ namespace tests
             'bs:disable-next-line 1140
             updateLiveAiring()
 
-            m.assertEqual(m.node.controls.airing.position, 1202)
+            m.assertEqual(m.node.controls.airing.position, 1202.0)
         end function
 
         @it("exposes the channel and the rendered playback time for guide focus")
@@ -219,14 +219,16 @@ namespace tests
 
         @it("identifies playing video within the live-edge tolerance")
         function _()
-            now = DateTime.NowSeconds()
-            m.startChannel(now - 1200, now + 2400)
+            now% = 1796915268
+            renderedTime% = 1796915256
+            m.stubCall(DateTime.NowSeconds, now%)
+            m.startChannel(now% - 1200, now% + 2400)
             m.acceptStream()
-            m.setPlaying(now - 12)
+            m.setPlaying(renderedTime%)
 
             airing = m.top.callFunc("getAiringLocation")
 
-            m.assertEqual(airing.timestamp, now - 12)
+            m.assertEqual(airing.timestamp, renderedTime%)
             m.assertTrue(airing.atLiveEdge)
         end function
 
@@ -246,11 +248,15 @@ namespace tests
 
         @it("presents the new airing when the tuned channel schedule rolls over")
         function _()
-            now = DateTime.NowSeconds()
+            now = 1796915256
+            m.stubCall(DateTime.NowSeconds, now)
             m.startChannel(now - 1800, now - 60)
             m.acceptStream()
             m.setPlaying(now)
             request = m.node.liveAiring.task.request
+
+            m.assertEqual(request.startTime, DateTime.SecondsToIso(now - 1))
+            m.assertEqual(request.endTime, DateTime.SecondsToIso(now + 3600))
 
             m.node.liveAiring.task.response = {
                 ok: true
@@ -268,8 +274,8 @@ namespace tests
             onLiveAiringSchedule()
 
             m.assertEqual(m.node.controls.airing.title, "Evening Movie")
-            m.assertEqual(m.node.controls.airing.duration, 3600)
-            m.assertEqual(m.node.controls.airing.position, 60)
+            m.assertEqual(m.node.controls.airing.duration, 3600.0)
+            m.assertEqual(m.node.controls.airing.position, 60.0)
         end function
 
         private sub startChannel(startTime as integer, endTime as integer, fromGuide = true as boolean)

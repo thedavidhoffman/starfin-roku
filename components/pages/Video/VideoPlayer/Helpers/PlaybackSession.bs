@@ -1,4 +1,5 @@
 import "pkg:/source/WatchedAction.bs"
+import "pkg:/source/MediaItem.bs"
 import "pkg:/source/Format.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/RequestFailure.bs"
@@ -284,6 +285,8 @@ sub resetPlaybackForStart(item as dynamic, startPositionSeconds as integer)
     m.recovery.lastSafePosition = startPositionSeconds
     m.playback.duration = VideoPlayerMetadata.GetRuntimeSeconds(item)
     m.playback.hasEmittedFinalProgress = false
+    m.playback.episodeProgressReport = invalid
+    m.playback.episodeStopReport = invalid
     m.playback.position = startPositionSeconds
     m.playback.waitingForStartPosition = startPositionSeconds > 0
     m.playback.previewPosition = startPositionSeconds
@@ -392,9 +395,16 @@ sub emitPlaybackProgress(isFinished as boolean)
         isFinished: isFinished
         isPaused: VideoPlayerState.Normalize(m.videoPlayer.state) = VideoPlayerState.Value.Paused
     }
+    item = m.activePlayback.context.item
+    if item <> invalid and (item.Type = MediaItem.Type.Movie or item.Type = MediaItem.Type.Episode) then
+        change.itemType = item.Type
+        change.played = isFinished or (item.UserData <> invalid and item.UserData.Played = true)
+    end if
     applyPlaybackProgressChange(change)
-    m.top.playbackProgressChanged = change
+    request = getAcceptedOrPendingPlaybackRequest()
+    if request <> invalid and request.movieVersions <> invalid then change.catalogPlayed = request.movieVersions.catalogPlayed
     m.playback.hasEmittedFinalProgress = true
+    m.top.playbackProgressChanged = change
 end sub
 
 '-------------------------------------------------------------------------------
@@ -452,7 +462,9 @@ sub applyPlaybackProgressChangeToPlayRequest(change as object)
     if Strings.ToString(request.itemId) <> Strings.ToString(change.itemId) then return
 
     PlaybackProgress.ApplyChangeToItem(request.item, change)
-    if request.movieVersions <> invalid then
+    if request.movieVersions <> invalid and change.isFinished = true then
+        request.movieVersions = MovieVersions.ApplyCompletion(request.movieVersions)
+    else if request.movieVersions <> invalid then
         request.movieVersions = MovieVersions.CacheDetails(request.movieVersions, request.movieVersions.selectedSourceId, request.item)
     end if
 end sub
@@ -470,7 +482,16 @@ end function
 ' getRestorePlaybackRequest
 '-------------------------------------------------------------------------------
 function getRestorePlaybackRequest() as dynamic
-    if m.activePlayback <> invalid then return PlaybackRequest.Create(m.activePlayback.request)
+    if m.activePlayback <> invalid then
+        request = PlaybackRequest.Create(m.activePlayback.request)
+        progress = invalid
+        if m.playback.hasEmittedFinalProgress then progress = m.top.playbackProgressChanged
+        if progress <> invalid and progress.itemType = MediaItem.Type.Episode then
+            request.episodeReturnProgress = progress
+            request.episodeStopReport = m.playback.episodeStopReport
+        end if
+        return request
+    end if
     if m.pendingPlaybackRequest = invalid then return invalid
     return PlaybackRequest.Create(m.pendingPlaybackRequest)
 end function
@@ -685,7 +706,7 @@ end sub
 ' reportPlaystateStop
 '-------------------------------------------------------------------------------
 sub reportPlaystateStop(isFinished = false as boolean)
-    if m.playback.hasReportedStart <> true then return
+    if m.playback.hasReportedStart <> true or m.activePlayback = invalid then return
 
     m.playstateTimer.control = TimerControl.Command.Stop
     positionOverride = invalid
@@ -693,24 +714,46 @@ sub reportPlaystateStop(isFinished = false as boolean)
         positionOverride = m.playback.duration
         if positionOverride = invalid or positionOverride <= 0 then positionOverride = m.videoPlayer.duration
     end if
-    reportPlaystate(Playstate.Status.Stop, positionOverride)
+    episodeStop = invalid
+    precedingReport = invalid
+    item = m.activePlayback.context.item
+    if item <> invalid and item.Type = MediaItem.Type.Episode and tracksCurrentPlaybackProgress() then
+        ' The returned episode page can observe this report after the player is detached.
+        episodeStop = CreateObject("roSGNode", "PlaystateTask")
+        precedingReport = m.playback.episodeProgressReport
+        m.playback.episodeProgressReport = invalid
+        m.playback.episodeStopReport = episodeStop
+    end if
+    reportPlaystate(Playstate.Status.Stop, positionOverride, episodeStop, precedingReport)
     m.playback.hasReportedStart = false
 end sub
 
 '-------------------------------------------------------------------------------
 ' reportPlaystate
 '-------------------------------------------------------------------------------
-sub reportPlaystate(status as string, positionOverride = invalid as dynamic)
+sub reportPlaystate(status as string, positionOverride = invalid as dynamic, episodeStop = invalid as dynamic, precedingReport = invalid as dynamic)
     if m.activePlayback = invalid then return
     if m.activePlayback.session.server = "" or m.activePlayback.session.token = "" or m.activePlayback.session.itemId = "" then return
 
+    tracksProgress = tracksCurrentPlaybackProgress()
+    reportTask = m.playstateTask
+    item = m.activePlayback.context.item
+    if episodeStop <> invalid then
+        reportTask = episodeStop
+    else if item <> invalid and item.Type = MediaItem.Type.Episode and tracksProgress then
+        priorReport = m.playback.episodeProgressReport
+        if priorReport <> invalid and priorReport.response = invalid then return
+        ' Give each issued episode report its own response, even before Task.state becomes Run.
+        reportTask = CreateObject("roSGNode", "PlaystateTask")
+        m.playback.episodeProgressReport = reportTask
+    end if
+
     position = getCurrentPlaybackPosition()
     if positionOverride <> invalid and positionOverride > 0 then position = positionOverride
-    if tracksCurrentPlaybackProgress() <> true then position = 0
+    if not tracksProgress then position = 0
     isPaused = VideoPlayerState.Normalize(m.videoPlayer.state) = VideoPlayerState.Value.Paused
     m.log.write("Playstate " + status + " itemId=" + m.activePlayback.session.itemId + " position=" + Strings.ToString(position) + " paused=" + boolToText(isPaused))
-
-    m.playstateTask.request = {
+    reportTask.request = {
         server: m.activePlayback.session.server
         token: m.activePlayback.session.token
         itemId: m.activePlayback.session.itemId
@@ -723,7 +766,12 @@ sub reportPlaystate(status as string, positionOverride = invalid as dynamic)
         position: position
         isPaused: isPaused
     }
-    m.playstateTask.control = TaskControl.Command.Run
+    if episodeStop = invalid then
+        reportTask.control = TaskControl.Command.Run
+    else
+        if m.top.episodeStopReports = invalid then m.top.episodeStopReports = CreateObject("roSGNode", "EpisodeStopReports")
+        m.top.episodeStopReports.callFunc("submit", reportTask, precedingReport, m.activePlayback.session.userId)
+    end if
 end sub
 
 '-------------------------------------------------------------------------------

@@ -1,0 +1,80 @@
+import "pkg:/source/String.bs"
+import "pkg:/source/TaskControl.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.queues = []
+end sub
+
+'-------------------------------------------------------------------------------
+' submit
+'-------------------------------------------------------------------------------
+sub submit(stopReport as object, precedingReport as dynamic, userId as dynamic)
+    request = stopReport.request
+    accountId = Strings.ToString(userId)
+    if accountId = "" then accountId = request.token
+    ' Jellyfin saves a bookmark per account and item across playback sessions.
+    for each queue in m.queues
+        if queue.server = request.server and queue.accountId = accountId and queue.itemId = request.itemId then
+            queue.reports.Push({ stopReport: stopReport, precedingReport: precedingReport })
+            return
+        end if
+    end for
+
+    queue = {
+        server: request.server
+        accountId: accountId
+        itemId: request.itemId
+        reports: [{ stopReport: stopReport, precedingReport: precedingReport }]
+    }
+    m.queues.Push(queue)
+    startNextStopReport(queue)
+end sub
+
+'-------------------------------------------------------------------------------
+' startNextStopReport
+'-------------------------------------------------------------------------------
+sub startNextStopReport(queue as object)
+    entry = queue.reports[0]
+    preceding = entry.precedingReport
+    if preceding <> invalid then
+        preceding.observeFieldScoped("response", "onReportResponse")
+        if preceding.response = invalid then return
+        preceding.unobserveFieldScoped("response")
+        entry.precedingReport = invalid
+    end if
+
+    entry.stopReport.observeFieldScoped("response", "onReportResponse")
+    entry.stopReport.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onReportResponse
+'-------------------------------------------------------------------------------
+sub onReportResponse(event as object)
+    report = event.getRoSGNode()
+    if report.response = invalid then return
+
+    for index = 0 to m.queues.Count() - 1
+        queue = m.queues[index]
+        entry = queue.reports[0]
+        if entry.precedingReport <> invalid and report.isSameNode(entry.precedingReport) then
+            report.unobserveFieldScoped("response")
+            entry.precedingReport = invalid
+            startNextStopReport(queue)
+            return
+        end if
+        if not report.isSameNode(entry.stopReport) then continue for
+
+        report.unobserveFieldScoped("response")
+        queue.reports.Shift()
+        if queue.reports.Count() = 0 then
+            m.queues.Delete(index)
+        else
+            startNextStopReport(queue)
+        end if
+        return
+    end for
+end sub

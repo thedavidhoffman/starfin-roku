@@ -36,6 +36,31 @@ namespace tests
             m.assertEqual(MovieVersions.Options(versions), [{ key: "movie-1", label: "1080p Theatrical" }, { key: "version-2", label: "720p Director's cut" }])
         end function
 
+        @it("retains watched status when the catalog ID is not a playable source")
+        function _()
+            item = { Id: "catalog", Type: "Movie", UserData: { Played: true }, MediaSources: [{ Id: "cut-1" }, { Id: "cut-2" }] }
+            versions = MovieVersions.Create(item)
+            m.assertInvalid(versions.details["catalog"])
+
+            versions = MovieVersions.CacheDetails(versions, "cut-2", { Id: "cut-2", UserData: { Played: false } })
+            selected = MovieVersions.Select(versions, "cut-2")
+            refreshed = MovieVersions.InvalidateAlternateDetails(selected)
+
+            m.assertFalse(MovieVersions.GetSelectedItem(selected).UserData.Played)
+            m.assertTrue(refreshed.catalogPlayed)
+        end function
+
+        @it("refreshes catalog watched status from the catalog source")
+        function _()
+            versions = TestMovieVersions.Create()
+            catalogItem = versions.details["movie-1"]
+            catalogItem.UserData.Played = true
+
+            updated = MovieVersions.CacheDetails(versions, "movie-1", catalogItem)
+
+            m.assertTrue(updated.catalogPlayed)
+        end function
+
         @it("uses numbered labels when a source has no name")
         function _()
             versions = TestMovieVersions.Create()
@@ -133,11 +158,37 @@ namespace tests
             m.assertEqual(versions.selectedSourceId, "movie-1")
         end function
 
+        @it("invalidates alternate details while preserving the source catalog and selection")
+        function _()
+            versions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+
+            refreshed = MovieVersions.InvalidateAlternateDetails(versions)
+
+            m.assertEqual(refreshed.selectedSourceId, "version-2")
+            m.assertEqual(refreshed.sources, versions.sources)
+            m.assertNotInvalid(refreshed.details["movie-1"])
+            m.assertInvalid(refreshed.details["version-2"])
+            m.assertNotInvalid(versions.details["version-2"])
+        end function
+
         @it("requires loaded metadata for the chosen version")
         function _()
             versions = TestMovieVersions.Create()
             versions.details.Delete("version-2")
             m.assertInvalid(MovieVersions.Select(versions, "version-2"))
+        end function
+
+        @it("applies completion across cached cuts without rewriting the prior snapshot")
+        function _()
+            versions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+
+            completed = MovieVersions.ApplyCompletion(versions)
+
+            m.assertTrue(completed.catalogPlayed)
+            m.assertEqual(completed.selectedSourceId, "version-2")
+            m.assertTrue(completed.details["movie-1"].UserData.Played)
+            m.assertEqual(completed.details["version-2"].UserData.PlaybackPositionTicks, 0)
+            m.assertEqual(versions.details["version-2"].UserData.PlaybackPositionTicks, 150000000&)
         end function
 
         @it("does not substitute a source when its ID is unavailable")

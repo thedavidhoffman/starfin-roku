@@ -78,6 +78,66 @@ namespace tests
             m.assertTrue(reconciled[0].UserData.IsFavorite)
         end function
 
+        @it("clears an older movie bookmark when a shelf response predates Mark as Unwatched")
+        function _()
+            state = HomeRefresh.Create()
+            captured = state.revision
+            state.revision++
+            HomeRefresh.RememberItemChange(state, { itemId: "movie", action: "progress", positionTicks: 12000000000& })
+            state.revision++
+            HomeRefresh.RememberItemChange(state, { itemId: "movie", action: "watched", value: false })
+            items = [{ Id: "movie", Type: "Movie", UserData: { Played: true, PlaybackPositionTicks: 6000000000& } }]
+
+            reconciled = HomeRefresh.ReconcileItems(items, state.patches, captured)
+
+            m.assertFalse(reconciled[0].UserData.Played)
+            m.assertEqual(reconciled[0].UserData.PlaybackPositionTicks, 0)
+        end function
+
+        @it("keeps a movie watched when a stale Home response arrives after a partial rewatch")
+        function _()
+            state = HomeRefresh.Create()
+            captured = state.revision
+            state.revision++
+            HomeRefresh.RememberItemChange(state, { itemId: "movie", action: "progress", isFinished: true, played: true })
+            state.revision++
+            HomeRefresh.RememberItemChange(state, { itemId: "movie", action: "progress", isFinished: false, played: true, positionTicks: 12000000000& })
+            items = [{ Id: "movie", Type: "Movie", UserData: { Played: false, PlaybackPositionTicks: 6000000000& } }]
+
+            reconciled = HomeRefresh.ReconcileItems(items, state.patches, captured)
+
+            m.assertTrue(reconciled[0].UserData.Played)
+            m.assertEqual(reconciled[0].UserData.PlaybackPositionTicks, 12000000000&)
+        end function
+
+        @it("applies catalog watched status and cut progress to a delayed Home response")
+        function _()
+            state = HomeRefresh.Create()
+            captured = state.revision
+            state.revision++
+            HomeRefresh.RememberItemChange(state, { itemId: "movie", action: "progress", mediaSourceId: "version-2", played: false, catalogPlayed: true, positionTicks: 12000000000& })
+            items = [{ Id: "movie", Type: "Movie", UserData: { Played: false, PlaybackPositionTicks: 0 } }]
+
+            reconciled = HomeRefresh.ReconcileItems(items, state.patches, captured)
+
+            m.assertTrue(reconciled[0].UserData.Played)
+            m.assertEqual(reconciled[0].UserData.PlaybackPositionTicks, 12000000000&)
+        end function
+
+        @it("preserves an episode rewatch's watched flag and bookmark after a delayed Home response")
+        function _()
+            state = HomeRefresh.Create()
+            captured = state.revision
+            state.revision++
+            HomeRefresh.RememberItemChange(state, { itemId: "episode", action: "progress", played: true, positionTicks: 300000000& })
+            items = [{ Id: "episode", Type: "Episode", UserData: { Played: false, PlaybackPositionTicks: 0 } }]
+
+            reconciled = HomeRefresh.ReconcileItems(items, state.patches, captured)
+
+            m.assertTrue(reconciled[0].UserData.Played)
+            m.assertEqual(reconciled[0].UserData.PlaybackPositionTicks, 300000000&)
+        end function
+
     end class
 
 end namespace

@@ -12,10 +12,10 @@ persisted in account settings.
 
 ## Metadata and selection
 
-`MovieVersions` holds the original movie identity, complete source catalog,
-selected source ID, and cached details for each loaded version. Movie details
-load the first source's item when its identity differs from the movie. Playback
-from other entry points initializes the same context during playback resolution.
+`MovieVersions` holds the original movie identity and watched status, complete
+source catalog, selected source ID, and cached details for each loaded version.
+Movie details load the first source's item when its identity differs from the
+movie. Other entry points initialize the same context during playback resolution.
 `MovieTask` and playback resolution share the `JellyfinMovie.Load` API operation.
 The selected item's streams, duration, chapters, trickplay, and UserData describe
 that version. Original movie identity remains the navigation/event identity;
@@ -26,9 +26,13 @@ and refreshing the displayed selected item. Watched operations capture the
 movie identity, selected source ID, and a monotonically increasing request ID.
 WatchedTask echoes optional correlation fields on success and failure. Movie
 accepts only its pending operation; a new load or deactivation invalidates it.
-Completion updates the captured version's cache, refreshing the toolbar and
-focus only if that version remains selected. The API target and high-level
-watched event retain the original movie identity.
+A successful watched action updates the catalog item and invalidates cached
+alternate details. The page reloads a selected alternate and loads other
+alternates on demand. This uses the bookmarks Jellyfin returns for each version.
+The selected source stays selected. Playback waits for its fresh details, and
+Media Options can retry a failed or canceled refresh. The watched action stays
+available, and the toolbar transfers focus to the opposite watched action when
+the previous action still has focus.
 
 If the initial selected-version load fails, loading ends and the existing
 acknowledgment is shown. The page and Back navigation remain available. Media
@@ -55,7 +59,7 @@ only for the source actually playing.
 ## Commit and playback
 
 Detail-page commits apply the version and tracks together. Resume uses that
-version's UserData, including zero for an unwatched version; Restart uses zero.
+version's saved UserData position. Restart uses zero.
 The summary and runtime update immediately. An explicit chapter starts that
 version with the final pending options. Movie Resume selections carry no
 explicit start position, allowing playback resolution to read the selected
@@ -77,6 +81,17 @@ its working source list before subtitle URL/delivery calculation. The full
 catalog stays separately available. Source-specific progress updates the cached
 version without overwriting another version's visible resume state. Returning to
 details restores the accepted version and tracks until the next movie load.
+Closing Media Options merges newly loaded versions into the movie page's current
+cache. If a watched action invalidated the dialog's snapshot, only video mode
+and bitrate changes can still be applied.
+
+A confirmed Mark as Watched or Mark as Unwatched clears the catalog bookmark in
+the shell, library, and Home. The shell uses the catalog movie's watched status
+for the watched action and the selected version's current user data for Play,
+Resume, and Restart. A partial rewatch keeps the watched check and records the
+new position. Completing any cut marks the catalog and cached cuts watched and
+clears their bookmarks. Starfin applies this when returning to details, switching
+between cached cuts, or updating Home and library cards.
 
 ## Verification
 
