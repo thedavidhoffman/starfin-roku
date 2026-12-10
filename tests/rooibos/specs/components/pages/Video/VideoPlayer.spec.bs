@@ -500,6 +500,116 @@ namespace tests
             return originalPlayer
         end function
 
+        @describe("Remote seek steps")
+
+        @it("shows all four fast-forward steps when starting from hidden controls")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+
+            for each expectedText in ["FFx1", "FFx2", "FFx3", "FFx4", "FFx4"]
+                m.pressSeekKey("fastforward")
+                m.assertEqual(m.node.playbackControls.seekStepText, expectedText)
+            end for
+
+            m.assertTrue(m.node.playbackControls.visible)
+            m.assertTrue(m.node.playbackControls.isSeeking)
+            m.assertEqual(m.node.playbackControls.previewPosition, 120.0)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("shows all four rewind steps through the focused controls events")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("rewind")
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "RWx1")
+            for each expectedText in ["RWx2", "RWx3", "RWx4", "RWx4"]
+                m.node.playbackControls.progressRewindPressed = true
+                m.assertEqual(m.node.playbackControls.seekStepText, expectedText)
+            end for
+
+            m.assertEqual(m.node.playbackControls.previewPosition, 0.0)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("clears the step on reversal and starts the other direction on the next press")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("fastforward")
+
+            m.pressSeekKey("rewind")
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "")
+            m.assertTrue(m.node.playbackControls.isSeeking)
+            m.assertEqual(m.node.playbackControls.previewPosition, 50.0)
+
+            m.pressSeekKey("rewind")
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "RWx1")
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("clears the step when an arrow takes over for ten-second scrubbing")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("fastforward")
+
+            m.pressSeekKey("left")
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "")
+            m.assertEqual(m.node.playbackControls.previewPosition, 40.0)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("clears the step when a preview is confirmed")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("fastforward")
+
+            m.pressSeekKey("OK")
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "")
+            m.assertEqual(m.node.videoPlayer.seek, 50.0)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("clears the step when a preview is canceled")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("rewind")
+
+            m.pressSeekKey("back")
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "")
+            m.assertInvalid(m.node.videoPlayer.seek)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("clears the step when playback is reset for a new start")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("fastforward")
+
+            'bs:disable-next-line 1140
+            resetPlaybackForStart({ RunTimeTicks: 1200000000& }, 0)
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "")
+            m.assertFalse(m.node.playbackControls.isSeeking)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        private function pressSeekKey(key as string)
+            'bs:disable-next-line 1140
+            handled = onKeyEvent(key, true)
+            m.assertTrue(handled)
+        end function
+
+        private function finishSeekStepTest(originalPlayer as object)
+            'bs:disable-next-line 1140
+            hideControls()
+            m.node.videoPlayer = originalPlayer
+        end function
+
         @describe("Back navigation")
 
         @it("stops for controller removal without requesting navigation")

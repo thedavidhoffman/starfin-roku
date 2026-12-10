@@ -179,6 +179,49 @@ describe('Starfin TV episode playback', function () {
     });
   });
 
+  it('shows the remote seek step and clears it on cancel and confirm', async function () {
+    this.timeout(150000);
+    const environment = await ensureAuthenticated();
+    const episode = await openConfiguredEpisode(environment);
+    const read = async keyPath => (await environment.odc.getValue({ base: 'scene', keyPath })).value;
+    const waitForStep = expected => waitFor(async () => {
+      const values = await environment.odc.getValues({
+        requests: {
+          visible: { base: 'scene', keyPath: '#seekStepLabel.visible' },
+          text: { base: 'scene', keyPath: '#seekStepLabel.text' }
+        }
+      });
+      return values.results.visible?.value === (expected !== '') && values.results.text?.value === expected;
+    }, expected ? `the seek step to show ${expected}` : 'the seek step to clear');
+
+    await runWithPlaybackCleanup(environment, async markStopped => {
+      await startEpisodePlayback(environment, episode);
+      await waitFor(async () => await read('#playbackControls.visible') === false, 'playback controls to be hidden');
+
+      await environment.ecp.sendKeypress(environment.ecp.Key.Forward);
+      await waitForStep('FFx1');
+      assert.equal(await read('#playbackControls.visible'), true);
+
+      await environment.ecp.sendKeypress(environment.ecp.Key.Forward);
+      await waitForStep('FFx2');
+      await captureEvidence(this, 'fast-forward-step');
+
+      await environment.ecp.sendKeypress(environment.ecp.Key.Back);
+      await waitForStep('');
+      await waitFor(async () => await read('#playbackControls.visible') === false, 'playback controls to hide after cancel');
+
+      await environment.ecp.sendKeypress(environment.ecp.Key.Rewind);
+      await waitForStep('RWx1');
+
+      await environment.ecp.sendKeypress(environment.ecp.Key.Ok);
+      await waitForStep('');
+      assert.equal(await read('#playbackControls.isSeeking'), false);
+
+      await stopPlayback(environment, episode, { verifyProgress: false });
+      markStopped();
+    });
+  });
+
   it('replays ten seconds of the configured episode while playing', async function () {
     this.timeout(150000);
     const environment = await ensureAuthenticated();

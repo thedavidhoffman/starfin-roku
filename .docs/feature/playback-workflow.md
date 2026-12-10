@@ -45,6 +45,19 @@ DateTime helpers own timestamp conversion and local time formatting.
 The label is non-focusable and does not alter timeline or button navigation.
 No server requests, registry settings, or localization migration are introduced.
 
+## Fast-forward and rewind steps
+
+The Roku remote's Fast Forward and Rewind buttons show the active seek step as
+plain text centered below the timeline, between the elapsed and remaining times.
+The four steps display as `FFx1` through `FFx4` or `RWx1` through `RWx4`. The
+label follows the current seek step and stays visible at either end of the
+timeline, with or without preview thumbnails.
+
+An opposite transport press stops accelerated seeking and clears the label. The
+next press starts the new direction at step 1. Left and Right clear the label
+when they take over for ten-second scrubbing. Confirming, canceling, or resetting
+the preview also clears it.
+
 ## Instant Replay
 
 VideoPlayer handles the remote `replay` press with the existing
