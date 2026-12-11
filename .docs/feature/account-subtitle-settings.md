@@ -55,7 +55,7 @@ lifecycle through its component-local AccountSubtitleSession.bs helper. The main
 script retains opening, local persistence, previews/reset and the close path.
 Both scripts share the dialog context and existing interface. SettingsContent owns
 rendering, the picker, and focus through AccountSubtitleEditor.bs. Shared enums
-and pure helpers remain in source/AccountSubtitles.bs. MainScene and
+and pure helpers remain in source/settings/AccountSubtitles.bs. MainScene and
 OverlayHost pass explicit server, token, and userId context; they do not perform
 account configuration requests. AccountSubtitleTask has load/save commands and
 correlates responses by request identity, server, and user. Each HTTP request has

@@ -1,0 +1,105 @@
+import "pkg:/source/String.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/playback/PlaybackRequest.bs"
+
+namespace ActivePlayback
+
+    '---------------------------------------------------------------------------
+    ' ActivePlayback.Create
+    '---------------------------------------------------------------------------
+    function Create(request as object, response as object) as object
+        acceptedRequest = PlaybackRequest.Create(request)
+        queueItems = ActivePlayback.__GetQueue(acceptedRequest.playbackQueue)
+        queueIndex = Number.ToInteger(acceptedRequest.playbackQueueIndex, -1)
+        ActivePlayback.__OwnCurrentQueueItem(queueItems, queueIndex, acceptedRequest)
+        acceptedRequest.playbackQueue = queueItems
+        return {
+            request: acceptedRequest
+            requestId: Number.ToInteger(response.requestId, -1)
+            itemId: Strings.ToString(acceptedRequest.itemId)
+            title: Strings.ToString(response.title)
+            playSessionId: Strings.ToString(response.playSessionId)
+            mediaSourceId: Strings.ToString(response.mediaSourceId)
+            liveStreamId: Strings.ToString(response.liveStreamId)
+            playbackMode: Strings.ToString(response.playbackMode)
+            playMethod: Strings.ToString(response.playMethod)
+            canSeek: response.canSeek = true
+            transcodeReason: Strings.ToString(response.transcodeReason)
+            streamFormat: Strings.ToString(response.streamFormat)
+            container: Strings.ToString(response.container)
+            videoStreamIndex: Number.ToInteger(response.videoStreamIndex, -1)
+            audioStreamIndex: Number.ToInteger(response.audioStreamIndex, -1)
+            subtitleStreamIndex: Number.ToInteger(response.subtitleStreamIndex, -1)
+            videoStreamTitle: Strings.ToString(response.videoStreamTitle)
+            audioStreamTitle: Strings.ToString(response.audioStreamTitle)
+            subtitleStreamTitle: Strings.ToString(response.subtitleStreamTitle)
+            videoCodec: Strings.ToString(response.videoCodec)
+            audioCodec: Strings.ToString(response.audioCodec)
+            width: Number.ToInteger(response.width, 0)
+            height: Number.ToInteger(response.height, 0)
+            videoBitrate: Number.ToInteger(response.videoBitrate, 0)
+            audioBitrate: Number.ToInteger(response.audioBitrate, 0)
+            audioChannels: Number.ToInteger(response.audioChannels, 0)
+            session: {
+                server: Strings.ToString(acceptedRequest.server)
+                token: Strings.ToString(acceptedRequest.token)
+                userId: Strings.ToString(acceptedRequest.userId)
+                itemId: Strings.ToString(acceptedRequest.itemId)
+            }
+            context: {
+                item: acceptedRequest.item
+                series: acceptedRequest.series
+                season: acceptedRequest.season
+            }
+            queue: {
+                items: queueItems
+                index: queueIndex
+                mode: Strings.ToString(acceptedRequest.playbackQueueMode, "sequential")
+                scope: Strings.ToString(acceptedRequest.playbackQueueScope)
+            }
+        }
+    end function
+
+    '---------------------------------------------------------------------------
+    ' ActivePlayback.__OwnCurrentQueueItem
+    '---------------------------------------------------------------------------
+    sub __OwnCurrentQueueItem(queueItems as object, queueIndex as integer, request as object)
+        itemId = Strings.ToString(request.itemId)
+        targetIndex = queueIndex
+        indexMatches = false
+        if targetIndex >= 0 and targetIndex < queueItems.Count() then
+            indexedItem = queueItems[targetIndex]
+            if indexedItem <> invalid then indexMatches = Strings.ToString(indexedItem.itemId) = itemId
+        end if
+        if indexMatches <> true then
+            targetIndex = -1
+            for i = 0 to queueItems.Count() - 1
+                queueItem = queueItems[i]
+                if queueItem <> invalid and Strings.ToString(queueItem.itemId) = itemId then
+                    targetIndex = i
+                    exit for
+                end if
+            end for
+        end if
+        if targetIndex < 0 then return
+
+        source = queueItems[targetIndex]
+        if Type(source) <> "roAssociativeArray" then return
+
+        queueItem = {}
+        for each key in source
+            queueItem[key] = source[key]
+        end for
+        queueItem.item = request.item
+        queueItems[targetIndex] = queueItem
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' ActivePlayback.__GetQueue
+    '---------------------------------------------------------------------------
+    function __GetQueue(value as dynamic) as object
+        if value = invalid or Type(value) <> "roArray" then return []
+        return value
+    end function
+
+end namespace

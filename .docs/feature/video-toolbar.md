@@ -5,7 +5,7 @@ wide. Buttons have a 12-pixel gap. The final media-options button has a cog icon
 retains its measured width and visible label regardless of focus.
 
 DynamicButton lives in `components/controls/Buttons/DynamicButton/` and uses
-`source/TextMeasurement.bs`, shared with PrimaryButton, to measure its text with
+`source/ui/TextMeasurement.bs`, shared with PrimaryButton, to measure its text with
 an unattached, unconstrained SceneGraph Label. Each button retains its own
 measurement label using the visible label's font. Its `preferredWidth` includes the
 icon area, text, and padding. The configured `expandedWidth` is a minimum, so
@@ -43,7 +43,7 @@ Examples: `1080p H.264 • AC3 5.1`, `4K HEVC HDR10 • EAC3 5.1`, and
 remain in the detailed view. The summary describes source media, not a negotiated
 transcoding output. No additional API requests are made.
 
-`source/VideoMediaSummary.bs` owns pure formatting and stream selection. It uses
+`source/media-presentation/VideoMediaSummary.bs` owns pure formatting and stream selection. It uses
 the first media source's nonempty streams, falling back to item-level streams.
 The first non-artwork video stream supplies video information. Audio follows the
 page's explicit selection, then the default audio stream, then the first audio

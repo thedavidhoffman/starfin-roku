@@ -53,7 +53,7 @@ The Rectangle stays opaque beneath the Poster, retaining the theme color
 (Blue: black; Black: `#121212`; Grey: `#343434`) while images load. The
 component reads the active theme immediately and observes subsequent changes, so
 new instances and existing backgrounds agree. Image paths, color constants, and normalization
-live in `source/Theme.bs`.
+live in `source/appearance/Theme.bs`.
 
 This stage themes the app-shell background and both header dropdown menus, and shared dialog panels.
 General page labels, the header navigation strip and

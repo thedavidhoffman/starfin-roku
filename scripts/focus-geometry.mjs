@@ -236,7 +236,7 @@ export const focusSourceChecks = {
     "m.relatedRows.focusBitmapUri = ResolutionAssets.GetHomepageImageUri(\"person-credit-poster-focus.png\")",
     "m.relatedEpisodeRows.focusBitmapUri = ResolutionAssets.GetHomepageImageUri(\"person-credit-episode-focus.png\")",
   ],
-  "source/VideoCardGridLayout.bs": [
+  "source/media-presentation/VideoCardGridLayout.bs": [
     "ResolutionAssets.GetLibraryImageUri(\"poster-\" + columns.ToStr() + \"-col-focus.png\")",
     "ResolutionAssets.GetLibraryImageUri(\"thumbnail-\" + columns.ToStr() + \"-col-focus.png\")",
   ],

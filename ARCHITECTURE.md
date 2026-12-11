@@ -38,6 +38,19 @@ owners of their own loading and rendering lifecycles.
 - `components/screensavers/`: Screensaver surfaces and lifecycle behavior.
 - `source/`: Shared BrighterScript namespaces and application startup. Put reused
   pure logic, formatting, state helpers, API utilities, and stores here.
+  Startup and general-purpose helpers live at the root. `api/` holds Jellyfin
+  contracts and HTTP helpers, and `store/` holds registry persistence and
+  migrations. `home-helpers/` and `video-player-helpers/` hold feature-specific
+  helpers. `playback/` holds shared player contracts and policies, and
+  `trailers/` holds trailer catalog and provider logic. `library-browse/`,
+  `media-presentation/`, and `settings/` hold shared browsing, card, artwork,
+  status badge, and settings helpers. `media-options/` holds stream, chapter,
+  and version selection. `media-actions/` holds title action contracts and item
+  state updates, and `tv/` holds series and episode helpers and task responses.
+  `ui/` holds shared SceneGraph interaction helpers. `appearance/` holds themes,
+  resolution profiles, and local visual assets. `task-lifecycle/` holds task
+  contracts and request lifecycle helpers, and `diagnostics/` holds logging and
+  log upload.
 - `tests/rooibos/`: Rooibos entry point, fixtures, and unit/component specs. The
   specs mirror production ownership.
 - `tests/automation/`: Off-device RTA smoke tests, support helpers, and local
@@ -159,7 +172,7 @@ access or knowledge of the active session.
 
 `ThemeBackground` owns the app-shell background's solid backing Rectangle and themed gradient
 Poster, reading the current theme during initialization and observing subsequent
-changes. `source/Theme.bs` owns normalization, background colors, and image paths. MainScene
+changes. `source/appearance/Theme.bs` owns normalization, background colors, and image paths. MainScene
 hosts a single ThemeBackground behind its pages and overlays. Up Next has no
 local backdrop and shows this same background after the player is removed. HeaderDropdownMenu
 also observes the global theme and applies the Theme.HeaderMenu palette to its
@@ -497,7 +510,8 @@ remapping. Their pure unit suites live in
 
 `bsconfig-test.json` builds the Rooibos channel. It remaps test specs into the
 package's `source/tests` tree and also includes component scripts so `@SGNode`
-tests execute against real SceneGraph nodes.
+tests execute against real SceneGraph nodes. Specs for the grouped source helpers
+mirror their production directories under `tests/rooibos/specs/source/`.
 
 `bsconfig-automation.json` builds the real Starfin channel with RTA's
 OnDeviceComponent included and `enableRta` enabled. The off-device tests under

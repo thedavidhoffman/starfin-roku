@@ -1,6 +1,6 @@
 # Remote Keys
 
-`source/Remote.bs` defines the string-valued `Remote.Key` enum used by remote
+`source/ui/Remote.bs` defines the string-valued `Remote.Key` enum used by remote
 input handlers and helpers that accept remote key input. It preserves the
 existing values: `up`, `down`, `left`, `right`, `back`, `OK`, `select`, `play`,
 `playpause`, `rewind`, `fastforward`, and `options`.

@@ -75,7 +75,7 @@ available width, and fitting policy.
 The component measures visible children using the actual font. In MediaShell,
 it reserves space for trailing groups and limits leading text to the remaining
 width. Callers use `row.callFunc("render", input)` with a complete
-`MediaMetadata` snapshot defined in `source/MediaMetadata.bs`:
+`MediaMetadata` snapshot defined in `source/media-presentation/MediaMetadata.bs`:
 
 | Member | Type | Default |
 | --- | --- | --- |

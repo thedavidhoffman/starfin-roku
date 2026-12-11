@@ -1,0 +1,117 @@
+import "pkg:/source/Format.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/media-presentation/ItemImage.bs"
+
+import "pkg:/source/api/JellyfinImage.bs"
+
+namespace SeriesIdentity
+
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity
+    '---------------------------------------------------------------------------
+    ' Normalizes TV series context passed between pages and playback flows, keeping
+    ' stable series names and image URLs available even when later handoffs only have
+    ' partial series data.
+
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity.FromItem
+    '---------------------------------------------------------------------------
+    function FromItem(server as string, item as dynamic, metadataLoaded = false as boolean) as object
+        if item = invalid then
+            return {
+                metadataLoaded: false
+                Id: ""
+                Name: ""
+                logoUrl: ""
+                thumbUrl: ""
+                backdropUrl: ""
+                detailBackdropUrl: ""
+            }
+        end if
+
+        return {
+            metadataLoaded: metadataLoaded or SeriesIdentity.__HasImageMetadata(item)
+            Id: Format.FirstNonEmpty([item.Id], "")
+            Name: Format.FirstNonEmpty([item.Name, item.SeriesName], "")
+            logoUrl: SeriesIdentity.GetLogoUrl(server, item)
+            thumbUrl: SeriesIdentity.GetImageUrl(server, item, JellyfinImage.Type.Thumb, 531, 300)
+            backdropUrl: SeriesIdentity.GetImageUrl(server, item, JellyfinImage.Type.Backdrop, 531, 300)
+            detailBackdropUrl: SeriesIdentity.GetDetailBackdropUrl(server, item)
+        }
+    end function
+
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity.HasDetails
+    '---------------------------------------------------------------------------
+    function HasDetails(item as dynamic, seriesId as string) as boolean
+        if item = invalid or seriesId = "" then return false
+        if Strings.ToString(item.Id) <> seriesId then return false
+        if Strings.ToString(item.Name) = "" then return false
+        return SeriesIdentity.__HasImageMetadata(item)
+    end function
+
+    ' This describes known identity/artwork metadata, including confirmed missing artwork.
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity.__HasImageMetadata
+    '---------------------------------------------------------------------------
+    function __HasImageMetadata(item as object) as boolean
+        return item.metadataLoaded = true or item.ImageTags <> invalid
+    end function
+
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity.GetLogoUrl
+    '---------------------------------------------------------------------------
+    function GetLogoUrl(server as string, item as dynamic) as string
+        if item = invalid then return ""
+
+        logoUrl = Format.FirstNonEmpty([item.logoUrl], "")
+        if logoUrl <> "" then return logoUrl
+
+        itemId = Format.FirstNonEmpty([item.Id, item.SeriesId], "")
+        if itemId = "" then return ""
+
+        tag = ItemImage.GetTag(item, JellyfinImage.Type.Logo)
+        if tag = "" then return ""
+
+        return Url.BuildImageUrl(server, itemId, JellyfinImage.Type.Logo, tag, 600, 300, { format: "Png" })
+    end function
+
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity.GetImageUrl
+    '---------------------------------------------------------------------------
+    function GetImageUrl(server as string, item as dynamic, imageType as string, width as integer, height as integer) as string
+        if item = invalid then return ""
+
+        cachedUrl = ""
+        if imageType = JellyfinImage.Type.Thumb then cachedUrl = Format.FirstNonEmpty([item.thumbUrl], "")
+        if imageType = JellyfinImage.Type.Backdrop then cachedUrl = Format.FirstNonEmpty([item.backdropUrl], "")
+        if cachedUrl <> "" then return cachedUrl
+
+        itemId = Format.FirstNonEmpty([item.Id, item.SeriesId], "")
+        if itemId = "" then return ""
+
+        tag = ItemImage.GetTag(item, imageType)
+        if tag = "" then return ""
+
+        return Url.BuildImageUrl(server, itemId, imageType, tag, width, height, invalid)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' SeriesIdentity.GetDetailBackdropUrl
+    '---------------------------------------------------------------------------
+    function GetDetailBackdropUrl(server as string, item as dynamic) as string
+        if item = invalid then return ""
+
+        detailBackdropUrl = Format.FirstNonEmpty([item.detailBackdropUrl], "")
+        if detailBackdropUrl <> "" then return detailBackdropUrl
+
+        itemId = Format.FirstNonEmpty([item.Id, item.SeriesId], "")
+        if itemId = "" then return ""
+
+        tag = ItemImage.GetTag(item, JellyfinImage.Type.Backdrop)
+        if tag = "" then return ""
+
+        return Url.BuildImageUrl(server, itemId, JellyfinImage.Type.Backdrop, tag, 1920, 1080, invalid)
+    end function
+
+end namespace

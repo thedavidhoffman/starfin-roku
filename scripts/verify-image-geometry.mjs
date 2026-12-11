@@ -126,7 +126,7 @@ const geometryChecks = {
   "components/pages/Video/Cards/VideoPosterCard/VideoPosterCard.bs": ["posterMaskName: \"poster-6-col-mask.png\"", "posterSize: [252, 378]", "hdPosterSize: [168, 252]"],
   "components/pages/Video/Cards/VideoThumbnailCard/VideoThumbnailCard.bs": ["posterMaskName: \"thumbnail-4-col-mask.png\"", "posterSize: [441, 249]", "hdPosterSize: [294, 166]"],
   "components/controls/Spinner/Spinner.bs": ["m.spinner.uri = ResolutionAssets.GetIconImageUri(\"busy-spinner.png\")"],
-  "source/ResolutionAssets.bs": ["function __GetImageUri(category as string, filename as string)", "ResolutionProfile.GetName()"],
+  "source/appearance/ResolutionAssets.bs": ["function __GetImageUri(category as string, filename as string)", "ResolutionProfile.GetName()"],
   "components/pages/Video/TVShow/TVSeasonCard/TVSeasonCard.bs": ["MaskAssets.Apply(m.posterMask, \"season-poster-mask.png\", [207, 312], [138, 208])", "MaskAssets.Apply(m.posterMask, \"season-poster-large-mask.png\", [400, 603], [267, 402])"],
   "components/pages/Video/TVSeason/TVEpisodePoster/TVEpisodePoster.bs": ["MaskAssets.Apply(m.posterMask, \"episode-thumbnail-mask.png\", [width, height], [hdWidth, hdHeight])"],
   "components/pages/Video/VideoPlayer/TrickplayPreviewStrip/TrickplayPreviewStrip.bs": ["MaskAssets.Apply(slot.imageMask, maskFilename, [tileWidth, tileHeight], [hdTileWidth, hdTileHeight])"],
@@ -139,8 +139,8 @@ const geometryChecks = {
   "components/pages/Music/MusicLibrary/MusicLibrary.xml": ["itemSize=\"[360,432]\""],
   "components/pages/MediaShell/MediaShell.bs": ['MaskAssets.Apply(m.moviePoster.group, "movie-poster-mask.png", [600, 900], [400, 600])', "MaskAssets.Apply(m.mediaBackgroundPartialGroup, \"media-shell-backdrop-mask.png\", [1152, 648], [768, 432])"],
   "source/main.bs": ["globalNode.AddFields({ resolutionProfile: ResolutionProfile.Create(), theme: Theme.Mode.Blue, watchedIndicatorStyle: WatchedIndicator.Style.Subtle })"],
-  "source/MaskAssets.bs": ["if ResolutionProfile.IsHd() then", "ResolutionAssets.GetMaskImageUri(filename)"],
-  "source/ResolutionProfile.bs": ["deviceInfo.GetUIResolution()", "uiResolution.height <= 720", "profile = m.global.resolutionProfile", "return ResolutionProfile.GetName() = \"hd\""],
+  "source/appearance/MaskAssets.bs": ["if ResolutionProfile.IsHd() then", "ResolutionAssets.GetMaskImageUri(filename)"],
+  "source/appearance/ResolutionProfile.bs": ["deviceInfo.GetUIResolution()", "uiResolution.height <= 720", "profile = m.global.resolutionProfile", "return ResolutionProfile.GetName() = \"hd\""],
 };
 
 function decodePng(filePath) {

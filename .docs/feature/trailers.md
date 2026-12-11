@@ -83,12 +83,12 @@ autoplay from an incomplete catalog; closing and reopening retries discovery.
 - `components/tasks/Video/Trailers/` contains catalog, metadata, YouTube resolver,
   and local-transcode cleanup tasks. Local stream negotiation reuses
   VideoPlaybackInfoTask with the trailer item and an explicit zero start position.
-- `source/Trailers.bs` owns source/state/overlay contracts, URL parsing,
-  normalization, counting, and the overlay payload. `source/YouTubeTrailer.bs`
+- `source/trailers/Trailers.bs` owns source/state/overlay contracts, URL parsing,
+  normalization, counting, and the overlay payload. `source/trailers/YouTubeTrailer.bs`
   owns the external provider's client profiles, case-preserving request JSON,
-  bounded HTTP resolution. `source/YouTubeTrailerQuality.bs` owns manifest
+  bounded HTTP resolution. `source/trailers/YouTubeTrailerQuality.bs` owns manifest
   inspection, compatible progressive candidates, ranking, and URL deduplication.
-  `source/TrailerPlaybackResult.bs` defines completion/cancellation/failure reasons.
+  `source/trailers/TrailerPlaybackResult.bs` defines completion/cancellation/failure reasons.
 - Detail pages pass explicit item/server/token/user context. MainScene routes
   the overlay and coordinates theme audio and return focus. OverlayHost invokes
   feature cleanup on ordinary close, replacement, and navigation teardown.
