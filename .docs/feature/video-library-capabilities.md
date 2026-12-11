@@ -59,6 +59,10 @@ active visual to that tile.
 
 ## Policy ownership
 
+- `JellyfinLibrary.CollectionType` defines the server collection types used in
+  library routing. `LibraryBrowse.Mode` defines the app's mixed, collection
+  contents, and single-playlist views. The `collectionType` request and saved
+  view state fields use the existing string values for both.
 - `isPlaylistsView()` identifies the specialized `Playlists` component.
 - `isPlaylistLibraryRequest()`, `isPlaylistContentRequest()`, and
   `isCollectionContentRequest(request)` identify request modes.
