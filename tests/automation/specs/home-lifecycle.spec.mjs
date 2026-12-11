@@ -112,7 +112,7 @@ describe('Home lifecycle reconciliation', function () {
     const initialPlayedAt = Date.parse((await getItem(environment, id, 'Movie')).UserData.LastPlayedDate);
     assert.ok(Number.isFinite(initialPlayedAt), 'Jellyfin has a playback date to use as the hide cutoff.');
     await focusHomeItem(environment, 'continueWatching', id);
-    await press(environment, 'Info');
+    await press(environment, 'Option');
     const dialog = '#overlayHost.0';
     const firstAction = `${dialog}.#actionCard-0`;
     const hideAction = `${dialog}.#actionCard-2`;
@@ -175,9 +175,15 @@ describe('Home lifecycle reconciliation', function () {
     await press(environment, 'Ok');
     const details = await page(environment, 'Movie');
     const watched = !original.UserData.Played;
-    await waitFor(async () => await value(environment, `${details}.#mediaToolbar.isWatched`) === original.UserData.Played,
-      'movie details loaded');
-    await set(environment, `${details}.#mediaToolbar.${watched ? 'markAsWatchedSelected' : 'markAsUnwatchedSelected'}`, true);
+    const toolbar = `${details}.#mediaToolbar`;
+    const watchedButton = `${toolbar}.#${watched ? 'markWatchedButton' : 'markUnwatchedButton'}`;
+    const buttonFocused = () => environment.odc.hasFocus({ base: 'scene', keyPath: watchedButton });
+    await waitFor(async () => await value(environment, `${toolbar}.isWatched`) === original.UserData.Played
+      && await value(environment, `${watchedButton}.visible`) === true
+      && await environment.odc.isInFocusChain({ base: 'scene', keyPath: toolbar }), 'movie watched action available');
+    for (let step = 0; step < 6 && !await buttonFocused(); step++) await press(environment, 'Right');
+    assert.equal(await buttonFocused(), true, 'Remote navigation must focus the watched action.');
+    await press(environment, 'Ok');
     await waitFor(async () => (await getItem(environment, selected.id, 'Movie')).UserData.Played === watched,
       'independent server watched commit');
     await waitFor(async () => {
@@ -275,8 +281,9 @@ describe('Home lifecycle reconciliation', function () {
       assert.equal(await value(environment, '#loadingSpinner.control'), 'start');
 
       fixture.release('continueWatching', 503);
-      await waitFor(async () => await value(environment, '#continueWatchingTask.response.status') === 503,
-        'real task HTTP failure');
+      const failure = '#homePage.#watchingController.sectionFailed';
+      await waitFor(async () => await value(environment, `${failure}.action`) === 'continueWatching'
+        && await value(environment, `${failure}.status`) === 503, 'Continue Watching HTTP failure');
       assert.equal(await value(environment, '#homePage.visible'), false, 'Home stays hidden until the final core response');
       assert.equal(await value(environment, '#loadingSpinner.control'), 'start');
       assert.equal(await value(environment, '#messageOverlayHost.getChildCount()'), 0);

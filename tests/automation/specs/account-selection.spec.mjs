@@ -135,7 +135,7 @@ describe('Starfin startup account selection and switching', function () {
     await seed([account()]);
     await ready();
     await focusHomeItem(environment, 'libraries', 'fixture-live-tv');
-    await press('Ok');
+    await press('Select');
     const guide = await page(environment, 'LiveTV');
     const grid = `${guide}.#guideGrid`;
     await waitFor(async () => await value(`${grid}.selection.programId`) === 'fixture-current'
@@ -174,7 +174,7 @@ describe('Starfin startup account selection and switching', function () {
       await waitFor(() => focused('watch'), 'Watch focused by default');
       await press('Down');
       await waitFor(() => focused('record'), 'Record focused through the remote');
-      await press('Ok');
+      await press('Select');
       await waitFor(async () => recording.timer?.ProgramId === 'fixture-upcoming'
         && await visibleDotCount() === 1, 'the scheduled airing and its visible dot after a timer read retry');
       assert.equal(fixture.requests.filter(request => request.method === 'POST' && request.path === '/livetv/timers').length, 1);
@@ -201,7 +201,7 @@ describe('Starfin startup account selection and switching', function () {
       await waitFor(() => focused('watch'), 'Watch focused when reopening the recording menu');
       await press('Down');
       await waitFor(() => focused('stopRecording'), 'Stop recording directly below Watch');
-      await press('Ok');
+      await press('Select');
       await waitFor(async () => !recording.timer && await visibleDotCount() === 0, 'the active timer and its dot removed');
       assert.equal(fixture.requests.filter(request => request.method === 'DELETE' && request.path === '/livetv/timers/fixture-timer').length, 1);
       assert.equal(await value(`${grid}.selection.programId`), 'fixture-upcoming');

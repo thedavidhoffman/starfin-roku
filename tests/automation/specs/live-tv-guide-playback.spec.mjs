@@ -99,9 +99,12 @@ describe('Live TV guide playback', function () {
     await waitFor(async () => (await value(environment, '#overlayHost.0.subtype()')) === 'LiveTvBrowseDialog',
       'the Live TV Browse dialog');
     await press(environment, 'Back');
-    await waitFor(() => hasFocus(browse), 'focus returned to Browse');
+    await waitFor(() => hasFocus(grid), 'focus returned to the guide after closing Browse');
+    assert.equal(await value(environment, selectedChannel), channelId);
 
     const playbackWindow = guide + '.#playbackWindowFocus';
+    await press(environment, 'Up');
+    await waitFor(() => hasFocus(browse), 'remote focus on Browse after returning to the guide');
     await press(environment, 'Right');
     await waitFor(() => hasFocus(playbackWindow), 'remote focus on the video window');
     assert.equal(await value(environment, guide + '.#playbackWindowHighlight.visible'), true);
