@@ -24,6 +24,7 @@ import "pkg:/source/AppMessage.bs"
 import "pkg:/source/Array.bs"
 import "pkg:/source/VideoCardPresentation.bs"
 import "pkg:/source/ItemImage.bs"
+import "pkg:/source/LibraryBrowse.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/MediaState.bs"
 import "pkg:/source/MediaItem.bs"
@@ -128,7 +129,7 @@ sub onHomeShelfSelected(event as object)
     else if isHomeMediaLatestRow(rowKey) then
         selectHomeMediaItem(item)
     else
-        selectHomeItem(item)
+        selectHomeItem(item, rowKey)
     end if
 end sub
 
@@ -176,10 +177,11 @@ end sub
 '-------------------------------------------------------------------------------
 ' selectHomeItem
 '-------------------------------------------------------------------------------
-sub selectHomeItem(item as dynamic)
+sub selectHomeItem(item as dynamic, rowKey = "" as string)
     itemId = Format.FirstNonEmpty([item.Id], "")
     if itemId = "" then return
 
+    mixedLibrary = rowKey = HomeLayout.Section.Libraries and isMixedVideoLibrary(item)
     if itemId = DvdMenu.LocalItem.Library then
         if dvdHomeAvailable() then
             captureHomeFocus(HomeLayout.Section.Libraries, itemId)
@@ -197,7 +199,7 @@ sub selectHomeItem(item as dynamic)
             libraryId: itemId
             item: item
         }
-    else if isLiveTvLibrary(item) then
+    else if not mixedLibrary and isLiveTvLibrary(item) then
         m.top.selectedLiveTV = {
             libraryId: itemId
             item: item
@@ -214,10 +216,15 @@ sub selectHomeItem(item as dynamic)
             collectionType: item.CollectionType
             item: item
         }
-    else if isMediaLibrary(item) then
+    else if isMediaLibrary(item) or mixedLibrary then
+        collectionType = item.CollectionType
+        if mixedLibrary then
+            collectionType = LibraryBrowse.CollectionType.Mixed
+            captureHomeFocus(rowKey, itemId)
+        end if
         m.top.selectedLibrary = {
             libraryId: itemId
-            collectionType: item.CollectionType
+            collectionType: collectionType
             item: item
         }
     else if isTVEpisode(item) then
@@ -1048,6 +1055,18 @@ end function
 function isMediaLibrary(item as dynamic) as boolean
     collectionType = LCase(Strings.ToString(item.CollectionType))
     return collectionType = "movies" or collectionType = "tvshows" or collectionType = "musicvideos" or collectionType = "playlists"
+end function
+
+'-------------------------------------------------------------------------------
+' isMixedVideoLibrary
+'-------------------------------------------------------------------------------
+function isMixedVideoLibrary(item as dynamic) as boolean
+    if Arrays.IsAssocArray(item) = false then return false
+    itemType = LCase(Strings.ToString(item.Type))
+    if itemType <> "collectionfolder" and itemType <> "userview" then return false
+
+    collectionType = LCase(Strings.Trim(item.CollectionType))
+    return collectionType = "" or collectionType = "unknown" or collectionType = LibraryBrowse.CollectionType.Mixed
 end function
 
 '-------------------------------------------------------------------------------

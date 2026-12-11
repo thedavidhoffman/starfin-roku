@@ -47,6 +47,35 @@ namespace tests
             m.assertEqual(response.libraryId, "")
         end function
 
+        @describe("mixed library requests")
+
+        @it("loads paged movies, episodes, and videos recursively under the selected library")
+        function _()
+            getGlobalAa().mixedLibraryUrl = ""
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                getGlobalAa().mixedLibraryUrl = requestUrl
+                return { ok: true, data: { Items: [{ Id: "recorded-episode", Type: "Episode" }], TotalRecordCount: 101 } }
+            end function)
+            m.top.request = { server: "http://server", token: "token", userId: "user", libraryId: "dvr-1", collectionType: "mixed", includeItemTypes: "Movie,Episode,Video", pageStartIndex: 100, queryId: 2 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            requestUrl = LCase(getGlobalAa().mixedLibraryUrl)
+            getGlobalAa().Delete("mixedLibraryUrl")
+            m.assertTrue(Instr(1, requestUrl, "http://server/users/user/items?") = 1)
+            m.assertTrue(Instr(1, requestUrl, "parentid=dvr-1") > 0)
+            m.assertTrue(Instr(1, requestUrl, "recursive=true") > 0)
+            m.assertTrue(Instr(1, requestUrl, "includeitemtypes=movie%2cepisode%2cvideo") > 0)
+            m.assertTrue(Instr(1, requestUrl, "collapseboxsetitems=false") > 0)
+            m.assertTrue(Instr(1, requestUrl, "sortby=sortname") > 0)
+            m.assertTrue(Instr(1, requestUrl, "sortorder=ascending") > 0)
+            m.assertTrue(Instr(1, requestUrl, "startindex=100") > 0)
+            m.assertEqual(m.top.response.payload.Items[0].Id, "recorded-episode")
+            m.assertEqual(m.top.response.queryId, 2)
+            m.assertFalse(m.top.response.hasMore)
+        end function
+
         @describe("request timeouts")
 
         @it("allows movie library requests up to 120 seconds")

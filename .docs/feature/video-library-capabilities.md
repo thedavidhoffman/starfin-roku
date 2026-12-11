@@ -7,6 +7,7 @@ The capability matrix below documents the intended behavior for each surface.
 | --- | --- | --- | --- | --- | --- |
 | Movie library | Yes | Yes | Selection-dependent | Yes | User-selected |
 | TV library | Yes | Yes | Selection-dependent | Yes | User-selected |
+| Mixed video library | Yes | Yes | No | Yes | Jellyfin sort name ascending by default |
 | Collection contents | Yes | Yes | No | No | User-selected |
 | Playlist library | No | No | No | No | Title ascending |
 | Playlist contents | No | No | No | No | Playlist order |
@@ -15,10 +16,30 @@ Device automation exercises two configured Title-mode letter-grid cases for
 each movie and TV library. Library names come from `MOVIE_LIBRARY` and
 `TV_LIBRARY`; every filtered page is loaded and its sort names are verified.
 
+## Mixed video libraries and Recordings
+
+Jellyfin exposes its default Recordings directory as a library without a
+collection type. My Media opens untyped and mixed libraries in the video grid
+using the title and ID supplied by Jellyfin. The grid includes movies, individual
+episodes, and generic videos from nested folders, with each matching title
+listed on its own. Movies and generic videos open movie details. Episodes open
+episode details. Choose Play or Resume from the detail screen. Back returns to
+the selected recording in the grid. In the grid, Back moves focus to the first
+item before exiting to the library tile on Home.
+
+Mixed video libraries offer sorting and filters with the letter picker hidden.
+The default order uses Jellyfin's sort name, which can place episodes with
+season or episode numbers before alphabetic movie titles.
+
+Jellyfin's separately configured Recorded Movies and Recorded Shows libraries
+use the movie and TV library views. A mixed library named Live TV still opens
+the video grid. Jellyfin's `livetv` collection type opens the guide, where
+recording schedules and management belong.
+
 ## Selection-dependent letter navigation
 
-The letter grid is available only when the active Browse By selection keeps
-items ordered by title:
+In views that support the letter grid, availability depends on whether the
+active Browse By selection keeps items ordered by title.
 
 The active letter tile uses the same text color as a focused tile. `ALL` is
 active when the grid first opens, and selecting another letter transfers the

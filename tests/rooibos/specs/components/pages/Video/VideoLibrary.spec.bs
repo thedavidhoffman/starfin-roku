@@ -152,6 +152,37 @@ namespace tests
             m.assertEqual(m.top.selectedCollection.libraryIndex, 0)
         end function
 
+        @it("selects movies and generic videos for movie details in a mixed library")
+        @params("Movie")
+        @params("Video")
+        function _(itemType as string)
+            m.selectMixedLibraryItem(itemType)
+
+            m.assertEqual(m.top.selectedMovie.itemId, "recording-1")
+            m.assertEqual(m.top.selectedMovie.item.Type, itemType)
+            m.assertInvalid(m.top.selectedVideo)
+        end function
+
+        @it("selects episodes for episode details in a mixed library")
+        function _()
+            m.selectMixedLibraryItem("Episode")
+
+            m.assertEqual(m.top.selectedEpisode.itemId, "recording-1")
+            m.assertInvalid(m.top.selectedVideo)
+        end function
+
+        private sub selectMixedLibraryItem(itemType as string)
+            m.node.pageState.request = { collectionType: "mixed", server: "http://server", includeItemTypes: "Movie,Episode,Video" }
+            m.top.selectedMovie = invalid
+            m.top.selectedEpisode = invalid
+            m.top.selectedVideo = invalid
+            item = { Id: "recording-1", Name: "Recorded Title", Type: itemType }
+            'bs:disable-next-line 1140
+            m.node.itemsGrid.content = buildVideoLibraryContent([item])
+
+            m.node.itemsGrid.itemSelected = 0
+        end sub
+
         @it("does not route grouped collections as movies or series")
         function _()
             item = { Id: "collection-1", Type: "BoxSet", Name: "Collection", ImageTags: {} }
@@ -2373,6 +2404,56 @@ namespace tests
         end function
 
         @describe("letter filtering")
+
+        @it("keeps mixed-library sort controls and hides the letter picker")
+        function _()
+            m.prepareMixedLibraryLetterNavigation()
+
+            m.assertTrue(m.node.browseByButton.visible)
+            m.assertTrue(m.node.sortButton.visible)
+            m.assertFalse(m.node.letterGutterButton.visible)
+        end function
+
+        @it("keeps focus in the mixed grid when Left is pressed in the first column")
+        function _()
+            m.prepareMixedLibraryLetterNavigation()
+            m.node.itemsGrid.itemFocused = 0
+            m.node.itemsGrid.setFocus(true)
+            m.top.letterGridRequested = invalid
+
+            'bs:disable-next-line 1140
+            m.assertFalse(onKeyEvent("left", true))
+
+            m.assertTrue(m.node.itemsGrid.isInFocusChain())
+            m.assertInvalid(m.top.letterGridRequested)
+        end function
+
+        @it("does not filter a mixed library when a letter selection arrives")
+        @params("P")
+        @params("#")
+        function _(letter as string)
+            m.prepareMixedLibraryLetterNavigation()
+            m.node.videoLibraryTask.request = invalid
+
+            m.top.callFunc("selectLetter", letter)
+
+            m.assertEqual(m.node.pageState.letterFilter.selected, "ALL")
+            m.assertEqual(m.node.pageState.letterFilter.pending, "")
+            m.assertInvalid(m.node.videoLibraryTask.request)
+        end function
+
+        private sub prepareMixedLibraryLetterNavigation()
+            m.top.visible = true
+            m.node.pageState.request = { collectionType: "mixed", server: "http://server", token: "token", userId: "user", libraryId: "dvr-1", includeItemTypes: "Movie,Episode,Video" }
+            m.node.pageState.selectedSort = LibraryBrowse.CreateSortSelection("SortName", "SortName", "Title")
+            episode = { Id: "episode-1", Type: "Episode", Name: "Pilot", ParentIndexNumber: 1, IndexNumber: 1, SortName: "001 - 0001 - Pilot" }
+            movie = { Id: "movie-1", Type: "Movie", Name: "The Recording", SortName: "recording" }
+            'bs:disable-next-line 1140
+            m.node.itemsGrid.content = buildVideoLibraryContent([episode, movie])
+            m.node.itemsGrid.visible = true
+            'bs:disable-next-line 1140
+            syncSortControls()
+        end sub
 
         @it("hides letter navigation for release-date browsing")
         function _()

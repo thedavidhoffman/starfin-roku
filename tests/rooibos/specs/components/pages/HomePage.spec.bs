@@ -1350,14 +1350,15 @@ namespace tests
             m.assertEqual(m.top.selectedCollections.libraryId, "collection-1")
         end function
 
-        @it("routes Live TV libraries")
+        @it("routes an explicitly typed Live TV tile even with a different title")
         function _()
-            item = m.createLibrary("live-1", "livetv")
+            library = { Id: "live-1", Name: "Channels", Type: "UserView", CollectionType: "livetv" }
+            m.top.selectedLiveTV = invalid
 
-            'bs:disable-next-line 1140
-            selectHomeItem(item)
+            m.selectMyMediaTile(library)
 
             m.assertEqual(m.top.selectedLiveTV.libraryId, "live-1")
+            m.assertInvalid(m.top.selectedLibrary)
         end function
 
         @it("routes music libraries")
@@ -1390,6 +1391,75 @@ namespace tests
             m.assertEqual(m.top.selectedHomeMediaLibrary.libraryId, "home-media-1")
             m.assertInvalid(m.top.selectedLibrary)
         end function
+
+        @it("opens an untyped Recordings tile and captures its return focus")
+        function _()
+            library = { Id: "recordings-1", Name: "Recordings", Type: "CollectionFolder" }
+
+            m.selectMyMediaTile(library)
+
+            m.assertEqual(m.top.selectedLibrary.libraryId, "recordings-1")
+            m.assertEqual(m.top.selectedLibrary.collectionType, "mixed")
+            m.assertEqual(m.node.homeState.focus.returnTarget, { rowKey: "libraries", itemId: "recordings-1" })
+        end function
+
+        @it("opens renamed mixed libraries from My Media")
+        @params("CollectionFolder", "")
+        @params("CollectionFolder", "unknown")
+        @params("UserView", "Mixed")
+        function _(itemType as string, collectionType as string)
+            library = { Id: "dvr-1", Name: "My DVR", Type: itemType, CollectionType: collectionType }
+
+            m.selectMyMediaTile(library)
+
+            m.assertEqual(m.top.selectedLibrary.libraryId, "dvr-1")
+            m.assertEqual(m.top.selectedLibrary.collectionType, "mixed")
+            m.assertEqual(m.top.selectedLibrary.item.Name, "My DVR")
+        end function
+
+        @it("preserves the collection type of dedicated recording libraries")
+        @params("Recorded Movies", "movies")
+        @params("Recorded Shows", "tvshows")
+        function _(libraryTitle as string, collectionType as string)
+            library = { Id: "dvr-1", Name: libraryTitle, Type: "CollectionFolder", CollectionType: collectionType }
+
+            m.selectMyMediaTile(library)
+
+            m.assertEqual(m.top.selectedLibrary.collectionType, collectionType)
+        end function
+
+        @it("opens a mixed library called Live TV in the video grid")
+        @params("")
+        @params("mixed")
+        function _(collectionType as string)
+            library = { Id: "dvr-1", Name: "Live TV", Type: "CollectionFolder" }
+            if collectionType <> "" then library.CollectionType = collectionType
+            m.top.selectedLiveTV = invalid
+
+            m.selectMyMediaTile(library)
+
+            m.assertEqual(m.top.selectedLibrary.libraryId, "dvr-1")
+            m.assertEqual(m.top.selectedLibrary.collectionType, "mixed")
+            m.assertInvalid(m.top.selectedLiveTV)
+        end function
+
+        @it("does not route an unsupported library based on the Recordings name")
+        function _()
+            library = { Id: "books-1", Name: "Recordings", Type: "CollectionFolder", CollectionType: "books" }
+
+            m.selectMyMediaTile(library)
+
+            m.assertInvalid(m.top.selectedLibrary)
+        end function
+
+        private sub selectMyMediaTile(library as object)
+            'bs:disable-next-line 1140
+            addRow("libraries", "My Media", [library])
+            'bs:disable-next-line 1140
+            renderRows()
+
+            m.node.homeState.shelfNodes[0].findNode("items").rowItemSelected = [0, 0]
+        end sub
 
         @it("routes latest home media videos directly to playback")
         function _()
