@@ -20,6 +20,7 @@ namespace tests
             m.top.windowedPlayback = false
             m.top.callFunc("handlePlaybackExitClosed", "")
             m.top.overlayRequested = invalid
+            m.node.guideOptions.selection = invalid
             m.top.findNode("guideGrid").content = CreateObject("roSGNode", "ContentNode")
         end function
 
@@ -83,15 +84,219 @@ namespace tests
             m.assertEqual(m.top.favoriteRequested.action, "RemoveFromFavorites")
         end function
 
-        @it("leaves the grid free of a dialog when Options is pressed on a listing")
+        @describe("program options")
+
+        @it("offers Record on an unscheduled airing with management permission")
         function _()
-            m.prepareFavoriteChannel(false)
-            m.node.guideGrid.setFocus(true)
+            grid = m.prepareProgramOptions(true, false)
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "record")
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("opens the menu without Record while a timer refresh is in flight")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            task = m.prepareRecordingResponse("list")
+            m.node.recording.timers = { airing: { id: "cached-timer" } }
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+            m.assertTrue(m.node.recording.task.isSameNode(task))
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
+            m.assertEqual(m.top.playSelected.itemId, "channel-1")
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.recordingResponse(task, { ok: true, timers: {} }))
+        end function
+
+        @it("does not offer Record after the initial timer read fails")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            task = m.prepareRecordingResponse("list")
+            m.node.recording.timersConfirmed = false
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.recordingResponse(task, { ok: false, status: 503 }))
+            ' Exercise the menu after failure without starting another HTTP task.
+            m.node.liveTvState.request = invalid
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+            m.assertFalse(m.node.recording.timersConfirmed)
+        end function
+
+        @it("does not replace the open program menu when timers are recovered")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            m.node.recording.timersConfirmed = false
+            task = m.prepareRecordingResponse("list")
+            grid.optionsRequested = grid.selection
+            requestId = m.top.overlayRequested.requestId
 
             'bs:disable-next-line 1140
-            handled = onKeyEvent("options", true)
+            onGuideRecordingResponse(m.recordingResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } }))
 
-            m.assertFalse(handled)
+            m.assertTrue(m.node.recording.timersConfirmed)
+            m.assertEqual(grid.recordingTimers.airing.id, "timer-1")
+            m.assertEqual(m.top.overlayRequested.requestId, requestId)
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+        end function
+
+        @it("does not write if timer status becomes unconfirmed before Record is selected")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            grid.optionsRequested = grid.selection
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            m.node.recording.timersConfirmed = false
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "record", true)
+
+            m.assertInvalid(m.node.recording.task)
+            m.assertTrue(grid.hasFocus())
+            m.assertEqual(getGlobalAa().requestFailureMessage, "Recording options changed. Press * again to see the available actions.")
+            getGlobalAa().Delete("requestFailureMessage")
+        end function
+
+        @it("opens the menu for a read-only viewer even when the airing has a timer")
+        function _()
+            grid = m.prepareProgramOptions(false, true)
+            m.node.recording.timers = { airing: { id: "timer-1" } }
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+            m.assertTrue(m.top.overlayRequested.channelFavorite)
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("Watch tunes the captured channel through the guide playback event")
+        function _()
+            grid = m.prepareProgramOptions(false, false)
+            grid.optionsRequested = grid.selection
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
+
+            m.assertEqual(m.top.playSelected.itemId, "channel-1")
+            m.assertEqual(m.top.playSelected.item.CurrentProgram.Id, "airing")
+        end function
+
+        @it("Unfavorite submits the captured channel to the existing favorite workflow")
+        function _()
+            grid = m.prepareProgramOptions(false, true)
+            grid.optionsRequested = grid.selection
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "channelFavorite", true)
+
+            m.assertEqual(m.top.favoriteRequested.channelId, "channel-1")
+            m.assertEqual(m.top.favoriteRequested.action, "RemoveFromFavorites")
+            m.assertTrue(grid.hasFocus())
+        end function
+
+        @describe("recording state")
+
+        @it("publishes an acknowledged recording while waiting for the timer ID")
+        function _()
+            task = m.prepareRecordingResponse("toggle")
+            m.node.recording.active = false
+            event = m.recordingResponse(task, { ok: true, refreshPending: true, timers: { airing: { id: "" } } })
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+
+            m.assertFalse(m.node.recording.timersConfirmed)
+            m.assertNotInvalid(m.node.guideGrid.recordingTimers.airing)
+        end function
+
+        @it("publishes server timers even if the viewer left the guide while the request was pending")
+        function _()
+            task = m.prepareRecordingResponse("list")
+            m.node.recording.active = false
+            m.node.recording.timersConfirmed = false
+            event = m.recordingResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } })
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+
+            m.assertEqual(m.node.guideGrid.recordingTimers.airing.id, "timer-1")
+            m.assertTrue(m.node.recording.timersConfirmed)
+            m.assertInvalid(m.node.recording.task)
+            m.assertInvalid(m.top.overlayRequested)
+        end function
+
+        @it("ignores a repeat Options press for the same airing while its stop check is in flight")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            task = m.prepareRecordingResponse("toggle", grid.selection, "timer-1")
+
+            grid.optionsRequested = grid.selection
+
+            m.assertInvalid(m.top.overlayRequested)
+            m.assertTrue(m.node.recording.task.isSameNode(task))
+            event = m.recordingResponse(task, { ok: true, confirmStop: true, timers: { airing: { id: "timer-1" } } })
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+            m.assertEqual(m.top.overlayRequested.recordingAction, "stopRecording")
+        end function
+
+        @it("offers Stop recording in the shared menu for the captured airing")
+        function _()
+            m.top.guideId = 17
+            m.openRecordingOptions(false)
+
+            m.assertEqual(m.top.overlayRequested.programTitle, "Evening News")
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.guideId, 17)
+            m.assertFalse(m.top.overlayRequested.DoesExist("sourcePage"))
+            m.assertEqual(m.top.overlayRequested.recordingAction, "stopRecording")
+            m.assertEqual(m.node.guideOptions.selection.stopRequest.programId, "airing")
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "", true)
+            m.assertInvalid(m.node.recording.task)
+            m.assertTrue(m.node.guideGrid.hasFocus())
+            m.node.recording.active = false
+        end function
+
+        @it("Watch tunes the captured airing without stopping its recording")
+        function _()
+            m.openRecordingOptions(false)
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
+
+            m.assertEqual(m.top.playSelected.itemId, "channel-1")
+            m.assertEqual(m.top.playSelected.item.CurrentProgram.Id, "airing")
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("Unfavorite uses the captured channel without stopping its recording")
+        function _()
+            m.openRecordingOptions(true)
+            m.assertTrue(m.top.overlayRequested.channelFavorite)
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "channelFavorite", true)
+
+            m.assertEqual(m.top.favoriteRequested.channelId, "channel-1")
+            m.assertEqual(m.top.favoriteRequested.action, "RemoveFromFavorites")
+            m.assertInvalid(m.node.recording.task)
+            m.assertTrue(m.node.guideGrid.hasFocus())
+        end function
+
+        @it("ignores an in-progress confirmation response after leaving the guide")
+        function _()
+            task = m.prepareRecordingResponse("toggle")
+            m.node.recording.active = false
+            event = m.recordingResponse(task, { ok: true, confirmStop: true })
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+
+            m.assertInvalid(m.node.guideOptions.selection)
             m.assertInvalid(m.top.overlayRequested)
         end function
 
@@ -552,6 +757,49 @@ namespace tests
             handled = onKeyEvent("back", false)
 
             m.assertFalse(handled)
+        end function
+
+        private function prepareProgramOptions(canManage as boolean, isFavorite as boolean) as object
+            m.prepareFavoriteChannel(isFavorite)
+            m.top.visible = true
+            m.node.recording.active = true
+            m.node.recording.canManage = canManage
+            m.node.recording.timers = {}
+            m.node.recording.timersConfirmed = true
+            grid = m.node.guideGrid
+            grid.callFunc("refreshSchedule", [0], [m.createProgram("airing", "channel-1")])
+            grid.setFocus(true)
+            return grid
+        end function
+
+        private sub openRecordingOptions(isFavorite as boolean)
+            grid = m.prepareProgramOptions(true, isFavorite)
+            task = m.prepareRecordingResponse("toggle", grid.selection)
+            event = m.recordingResponse(task, { ok: true, confirmStop: true, timers: { airing: { id: "timer-1" } } })
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+        end sub
+
+        private function prepareRecordingResponse(command as string, guideSelection = invalid as dynamic, timerId = "" as string) as object
+            task = CreateObject("roSGNode", "LiveTvRecordingTask")
+            task.request = { command: command, programId: "airing", programTitle: "Evening News", guideSelection: guideSelection, timerId: timerId }
+            m.top.appendChild(task)
+            m.node.recording.task = task
+            return task
+        end function
+
+        private function recordingResponse(task as object, response as object) as object
+            return {
+                task: task
+                response: response
+                getRoSGNode: function()
+                    return m.task
+                end function
+                getData: function()
+                    return m.response
+                end function
+            }
         end function
 
         private sub prepareFavoriteChannel(isFavorite as boolean)

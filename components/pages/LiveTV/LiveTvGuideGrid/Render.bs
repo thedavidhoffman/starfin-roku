@@ -19,6 +19,10 @@ const GUIDE_FAVORITE_ICON_GAP = 8
 const GUIDE_ROUNDED_TILE_MIN_WIDTH = 50
 const GUIDE_TILE_TEXT_LEFT = 26
 const GUIDE_TILE_MIN_TEXT_WIDTH = 28
+const GUIDE_RECORDING_DOT_SIZE = 22
+const GUIDE_RECORDING_DOT_GAP = 12
+const GUIDE_COMPACT_RECORDING_DOT_SIZE = 12
+const GUIDE_COMPACT_RECORDING_DOT_GAP = 6
 
 '-------------------------------------------------------------------------------
 ' initGuideLayout
@@ -91,6 +95,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub updateChannelCardFocus()
     border = m.nodes.channelFocusBorder
+    if not m.top.hasFocus() then m.direction.optionsSelection = invalid
     position = m.grid.visiblePositions[m.cursor.row.ToStr()]
     border.visible = m.cursor.channelFocused and m.top.hasFocus() and position <> invalid
     if border.visible then border.translation = [0, position * GUIDE_ROW_HEIGHT - m.cursor.scrollTop]
@@ -292,6 +297,11 @@ function createProgramTile(parentNode as object) as object
     highlight = group.createChild("Poster")
     highlight.loadDisplayMode = "scaleToFill"
     highlight.uri = "pkg:/images/media-actions/card-focused.9.png"
+    recordingDot = group.createChild("Poster")
+    recordingDot.uri = "pkg:/images/icons/live-tv-recording-dot.png"
+    recordingDot.width = GUIDE_RECORDING_DOT_SIZE
+    recordingDot.height = GUIDE_RECORDING_DOT_SIZE
+    recordingDot.visible = false
     textGroup = group.createChild("Group")
     title = createGuideLabel(textGroup, 32, &hF3F7FBFF, "font:SmallBoldSystemFont")
     title.height = 40
@@ -305,6 +315,7 @@ function createProgramTile(parentNode as object) as object
         sliver: sliver
         resting: resting
         highlight: highlight
+        recordingDot: recordingDot
         text: textGroup
         title: title
         airtime: airtime
@@ -320,6 +331,10 @@ sub drawProgramTile(tile as object, cell as object, left as integer, width as in
     tileWidth = guideTileWidth(left, width)
     tile.rounded = tileWidth >= GUIDE_ROUNDED_TILE_MIN_WIDTH
     tile.isScheduleGap = cell.program = invalid
+    tile.programId = ""
+    if not tile.isScheduleGap then tile.programId = LCase(cell.program.Id)
+    tile.height = height
+    tile.recordingDotSpace = minGuideValue(tileWidth, GUIDE_TIMELINE_WIDTH - GUIDE_EDGE_INSET - left) - GUIDE_TILE_TEXT_LEFT
     tile.sliver.visible = not tile.rounded
     if tile.rounded then
         tile.resting.width = tileWidth
@@ -332,13 +347,13 @@ sub drawProgramTile(tile as object, cell as object, left as integer, width as in
     end if
     setProgramTileFocus(tile, false)
 
-    textWidth = guideTileTextWidth(left, tileWidth)
-    showText = textWidth >= GUIDE_TILE_MIN_TEXT_WIDTH
-    tile.text.visible = showText
-    if not showText then return
-
+    tile.textWidth = guideTileTextWidth(left, tileWidth)
     textHeight = tile.title.height
-    tile.title.width = textWidth
+    if not tile.isScheduleGap then textHeight += tile.airtime.height
+    tile.text.translation = [GUIDE_TILE_TEXT_LEFT, (height - textHeight) / 2]
+    layoutProgramTileText(tile, m.top.recordingTimers)
+    if tile.textWidth < GUIDE_TILE_MIN_TEXT_WIDTH then return
+
     tile.airtime.visible = not tile.isScheduleGap
     if tile.isScheduleGap then
         tile.title.text = "No program data"
@@ -346,12 +361,55 @@ sub drawProgramTile(tile as object, cell as object, left as integer, width as in
         if cell.airtime = invalid then
             cell.airtime = DateTime.ToLocalTimeRange(cell.program.StartDate, cell.program.EndDate)
         end if
-        textHeight += tile.airtime.height
         tile.title.text = cell.program.Name
         tile.airtime.text = cell.airtime
-        tile.airtime.width = textWidth
     end if
-    tile.text.translation = [GUIDE_TILE_TEXT_LEFT, (height - textHeight) / 2]
+end sub
+
+'-------------------------------------------------------------------------------
+' updateRecordingMarks
+'-------------------------------------------------------------------------------
+sub updateRecordingMarks()
+    timers = m.top.recordingTimers
+    for each row in m.grid.rows
+        if row.index < 0 then continue for
+        for each cellIndex in row.tilesByCell
+            layoutProgramTileText(row.tilesByCell[cellIndex], timers)
+        end for
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' layoutProgramTileText
+'-------------------------------------------------------------------------------
+sub layoutProgramTileText(tile as object, timers as dynamic)
+    showDot = tile.recordingDotSpace >= GUIDE_COMPACT_RECORDING_DOT_SIZE and tile.programId <> "" and timers <> invalid and timers[tile.programId] <> invalid
+    tile.recordingDot.visible = showDot
+    textTop = tile.text.translation[1]
+    recordingInset = 0
+    if showDot then
+        dotSize = GUIDE_RECORDING_DOT_SIZE
+        dotGap = GUIDE_RECORDING_DOT_GAP
+        if tile.textWidth < GUIDE_TILE_MIN_TEXT_WIDTH + dotSize + dotGap then
+            dotSize = GUIDE_COMPACT_RECORDING_DOT_SIZE
+            dotGap = GUIDE_COMPACT_RECORDING_DOT_GAP
+        end if
+        if tile.textWidth >= GUIDE_TILE_MIN_TEXT_WIDTH + dotSize + dotGap then
+            recordingInset = dotSize + dotGap
+            dotTop = (tile.height - dotSize) / 2
+        else
+            ' Use the space above the labels when an inline marker would hide them.
+            dotTop = (textTop - dotSize) / 2
+        end if
+        tile.recordingDot.width = dotSize
+        tile.recordingDot.height = dotSize
+        tile.recordingDot.translation = [GUIDE_TILE_TEXT_LEFT, dotTop]
+    end if
+    textWidth = maxGuideValue(0, tile.textWidth - recordingInset)
+    tile.text.translation = [GUIDE_TILE_TEXT_LEFT + recordingInset, textTop]
+    tile.text.visible = textWidth >= GUIDE_TILE_MIN_TEXT_WIDTH
+    tile.title.width = textWidth
+    tile.airtime.width = textWidth
 end sub
 
 '-------------------------------------------------------------------------------

@@ -46,10 +46,6 @@ describe('Live TV guide playback', function () {
     assert.deepEqual(await value(environment, grid + '.translation'), [0, 503]);
     assert.deepEqual(await value(environment, guide + '.#browseButton.translation'), [1692, 499]);
 
-    await press(environment, 'Info');
-    assert.equal(await value(environment, '#overlayHost.getChildCount()'), 0);
-    assert.equal(await hasFocus(grid), true);
-
     const channelBorder = grid + '.#channelFocusBorder.visible';
     for (let step = 0; step < 32 && !await value(environment, channelBorder); step++) {
       await press(environment, 'Left');

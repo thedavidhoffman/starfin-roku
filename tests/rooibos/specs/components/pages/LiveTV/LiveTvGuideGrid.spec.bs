@@ -132,6 +132,133 @@ namespace tests
             m.assertFalse(m.top.findNode("channelFocusBorder").visible)
         end function
 
+        @describe("program options and recording markers")
+
+        @it("publishes the selected airing on Options without tuning it")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+            m.top.activated = invalid
+
+            m.pressKey("options")
+
+            m.assertEqual(m.top.optionsRequested.programId, "recordable")
+            m.assertInvalid(m.top.activated)
+        end function
+
+        @it("ignores a repeated Options press until the key is released")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+
+            m.assertInvalid(m.top.optionsRequested)
+            'bs:disable-next-line 1140
+            onKeyEvent("options", false)
+            m.assertEqual(m.top.optionsRequested.programId, "recordable")
+        end function
+
+        @it("does not open program options when the airing changes before release")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+            windowStart = m.node.cursor.windowStart
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+
+            m.top.callFunc("highlightAiring", 0, windowStart + 3601)
+            'bs:disable-next-line 1140
+            onKeyEvent("options", false)
+
+            m.assertEqual(m.top.selection.programId, "next-airing")
+            m.assertInvalid(m.top.optionsRequested)
+        end function
+
+        @it("offers no program options on the channel card")
+        function _()
+            m.loadRecordingTile()
+            m.pressKey("left")
+            m.top.optionsRequested = invalid
+
+            m.pressKey("options")
+
+            m.assertInvalid(m.top.optionsRequested)
+        end function
+
+        @it("places the recording dot at the text inset and shifts both text lines without moving focus")
+        function _()
+            m.loadRecordingTile()
+            row = m.visibleRow(0)
+            tile = row.tilesByCell[row.focusedCell.ToStr()]
+            windowStart = m.node.cursor.windowStart
+            originalInset = tile.text.translation[0]
+            originalWidth = tile.title.width
+
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+
+            m.assertTrue(tile.recordingDot.visible)
+            m.assertEqual(tile.recordingDot.width, 22.0)
+            m.assertEqual(tile.recordingDot.translation[0], originalInset)
+            m.assertEqual(tile.text.translation[0], originalInset + 34)
+            m.assertEqual(tile.title.width, originalWidth - 34)
+            m.assertEqual(tile.airtime.width, originalWidth - 34)
+            m.assertTrue(tile.highlight.visible)
+            m.assertEqual(m.top.selection.programId, "recordable")
+            m.assertEqual(m.node.cursor.windowStart, windowStart)
+        end function
+
+        @it("uses a smaller inline recording dot when the full dot would hide the labels")
+        function _()
+            tile = m.loadNarrowRecordingTile(600)
+            originalWidth = tile.title.width
+
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+
+            m.assertTrue(tile.recordingDot.visible)
+            m.assertEqual(tile.recordingDot.width, 12.0)
+            m.assertEqual(tile.recordingDot.height, 12.0)
+            m.assertEqual(tile.text.translation[0], 44.0)
+            m.assertTrue(tile.text.visible)
+            m.assertTrue(tile.airtime.visible)
+            m.assertEqual(tile.title.width, originalWidth - 18)
+        end function
+
+        @it("places the compact dot above the labels when an inline dot would hide them")
+        function _()
+            tile = m.loadNarrowRecordingTile(480)
+            originalWidth = tile.title.width
+
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+
+            m.assertTrue(tile.recordingDot.visible)
+            m.assertEqual(tile.recordingDot.width, 12.0)
+            m.assertTrue(tile.recordingDot.translation[1] + tile.recordingDot.height <= tile.text.translation[1])
+            m.assertTrue(tile.text.visible)
+            m.assertTrue(tile.airtime.visible)
+            m.assertEqual(tile.text.translation[0], 26.0)
+            m.assertEqual(tile.title.width, originalWidth)
+        end function
+
+        @it("restores the text inset and width when the timer is removed")
+        function _()
+            m.loadRecordingTile()
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+            row = m.visibleRow(0)
+            tile = row.tilesByCell[row.focusedCell.ToStr()]
+            shiftedWidth = tile.title.width
+
+            m.top.recordingTimers = {}
+
+            m.assertFalse(tile.recordingDot.visible)
+            m.assertEqual(tile.text.translation[0], 26.0)
+            m.assertEqual(tile.title.width, shiftedWidth + 34)
+            m.assertEqual(tile.airtime.width, shiftedWidth + 34)
+        end function
+
         @describe("playing program")
 
         @it("moves from a later time window to the program at the playback timestamp")
@@ -313,6 +440,24 @@ namespace tests
             m.assertFalse(moved)
             m.assertEqual(m.top.selection.programId, "first")
         end function
+
+        private function loadNarrowRecordingTile(duration as integer) as object
+            m.loadRecordingTile(duration)
+            m.top.callFunc("highlightAiring", 0, m.node.cursor.windowStart + 1)
+            row = m.visibleRow(0)
+            return row.tilesByCell[row.focusedCell.ToStr()]
+        end function
+
+        private sub loadRecordingTile(duration = 3600 as integer)
+            m.loadChannels(1)
+            m.top.recordingTimers = {}
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "recordable", ChannelId: "channel-1", Name: "Recordable", guideStart: windowStart, guideEnd: windowStart + duration }
+                { Id: "next-airing", ChannelId: "channel-1", Name: "Next airing", guideStart: windowStart + duration, guideEnd: windowStart + 7200 }
+            ])
+            m.top.setFocus(true)
+        end sub
 
         private function visibleRow(position as integer) as dynamic
             for each row in m.node.grid.rows

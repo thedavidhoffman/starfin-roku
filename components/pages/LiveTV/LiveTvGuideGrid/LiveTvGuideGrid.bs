@@ -28,7 +28,7 @@ sub init()
         filterWindowStart: invalid
         scheduleViewportStart: invalid
     }
-    m.direction = { key: "", heldFor: CreateObject("roTimespan"), lastInput: CreateObject("roTimespan"), hasInput: false }
+    m.direction = { key: "", heldFor: CreateObject("roTimespan"), lastInput: CreateObject("roTimespan"), hasInput: false, optionsSelection: invalid }
     m.liveUpdates = { active: false, selectionTime: 0, programEnd: 0 }
     initHandlers()
     resetGuide()
@@ -62,6 +62,7 @@ sub initHandlers()
     m.top.observeField("content", "resetGuide")
     m.top.observeField("scheduleWindow", "resetGuide")
     m.top.observeField("focusedChild", "updateChannelCardFocus")
+    m.top.observeField("recordingTimers", "updateRecordingMarks")
     m.nodes.clock.observeField("fire", "onGuideClock")
     m.nodes.liveWindowTimer.observeField("fire", "onLiveWindowTimer")
     m.nodes.liveProgramTimer.observeField("fire", "onLiveProgramTimer")
@@ -73,6 +74,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub resetGuide()
     stopDirectionHold()
+    m.direction.optionsSelection = invalid
     stopLiveTimers()
     m.cursor = { row: -1, anchorTime: 0, windowStart: 0, scrollTop: 0, followsLiveTime: true, channelFocused: false }
     m.nodes.channelFocusBorder.visible = false
@@ -157,6 +159,7 @@ end sub
 ' suspend
 '-------------------------------------------------------------------------------
 sub suspend()
+    m.direction.optionsSelection = invalid
     m.liveUpdates.active = false
     stopLiveTimers()
     m.nodes.clock.control = TimerControl.Command.Stop
@@ -600,6 +603,25 @@ end function
 ' onKeyEvent
 '-------------------------------------------------------------------------------
 function onKeyEvent(key as string, press as boolean) as boolean
+    if key = Remote.Key.Options then
+        selection = m.top.selection
+        hasProgram = not m.cursor.channelFocused and selection <> invalid and selection.programId <> ""
+        if press then
+            if m.direction.optionsSelection <> invalid then return true
+            if not hasProgram then return false
+            stopDirectionHold()
+            m.direction.optionsSelection = selection
+            return true
+        end if
+        captured = m.direction.optionsSelection
+        if captured = invalid then return false
+        m.direction.optionsSelection = invalid
+        if hasProgram and selection.channelId = captured.channelId and selection.programId = captured.programId then
+            m.top.optionsRequested = captured
+        end if
+        return true
+    end if
+
     directional = key = Remote.Key.Up or key = Remote.Key.Down or key = Remote.Key.Left or key = Remote.Key.Right
     if directional then noteDirectionInput()
     if press = false then

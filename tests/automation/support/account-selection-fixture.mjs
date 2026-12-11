@@ -17,11 +17,16 @@ export async function startAccountSelectionFixture(rokuHost) {
   const requests = [];
   const pending = [];
   const states = new Map(['a', 'b'].map(id => [id, { authStatus: 200, holdAuth: false, holdHome: false, approved: false }]));
-  const user = id => ({ Id: id, Name: `User ${id}`, Policy: { EnableLiveTvAccess: false }, Configuration: { LatestItemsExcludes: [] } });
+  const user = (id, liveTv) => ({
+    Id: id,
+    Name: `User ${id}`,
+    Policy: { EnableLiveTvAccess: Boolean(liveTv), EnableLiveTvManagement: Boolean(liveTv) },
+    Configuration: { LatestItemsExcludes: [] }
+  });
   const send = (res, status, body) => {
     if (res.destroyed) return;
     res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(body));
+    res.end(status === 204 ? undefined : JSON.stringify(body));
   };
   const servers = new Map();
   const createServer = id => http.createServer(async (req, res) => {
@@ -31,7 +36,8 @@ export async function startAccountSelectionFixture(rokuHost) {
     const parts = url.pathname.slice(1).split('/');
     const path = `/${parts.join('/')}`.toLowerCase();
     const state = states.get(id);
-    const userId = [...url.searchParams].find(([key]) => key.toLowerCase() === 'userid')?.[1];
+    const query = new Map([...url.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
+    const userId = query.get('userid');
     requests.push({ server: id, path, method: req.method, userId });
     if (!state) return send(res, 404, {});
     let status = 200;
@@ -40,17 +46,17 @@ export async function startAccountSelectionFixture(rokuHost) {
     if (/^\/users\/u\d+$/.test(path)) {
       kind = 'auth';
       status = state.authStatus;
-      body = user(parts[1]);
+      body = user(parts[1], state.liveTv);
     } else if (path === '/users/authenticatebyname') {
       const credentials = JSON.parse(Buffer.concat(chunks).toString() || '{}');
       status = credentials.Pw === 'fixture-password' ? 200 : 401;
-      body = { AccessToken: `${id}-token`, User: user(credentials.Username || 'u0') };
+      body = { AccessToken: `${id}-token`, User: user(credentials.Username || 'u0', state.liveTv) };
     } else if (path === '/quickconnect/initiate') {
       body = { Secret: 'fixture-secret', Code: '123456' };
     } else if (path === '/quickconnect/connect') {
       body = { Authenticated: state.approved };
     } else if (path === '/users/authenticatewithquickconnect') {
-      body = { AccessToken: `${id}-token`, User: user('u0') };
+      body = { AccessToken: `${id}-token`, User: user('u0', state.liveTv) };
     } else if (path === '/displaypreferences/usersettings') {
       body = { CustomPrefs: {} };
     } else if (path === '/displaypreferences/00000000-0000-0000-0000-000000000000'
@@ -60,6 +66,38 @@ export async function startAccountSelectionFixture(rokuHost) {
     } else if (path === '/userviews') {
       kind = 'home';
       body = { Items: [{ Id: `${id}-library`, Name: `Library ${id}`, Type: 'CollectionFolder', CollectionType: 'movies' }] };
+      if (state.liveTv) body.Items.push({ Id: 'fixture-live-tv', Name: 'Live TV', Type: 'CollectionFolder', CollectionType: 'livetv' });
+    } else if (state.liveTv && path === '/items' && query.get('includeitemtypes') === 'LiveTvChannel') {
+      body = { Items: [state.liveTv.channel] };
+    } else if (state.liveTv && path === '/livetv/programs') {
+      body = { Items: state.liveTv.programs };
+    } else if (state.liveTv && path === '/livetv/programs/recommended') {
+      body = { Items: state.liveTv.programs.slice(0, 1) };
+    } else if (state.liveTv && path.startsWith('/livetv/timers')) {
+      const recording = state.liveTv;
+      if (path === '/livetv/timers' && req.method === 'GET') {
+        kind = 'timers';
+        if (recording.failedReads > 0) {
+          recording.failedReads--;
+          status = 503;
+        } else body = { Items: recording.timer ? [recording.timer] : [] };
+      } else if (path === '/livetv/timers/defaults' && req.method === 'GET') {
+        const programId = query.get('programid');
+        const program = recording.programs.find(item => item.Id === programId);
+        status = program ? 200 : 404;
+        body = program && { ProgramId: programId, StartDate: program.StartDate, PrePaddingSeconds: 0 };
+      } else if (path === '/livetv/timers' && req.method === 'POST') {
+        const request = JSON.parse(Buffer.concat(chunks).toString());
+        const program = recording.programs.find(item => item.Id === request.ProgramId);
+        status = program && !recording.timer ? 204 : 409;
+        if (status === 204) {
+          recording.timer = { Id: 'fixture-timer', ProgramId: program.Id, StartDate: program.StartDate, Status: 'New' };
+          recording.failedReads = 1;
+        }
+      } else if (path === '/livetv/timers/fixture-timer' && req.method === 'DELETE' && recording.timer) {
+        delete recording.timer;
+        status = 204;
+      } else status = 404;
     } else if (path === '/items/latest') {
       kind = 'home';
       body = [];
@@ -75,7 +113,8 @@ export async function startAccountSelectionFixture(rokuHost) {
       status = 404;
       body = {};
     }
-    if ((kind === 'auth' && state.holdAuth) || (kind === 'home' && state.holdHome)) {
+    if ((kind === 'auth' && state.holdAuth) || (kind === 'home' && state.holdHome)
+      || (kind === 'timers' && state.liveTv?.holdTimerReads)) {
       pending.push({ id, kind, res, status, body });
     } else send(res, status, body);
   });

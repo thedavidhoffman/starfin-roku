@@ -89,6 +89,72 @@ namespace tests
             m.assertEqual(m.top.getChildCount(), m.fixtureChildCount)
         end function
 
+        @it("shows the program name, Watch, Stop recording, and the favorite action in order")
+        function _()
+            overlay = m.openProgramActions("stopRecording", true)
+            content = overlay.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("programName").text, "Evening News")
+            m.assertFalse(overlay.showTitle)
+            cards = content.findNode("actionCards")
+            m.assertEqual(cards.getChildCount(), 3)
+            m.assertEqual(cards.getChild(0).id, "watch")
+            m.assertEqual(cards.getChild(1).id, "stopRecording")
+            m.assertEqual(cards.getChild(2).id, "channelFavorite")
+            m.assertTrue(cards.getChild(0).hasFocus())
+            m.assertEqual(content.findNode("stopRecording").findNode("actionIcon").uri, "pkg:/images/icons/playback-controls/stop-unfocused.png")
+            m.assertEqual(content.findNode("watch").findNode("actionLabel").text, "Watch")
+            m.assertEqual(content.findNode("channelFavorite").findNode("actionLabel").text, "Unfavorite channel")
+            m.assertEqual(content.findNode("channelFavorite").findNode("actionIcon").uri, "pkg:/images/media-actions/favorite.png")
+
+            overlay.callFunc("closeDialog")
+
+            m.assertEqual(m.top.closed.selectedAction, "")
+            m.assertEqual(m.top.closed.request.requestId, 7)
+        end function
+
+        @it("returns the confirmation only when the viewer agrees to stop")
+        function _()
+            overlay = m.openProgramActions("stopRecording", false)
+
+            overlay.callFunc("getContentComponent").actionSelected = "stopRecording"
+
+            m.assertEqual(m.top.closed.selectedAction, "stopRecording")
+            m.assertEqual(m.top.getChildCount(), m.fixtureChildCount)
+        end function
+
+        @it("shows Watch, Record, and the channel favorite action as icon cards")
+        function _()
+            overlay = m.openProgramActions("record", false)
+            content = overlay.callFunc("getContentComponent")
+
+            m.assertTrue(content.findNode("watch").hasFocus())
+            m.assertEqual(content.findNode("watch").findNode("actionIcon").uri, "pkg:/images/icons/playback-controls/play-dialog.png")
+            m.assertEqual(content.findNode("record").subtype(), "DialogOptionButton")
+            m.assertEqual(content.findNode("record").findNode("actionIcon").uri, "pkg:/images/icons/live-tv-record.png")
+            m.assertEqual(content.findNode("channelFavorite").findNode("actionLabel").text, "Favorite channel")
+        end function
+
+        @it("shows Unfavorite channel and omits Record when recording is unavailable")
+        function _()
+            overlay = m.openProgramActions("", true)
+            content = overlay.callFunc("getContentComponent")
+
+            m.assertInvalid(content.findNode("record"))
+            m.assertEqual(content.findNode("channelFavorite").findNode("actionLabel").text, "Unfavorite channel")
+            m.assertEqual(content.findNode("channelFavorite").findNode("actionIcon").uri, "pkg:/images/media-actions/favorite.png")
+        end function
+
+        @it("returns the selected program action with its scalar guide and request IDs")
+        function _()
+            overlay = m.openProgramActions("record", false)
+
+            overlay.callFunc("getContentComponent").actionSelected = "record"
+
+            m.assertEqual(m.top.closed.selectedAction, "record")
+            m.assertEqual(m.top.closed.request.guideId, 3)
+            m.assertEqual(m.top.closed.request.requestId, 7)
+        end function
+
         @it("updates the active overlay")
         function _()
             'bs:disable-next-line 1140
@@ -574,6 +640,15 @@ namespace tests
             m.assertTrue(m.top.eventRaised.value.response.authExpired)
             m.assertEqual(overlay.findNode("trailerSpinner").control, "stop")
             m.top.callFunc("closeOverlay", false)
+        end function
+
+        private function openProgramActions(recordingAction as string, channelFavorite as boolean) as object
+            return m.top.callFunc("openOverlay", {
+                id: "liveTvProgramActions", componentName: "LiveTvProgramActionsDialog"
+                openFunction: "openProgramActions", closeField: "closeRequested"
+                programTitle: "Evening News", recordingAction: recordingAction, channelFavorite: channelFavorite
+                guideId: 3, requestId: 7
+            })
         end function
 
         private function openPlaybackExit() as object

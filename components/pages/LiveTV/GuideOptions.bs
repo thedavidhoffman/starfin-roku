@@ -1,0 +1,72 @@
+import "pkg:/source/tv/LiveTvGuideOptions.bs"
+
+'-------------------------------------------------------------------------------
+' onGuideOptionsRequested
+'-------------------------------------------------------------------------------
+sub onGuideOptionsRequested(event as object)
+    if not m.recording.active or not m.top.visible then return
+    if m.guideOptions.selection <> invalid then return
+    target = event.getData()
+    if target = invalid or hasPendingGuideTimerToggle(target) then return
+    selected = resolveGuideSelection(target)
+    if selected?.program = invalid then return
+    program = selected.program.raw
+    canManageAiring = m.recording.canManage and program.guideEnd > DateTime.NowSeconds()
+    canRecord = canManageAiring and hasConfirmedGuideTimers()
+    if canRecord then
+        timer = m.recording.timers[LCase(program.Id)]
+        if timer <> invalid then
+            if requestGuideRecording(program, timer.id, target) then return
+            canRecord = false
+        end if
+    else if canManageAiring then
+        refreshGuideRecordings()
+    end if
+
+    recordingAction = canRecord ? LiveTvGuideOptions.Action.Record : ""
+    openGuideProgramActions(target, selected.program.Title, selected.channel.guideIsFavorite, recordingAction)
+end sub
+
+'-------------------------------------------------------------------------------
+' openGuideProgramActions
+'-------------------------------------------------------------------------------
+sub openGuideProgramActions(target as object, programTitle as string, channelFavorite as boolean, recordingAction as string, stopRequest = invalid as dynamic)
+    if m.guideOptions.selection <> invalid then return
+    m.guideOptions.requestId++
+    m.guideOptions.selection = { target: target, recordingAction: recordingAction, channelFavorite: channelFavorite, stopRequest: stopRequest }
+    m.top.overlayRequested = {
+        id: LiveTvGuideOptions.Overlay.ProgramActions
+        componentName: "LiveTvProgramActionsDialog"
+        openFunction: "openProgramActions"
+        closeField: "closeRequested"
+        guideId: m.top.guideId
+        requestId: m.guideOptions.requestId
+        programTitle: programTitle
+        recordingAction: recordingAction
+        channelFavorite: channelFavorite
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' handleGuideOptionsClosed
+'-------------------------------------------------------------------------------
+sub handleGuideOptionsClosed(requestId as integer, action as string, restoreFocus as boolean)
+    selection = m.guideOptions.selection
+    if selection = invalid or requestId <> m.guideOptions.requestId then return
+    m.guideOptions.selection = invalid
+    if not m.recording.active or not m.top.visible then return
+    if restoreFocus then m.guideGrid.setFocus(true)
+
+    if action = LiveTvGuideOptions.Action.Record and selection.recordingAction = action then
+        selected = resolveGuideSelection(selection.target)
+        if selected?.program = invalid or not requestGuideRecording(selected.program.raw, "", selection.target) then
+            AppMessage.Show("Recording options changed. Press * again to see the available actions.", "Live TV Recording")
+        end if
+    else if action = LiveTvGuideOptions.Action.StopRecording and selection.stopRequest <> invalid then
+        stopGuideRecording(selection.stopRequest)
+    else if action = LiveTvGuideOptions.Action.Watch then
+        playGuideSelection(selection.target)
+    else if action = LiveTvGuideOptions.Action.ChannelFavorite then
+        requestGuideChannelFavorite(selection.target.channelId, not selection.channelFavorite)
+    end if
+end sub

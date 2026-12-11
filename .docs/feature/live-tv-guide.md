@@ -13,6 +13,43 @@ channel cards. OK toggles that channel's favorite status. The heart updates
 after Jellyfin confirms the change. In Favorites, removing the focused channel
 moves focus to the next visible channel, or the previous one at the end.
 
+## Program options and recordings
+
+Press `*` on a program without a recording timer to open its icon cards.
+**Watch** is focused first and tunes the channel. **Record** schedules that
+airing. **Favorite channel** or **Unfavorite channel** updates the channel
+heart after Jellyfin confirms the change. Viewers without recording management
+permission can still open the menu and use Watch and the favorite action.
+Ended airings also omit Record. While timer status is loading or unavailable,
+the menu still offers Watch and the channel favorite action. Opening it after
+a failed read retries in the background. Close and reopen the menu to use
+any recording options that become available.
+
+With Jellyfin's recording management permission, `*` on a scheduled airing
+cancels its recording directly. If the recording is underway or about to
+start, including its pre-padding, the same program menu shows **Watch**,
+**Stop recording**, and **Favorite channel** or **Unfavorite channel**, in
+that order. Watch gets initial focus. **Stop recording** stops only that
+airing, including when a series rule scheduled it. Back returns focus to the
+guide and leaves the recording running. Both favorite actions use an outline
+heart. A new recording on an airing already in progress captures the remainder
+of the broadcast.
+
+When `*` is checking whether a recording can be stopped, repeated presses on
+the same airing wait for that check. Watch and the favorite action remain
+available during ordinary timer refreshes.
+
+A red dot shows that Jellyfin has a recording timer for that airing. The dot
+starts at the tile's usual text inset and shifts the title and time to the
+right. Narrow tiles use a smaller dot and place it above the labels if it
+cannot fit beside them. The guide loads existing timers on open and resume and
+refreshes them after each change. Jellyfin's acknowledgment updates the dot
+even if the guide needs to retry reading the timer list. Recording changes
+resume once Jellyfin confirms the timer list. The time window and selection
+stay put. If the guide rolls over while `*` is held, releasing it leaves the
+new selection alone. Channel cards, schedule gaps, and ended programs have no
+recording action. OK continues to tune the channel.
+
 ## Watching while browsing
 
 After a channel started from the guide begins playing, Back shrinks it into a

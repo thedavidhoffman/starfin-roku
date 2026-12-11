@@ -410,6 +410,21 @@ player teardown and replacement. `PlaybackController` supplies its reference
 when it creates a Live TV player.
 `MainScene` owns page visibility, navigation, and focus restoration.
 
+`LiveTV` owns the recording timer snapshot and serializes recording actions.
+`LiveTvRecordingTask` reads and mutates Jellyfin timers using the session passed
+by the guide. The grid emits the focused airing and draws its red dot from the
+snapshot, independently of the schedule batch cache. An acknowledged write
+updates the snapshot when the timer list is temporarily unavailable. The task
+retries the read and the guide tracks snapshot confirmation separately from
+the displayed timers. Recording changes require a confirmed snapshot. The
+guide owns the captured program for its options menu and dispatches Watch and
+channel favorites through the existing guide actions even while the timer
+list is unavailable.
+MainScene routes the program-actions dialog through OverlayHost using scalar
+guide and request IDs. The guide selects the recording action and retains any
+pending stop request. See
+[Live TV Guide](.docs/feature/live-tv-guide.md).
+
 Multi-version movies retain a `MovieVersions` context separately from their
 selected source metadata. Movie owns the detail-page choice; MediaOptionsContent
 owns pending version drafts and correlated MovieTask loads; VideoPlayer owns the

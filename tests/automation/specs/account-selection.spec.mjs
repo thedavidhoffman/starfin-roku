@@ -4,7 +4,7 @@ import { startAccountSelectionFixture } from '../support/account-selection-fixtu
 import { captureEvidence } from '../support/evidence.mjs';
 import { exitStarfin, relaunchStarfin, waitFor, waitForMainScene, waitForStartup } from '../support/lifecycle.mjs';
 import { categories, openSettings, selectRadioOption, closeAndSaveSettings } from '../support/settings.mjs';
-import { focusHomeItem } from '../support/remote-keys.mjs';
+import { focusHomeItem, page } from '../support/remote-keys.mjs';
 
 const picker = '#startupAccountHost.0';
 const homePaths = new Set(['/userviews', '/items/latest', '/useritems/resume', '/shows/nextup']);
@@ -78,7 +78,8 @@ describe('Starfin startup account selection and switching', function () {
     const registry = await environment.odc.readRegistry();
     snapshot = Object.fromEntries(Object.entries(registry.values ?? {}).filter(([name]) => name.toUpperCase().startsWith('STARFIN_')));
     for (const id of ['a', 'b']) Object.assign(fixture.state(id), {
-      authStatus: 200, holdAuth: false, holdHome: false, approved: false, homeDismissals: {}, resumeItems: [], resumeStatus: 200, homeDismissalWriteStatus: 200
+      authStatus: 200, holdAuth: false, holdHome: false, approved: false, homeDismissals: {}, resumeItems: [], resumeStatus: 200, homeDismissalWriteStatus: 200,
+      liveTv: undefined
     });
   });
   afterEach(async () => {
@@ -87,6 +88,7 @@ describe('Starfin startup account selection and switching', function () {
     for (const id of ['a', 'b']) {
       fixture.release(id, 'auth');
       fixture.release(id, 'home');
+      fixture.release(id, 'timers');
     }
     await set('#authController.quickConnectCancelRequested', true);
     await waitFor(async () => await value('#loadingSpinner.blockInteraction') !== true, 'authentication to settle before restoring registry', 45000);
@@ -108,6 +110,147 @@ describe('Starfin startup account selection and switching', function () {
     await ready();
     assert.notEqual(await value(`${picker}.visible`), true);
     assert.equal(await value('#authController.authenticatedSession.server'), fixture.url('a'));
+  });
+
+  async function openUpcomingLiveTvAiring({ scheduled = false, ...recordingState } = {}) {
+    const now = Date.now();
+    const minute = 60_000;
+    const channel = { Id: 'fixture-channel', Name: 'Fixture Channel', Number: '1', Type: 'TvChannel' };
+    const program = (id, name, start, end) => ({
+      Id: id, Name: name, Type: 'Program', ChannelId: channel.Id,
+      StartDate: new Date(now + start * minute).toISOString(),
+      EndDate: new Date(now + end * minute).toISOString()
+    });
+    const recording = {
+      channel,
+      programs: [program('fixture-current', 'Current Program', -60, 45), program('fixture-upcoming', 'Upcoming Program', 45, 105)],
+      failedReads: 0,
+      ...recordingState
+    };
+    if (scheduled) {
+      const upcoming = recording.programs[1];
+      recording.timer = { Id: 'fixture-timer', ProgramId: upcoming.Id, StartDate: upcoming.StartDate, Status: 'New' };
+    }
+    fixture.state('a').liveTv = recording;
+    await seed([account()]);
+    await ready();
+    await focusHomeItem(environment, 'libraries', 'fixture-live-tv');
+    await press('Ok');
+    const guide = await page(environment, 'LiveTV');
+    const grid = `${guide}.#guideGrid`;
+    await waitFor(async () => await value(`${grid}.selection.programId`) === 'fixture-current'
+      && await environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'the current program focused in the guide');
+    await press('Right');
+    await waitFor(async () => await value(`${grid}.selection.programId`) === 'fixture-upcoming', 'the upcoming airing focused');
+    return { recording, guide, grid };
+  }
+
+  async function recordingTaskFinished(guide) {
+    const childCount = await value(`${guide}.getChildCount()`);
+    for (let index = 0; index < childCount; index++) {
+      if (await value(`${guide}.${index}.subtype()`) === 'LiveTvRecordingTask') return false;
+    }
+    return true;
+  }
+
+  it('schedules and stops a Live TV airing through the shared options menu', async () => {
+    const { recording, guide, grid } = await openUpcomingLiveTvAiring();
+    await waitFor(() => recordingTaskFinished(guide), 'the initial timer read to finish');
+    const nodeRefKey = 'liveTvRecordingDots';
+    const visibleDotCount = async () => {
+      await environment.odc.storeNodeReferences({ nodeRefKey });
+      const { nodeRefs } = await environment.odc.getNodesWithProperties({ nodeRefKey, properties: [
+        { field: 'uri', value: 'pkg:/images/icons/live-tv-recording-dot.png' },
+        { field: 'visible', value: true }
+      ] });
+      return nodeRefs.length;
+    };
+    try {
+      assert.equal(await visibleDotCount(), 0);
+      await press('Info');
+      const menu = '#overlayHost.0';
+      await waitFor(async () => await value(`${menu}.subtype()`) === 'LiveTvProgramActionsDialog', 'the program actions dialog');
+      const focused = id => environment.odc.hasFocus({ base: 'scene', keyPath: `${menu}.#${id}` });
+      await waitFor(() => focused('watch'), 'Watch focused by default');
+      await press('Down');
+      await waitFor(() => focused('record'), 'Record focused through the remote');
+      await press('Ok');
+      await waitFor(async () => recording.timer?.ProgramId === 'fixture-upcoming'
+        && await visibleDotCount() === 1, 'the scheduled airing and its visible dot after a timer read retry');
+      assert.equal(fixture.requests.filter(request => request.method === 'POST' && request.path === '/livetv/timers').length, 1);
+      assert.equal(await value(`${grid}.selection.programId`), 'fixture-upcoming');
+
+      recording.timer.Status = 'InProgress';
+      recording.holdTimerReads = true;
+      await press('Info');
+      await waitFor(() => fixture.pendingCount('a', 'timers') === 1, 'the stop check held by the fixture');
+      await press('Info');
+      assert.equal(await value('#overlayHost.getChildCount()'), 0);
+      recording.holdTimerReads = false;
+      fixture.release('a', 'timers');
+      await waitFor(() => focused('watch'), 'Watch focused for the in-progress recording');
+      assert.equal(await value(`${menu}.subtype()`), 'LiveTvProgramActionsDialog');
+      assert.equal(await value(`${menu}.showTitle`), false);
+      assert.equal(await value(`${menu}.#programName.text`), 'Upcoming Program');
+      await press('Back');
+      await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'focus returned to the guide');
+      assert.ok(recording.timer);
+      assert.equal(fixture.requests.filter(request => request.method === 'DELETE' && request.path === '/livetv/timers/fixture-timer').length, 0);
+
+      await press('Info');
+      await waitFor(() => focused('watch'), 'Watch focused when reopening the recording menu');
+      await press('Down');
+      await waitFor(() => focused('stopRecording'), 'Stop recording directly below Watch');
+      await press('Ok');
+      await waitFor(async () => !recording.timer && await visibleDotCount() === 0, 'the active timer and its dot removed');
+      assert.equal(fixture.requests.filter(request => request.method === 'DELETE' && request.path === '/livetv/timers/fixture-timer').length, 1);
+      assert.equal(await value(`${grid}.selection.programId`), 'fixture-upcoming');
+    } finally {
+      await environment.odc.deleteNodeReferences({ nodeRefKey });
+    }
+  });
+
+  it('keeps the program menu available through a failed timer read and recovers a scheduled airing', async () => {
+    const { recording, guide, grid } = await openUpcomingLiveTvAiring({
+      scheduled: true, failedReads: 1, holdTimerReads: true
+    });
+    const menu = '#overlayHost.0';
+    const menuFocused = id => environment.odc.hasFocus({ base: 'scene', keyPath: `${menu}.#${id}` });
+    const timerWrites = () => fixture.requests.filter(request => request.path.startsWith('/livetv/timers') && request.method !== 'GET');
+
+    await waitFor(() => fixture.pendingCount('a', 'timers') === 1, 'the initial timer read held by the fixture');
+    await press('Info');
+    await waitFor(() => menuFocused('watch'), 'Watch available while the first timer read is pending');
+    assert.equal(await value(`${menu}.recordingAction`), '');
+    // Finish the initial read with an error while the viewer is still in the menu.
+    fixture.release('a', 'timers');
+    await waitFor(() => recordingTaskFinished(guide), 'the failed initial timer read to finish');
+    assert.equal(await menuFocused('watch'), true);
+    await press('Back');
+    await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'guide focus after Back');
+
+    await press('Info');
+    await waitFor(() => menuFocused('watch'), 'Watch available after the failed read');
+    assert.equal(await value(`${menu}.recordingAction`), '');
+    await press('Down');
+    await waitFor(() => menuFocused('channelFavorite'), 'Favorite directly below Watch while recording status is unknown');
+    await waitFor(() => fixture.pendingCount('a', 'timers') === 1, 'the timer retry started in the background');
+    recording.holdTimerReads = false;
+    fixture.release('a', 'timers');
+    await waitFor(async () => (await value(`${grid}.recordingTimers`))?.['fixture-upcoming']?.id === 'fixture-timer',
+      'the existing schedule recovered from Jellyfin');
+    assert.equal(await menuFocused('channelFavorite'), true);
+    assert.equal(await value(`${menu}.recordingAction`), '');
+    assert.equal(timerWrites().length, 0);
+
+    await press('Back');
+    await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'guide focus before canceling the scheduled timer');
+    await press('Info');
+    await waitFor(async () => {
+      const timers = await value(`${grid}.recordingTimers`);
+      return !recording.timer && !timers?.['fixture-upcoming'];
+    }, 'the confirmed scheduled timer canceled by Options');
+    assert.deepEqual(timerWrites().map(request => request.method), ['DELETE']);
   });
 
   it('resumes the active account with startup selection off', async () => {

@@ -100,6 +100,8 @@ sub initState()
             loggedFirstProgramData: false
         }
     }
+    m.recording = { active: false, canManage: false, task: invalid, timers: {}, timersConfirmed: false }
+    m.guideOptions = { selection: invalid, requestId: 0 }
 end sub
 
 '-------------------------------------------------------------------------------
@@ -108,6 +110,7 @@ end sub
 sub initHandlers()
     m.guideGrid.observeField("activated", "onGuideActivated")
     m.guideGrid.observeField("channelActivated", "onGuideChannelActivated")
+    m.guideGrid.observeField("optionsRequested", "onGuideOptionsRequested")
     m.guideGrid.observeField("selection", "onGuideSelectionChanged")
     m.guideGrid.observeField("browseFocused", "focusBrowseButton")
     m.guideGrid.observeField("scheduleViewportChanged", "queueSchedulePrefetch")
@@ -163,6 +166,8 @@ end sub
 ' activate
 '-------------------------------------------------------------------------------
 sub activate(playingAiring = invalid as dynamic)
+    m.recording.active = true
+    refreshGuideRecordings()
     AsyncLifecycle.BeginFromField(m.liveTvState.lifecycle, m.liveTvState.request, "userId")
     if m.liveTvState.isLoading = true then
         m.top.setFocus(true)
@@ -182,6 +187,8 @@ end sub
 ' deactivate
 '-------------------------------------------------------------------------------
 sub deactivate()
+    m.recording.active = false
+    m.guideOptions.selection = invalid
     m.guidePlayback.exitReturnFocus = invalid
     m.guideGrid.callFunc("suspend")
     AsyncLifecycle.Deactivate(m.liveTvState.lifecycle)
@@ -198,9 +205,11 @@ end sub
 '-------------------------------------------------------------------------------
 sub onLoadRequestChanged()
     request = m.top.loadRequest
-    if request = invalid then return
-
     m.liveTvState.request = request
+    m.guideOptions.selection = invalid
+    resetGuideRecording()
+    if request = invalid then return
+    if m.recording.active then refreshGuideRecordings()
     loadChannels()
 end sub
 
@@ -843,7 +852,14 @@ end function
 ' onGuideActivated
 '-------------------------------------------------------------------------------
 sub onGuideActivated()
-    playback = buildGuidePlayback(resolveGuideSelection(m.guideGrid.activated))
+    playGuideSelection(m.guideGrid.activated)
+end sub
+
+'-------------------------------------------------------------------------------
+' playGuideSelection
+'-------------------------------------------------------------------------------
+sub playGuideSelection(selection as dynamic)
+    playback = buildGuidePlayback(resolveGuideSelection(selection))
     if playback <> invalid then m.top.playSelected = playback
 end sub
 
