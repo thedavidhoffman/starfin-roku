@@ -89,6 +89,130 @@ namespace tests
             m.assertEqual(m.top.optionsContext.selection.audioStreamIndex, -1)
         end function
 
+        @it("checks the Jellyfin audio default without staging a choice")
+        function _()
+            context = m.top.optionsContext
+            context.selection.audioStreamIndex = -1
+            context.item.MediaSources = [{ DefaultAudioStreamIndex: 1 }]
+            context.audioOptions[1].value.stream = { IsDefault: true }
+            m.top.optionsContext = context
+
+            m.top.findNode("categories").itemFocused = 3
+
+            options = m.top.findNode("optionList")
+            m.assertEqual(options.checkedItem, 0)
+            m.assertEqual(options.content.getChildCount(), 2)
+            m.assertEqual(m.top.callFunc("getChanges"), {})
+        end function
+
+        @it("checks the file default when the server's audio index is unavailable")
+        function _()
+            context = m.top.optionsContext
+            context.selection.audioStreamIndex = -1
+            context.item.MediaSources = [{ DefaultAudioStreamIndex: 99 }]
+            context.audioOptions[1].value.stream = { IsDefault: true }
+            m.top.optionsContext = context
+
+            m.top.findNode("categories").itemFocused = 3
+
+            m.assertEqual(m.top.findNode("optionList").checkedItem, 1)
+            m.assertEqual(m.top.callFunc("getChanges"), {})
+        end function
+
+        @it("replaces the cached audio checkmark with the fresh Jellyfin preference")
+        function _()
+            request = m.openWithAutomaticAudioRefresh()
+            options = m.top.findNode("optionList")
+            m.assertEqual(request.itemId, "movie-1")
+            m.assertEqual(request.userId, "user")
+            m.assertEqual(options.checkedItem, -1)
+            options.setFocus(true)
+
+            m.publishAudioDefault(request, 2)
+
+            m.assertEqual(options.checkedItem, 1)
+            m.assertTrue(options.hasFocus())
+            m.assertEqual(m.top.callFunc("getChanges"), {})
+        end function
+
+        @it("keeps a manual audio selection made while the preference is loading")
+        function _()
+            request = m.openWithAutomaticAudioRefresh()
+            m.top.findNode("optionList").itemSelected = 0
+
+            m.publishAudioDefault(request, 2)
+
+            m.assertEqual(m.top.findNode("optionList").checkedItem, 0)
+            m.assertEqual(m.top.callFunc("getChanges"), { audioStreamIndex: 1 })
+        end function
+
+        @it("uses the cached checkmark if refreshing the preference fails")
+        function _()
+            request = m.openWithAutomaticAudioRefresh()
+
+            'bs:disable-next-line 1140
+            handleVersionResponse({ ok: false, action: "movie", requestId: request.requestId, itemId: request.itemId })
+
+            m.assertEqual(m.top.findNode("optionList").checkedItem, 0)
+            m.assertEqual(m.top.callFunc("getChanges"), {})
+        end function
+
+        @it("ignores an audio preference response after the dialog has closed")
+        function _()
+            request = m.openWithAutomaticAudioRefresh()
+            m.assertEqual(m.top.callFunc("getChanges"), {})
+
+            m.publishAudioDefault(request, 2)
+
+            m.assertEqual(m.top.findNode("optionList").checkedItem, -1)
+            m.assertEqual(m.node.controls.versionTasks[0].control, "stop")
+        end function
+
+        @it("refreshes the cached version and ignores the previous version's response")
+        function _()
+            context = TestMovieVersions.Context()
+            context.selection.audioStreamIndex = -1
+            context.refreshAudioDefault = true
+            context.audioOptions.Push({ key: "7", label: "French", value: { streamIndex: 7 } })
+            context.movieVersions.sources[1].MediaStreams.Push({ Type: "Audio", Index: 7, Language: "fra" })
+            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
+            m.top.optionsContext = context
+            originalRequest = m.node.controls.versionTasks[0].request
+
+            m.choose(3, 1)
+            m.top.findNode("categories").itemFocused = 4
+            m.publishAudioDefault(originalRequest, 7)
+
+            versionRequest = m.node.controls.versionTasks[1].request
+            m.assertEqual(versionRequest.itemId, "version-2")
+            m.assertEqual(m.top.findNode("optionList").checkedItem, -1)
+
+            versionItem = { Id: "version-2", MediaSources: [{ Id: "version-2", DefaultAudioStreamIndex: 7 }] }
+            'bs:disable-next-line 1140
+            handleVersionResponse({ ok: true, action: "movie", requestId: versionRequest.requestId, payload: versionItem })
+
+            m.assertEqual(m.top.findNode("optionList").checkedItem, 1)
+            m.assertEqual(m.top.callFunc("getChanges").audioStreamIndex, -1)
+        end function
+
+        private function openWithAutomaticAudioRefresh() as object
+            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
+            context = m.top.optionsContext
+            context.selection.audioStreamIndex = -1
+            context.item.MediaSources = [{ DefaultAudioStreamIndex: 1 }]
+            context.refreshAudioDefault = true
+            context.session = { server: "http://server", token: "token", userId: "user" }
+            m.top.optionsContext = context
+            m.top.findNode("categories").itemFocused = 3
+            return m.node.controls.versionTasks[0].request
+        end function
+
+        private sub publishAudioDefault(request as object, audioIndex as integer)
+            item = { Id: request.itemId, MediaSources: [{ DefaultAudioStreamIndex: audioIndex }] }
+            'bs:disable-next-line 1140
+            handleVersionResponse({ ok: true, action: "movie", requestId: request.requestId, itemId: request.itemId, payload: item })
+        end sub
+
         @it("checks the first audio track when no default is marked")
         function _()
             context = m.top.optionsContext
@@ -104,6 +228,7 @@ namespace tests
         @it("preserves an explicit audio choice over the default display")
         function _()
             context = m.top.optionsContext
+            context.item.MediaSources = [{ DefaultAudioStreamIndex: 2 }]
             context.audioOptions[1].value.stream = { IsDefault: true }
             m.top.optionsContext = context
 

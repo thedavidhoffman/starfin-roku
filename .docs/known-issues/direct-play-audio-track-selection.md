@@ -2,12 +2,9 @@
 
 ## Status
 
-Open investigation, documented October 20, 2026.
-
-Source review identifies a gap between Starfin's negotiated audio selection and
-the audio track actually played by Roku during Direct Play. An audible mismatch
-has **not yet been reproduced on a device**. No production fix has been selected
-or implemented for this issue.
+Reproduced on Roku and addressed for tagged audio languages on Roku OS 12.5 and
+later. Same-language tracks and streams missing language metadata can still
+depend on Roku's native track selection.
 
 This investigation is separate from the stream-change backward-position jump
 addressed by enabling `seekMode="accurate"`. There is no evidence that audio-track
@@ -23,7 +20,7 @@ Roku plays another language according to the device's audio preferences.
 The most useful paths to investigate are initial Direct Play and switching back
 to the file-default audio track after selecting another track.
 
-## Starfin's current behavior
+## Original behavior
 
 1. Media Options records the selected Jellyfin audio-stream index. Changing audio
    during playback requests a stream restart.
@@ -41,9 +38,9 @@ to the file-default audio track after selecting another track.
    descriptive metadata come from the playback-resolution response, not
    confirmation of the track Roku is playing.
 
-The server-side selection safeguard means the absence of native `audioTrack`
-assignment does not establish that every audio change is broken. The specific
-unverified boundary is a directly played stream that retains multiple tracks.
+The server-side selection safeguard still handles non-default tracks. The
+mismatch occurs when Roku receives the original multi-track file and chooses
+audio independently of Starfin's resolved selection.
 
 Relevant Starfin source:
 
@@ -138,15 +135,27 @@ A confirmed defect requires evidence that the intended/displayed selection and
 actual played track disagree. Numeric differences between Jellyfin and Roku
 identifiers alone are not proof of a mismatch.
 
-## Coverage and next decision
+## Device reproduction and fix
 
-Existing unit coverage exercises requested and resolved audio indices and
-negotiation behavior. Existing playback RTA results do not establish that the
-audible/native audio track matches the selection on a multi-track Direct Play
-fixture. This issue still needs a dedicated device investigation.
+The re-encoded Blacklist MKV was indexed in the test library as *The Middle*
+S01E01. It uses H.264 video with French and English AAC-LC tracks. Jellyfin
+resolved French (stream index 1), the file default, while Roku selected English
+(native track ID 3). Setting the Roku Video node's audio language preference
+before assigning content changed the active track to French (native track ID 2).
+Both runs used Direct Play.
 
-If a mismatch is reproduced, decide between native audio-track selection with a
-verified mapping and extending server-side selection. Preserve distinct
-Jellyfin and Roku identifiers, respect unavailable/unsupported tracks, and test
-initial playback, stream changes, and changing back to Direct Play. Avoid adding
-an unconditional `audioTrack` assignment before that evidence is available.
+Starfin supplies this preference at each Direct Play content assignment using
+the selected source's resolved audio track. ISO 639-2 language aliases are
+normalized to their ISO 639-1 equivalents where available. A regional match
+takes precedence over the base language. The player clears the override for
+server-selected streams or when the track's language is unavailable. Older Roku
+OS versions that lack the Video field continue with native audio selection.
+
+On the test Roku, the file default played French and checked French in Media
+Options. Choosing English in Jellyfin selected the non-default track through
+transcoding. Manually switching back to French returned playback to Direct Play
+and restored both the French checkmark and the active French track.
+
+The preference selects a language. Files with multiple tracks in that language
+or missing audio language tags can still produce a different native selection.
+The Jellyfin track index and Roku native track ID are separate identifiers.

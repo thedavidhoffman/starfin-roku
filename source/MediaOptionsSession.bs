@@ -7,6 +7,8 @@ import "pkg:/source/DateTime.bs"
 import "pkg:/source/SubtitleSelection.bs"
 import "pkg:/source/MovieVersions.bs"
 import "pkg:/source/MediaStream.bs"
+import "pkg:/source/PlaybackRequest.bs"
+import "pkg:/source/String.bs"
 
 namespace MediaOptionsSession
     enum Overlay
@@ -84,19 +86,33 @@ namespace MediaOptionsSession
     '---------------------------------------------------------------------------
     function DisplaySelection(optionsContext as object, pending as object) as object
         selection = CopySelection(pending)
-        if selection.audioStreamIndex < 0 and optionsContext.audioOptions.Count() > 0 then
-            selection.audioStreamIndex = optionsContext.audioOptions[0].value.streamIndex
-            for each option in optionsContext.audioOptions
-                if option.value.stream <> invalid and option.value.stream.IsDefault = true then
-                    selection.audioStreamIndex = option.value.streamIndex
-                    exit for
-                end if
-            end for
+        if selection.audioStreamIndex < 0 then
+            audioItem = optionsContext.audioDefaultItem
+            if audioItem = invalid then audioItem = optionsContext.item
+            selection.audioStreamIndex = __GetDefaultAudioIndex(audioItem, Strings.ToString(selection.mediaSourceId), optionsContext.audioOptions)
         end if
         if selection.subtitleStreamIndex = SubtitleSelection.NotSet and optionsContext.resolvedSubtitleStreamIndex <> invalid then
             selection.subtitleStreamIndex = optionsContext.resolvedSubtitleStreamIndex
         end if
         return selection
+    end function
+
+    '---------------------------------------------------------------------------
+    ' MediaOptionsSession.__GetDefaultAudioIndex
+    '---------------------------------------------------------------------------
+    function __GetDefaultAudioIndex(item as dynamic, mediaSourceId as string, audioOptions as object) as integer
+        if audioOptions.Count() = 0 then return -1
+
+        mediaSource = PlaybackRequest.FirstMediaSource(item, mediaSourceId)
+        if mediaSource <> invalid then
+            serverIndex = Number.ToInteger(mediaSource.DefaultAudioStreamIndex, -1)
+            if serverIndex >= 0 and FindValue(audioOptions, serverIndex) <> invalid then return serverIndex
+        end if
+
+        for each option in audioOptions
+            if option.value.stream <> invalid and option.value.stream.IsDefault = true then return option.value.streamIndex
+        end for
+        return audioOptions[0].value.streamIndex
     end function
 
     '---------------------------------------------------------------------------

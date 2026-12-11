@@ -561,6 +561,51 @@ namespace tests
             m.finishSeekStepTest(originalPlayer)
         end function
 
+        @it("keeps fast-forward at step 2 when the held Right arrow is released")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.pressSeekKey("right")
+
+            m.node.playbackControls.progressFastForwardPressed = true
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "FFx2")
+            m.assertEqual(m.node.playbackControls.previewPosition, 80.0)
+
+            m.node.playbackControls.progressRightReleased = true
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "FFx2")
+            m.assertEqual(m.node.fastSeekTimer.control, "start")
+
+            'bs:disable-next-line 1140
+            onFastSeekTimerFire()
+
+            m.assertEqual(m.node.playbackControls.previewPosition, 110.0)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
+        @it("keeps rewind at step 2 when the held Left arrow is released")
+        function _()
+            originalPlayer = m.prepareInstantReplay()
+            m.node.videoPlayer.position = 100
+            m.pressSeekKey("left")
+
+            m.node.playbackControls.progressRewindPressed = true
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "RWx2")
+            m.assertEqual(m.node.playbackControls.previewPosition, 60.0)
+
+            m.node.playbackControls.progressLeftReleased = true
+
+            m.assertEqual(m.node.playbackControls.seekStepText, "RWx2")
+            m.assertEqual(m.node.fastSeekTimer.control, "start")
+
+            'bs:disable-next-line 1140
+            onFastSeekTimerFire()
+
+            m.assertEqual(m.node.playbackControls.previewPosition, 30.0)
+            m.finishSeekStepTest(originalPlayer)
+        end function
+
         @it("clears the step when a preview is confirmed")
         function _()
             originalPlayer = m.prepareInstantReplay()
@@ -2135,6 +2180,7 @@ namespace tests
         function _()
             m.prepareOptions({}, false)
             request = PlaybackRequest.WithChanges(m.node.activePlayback.request, { requestId: m.node.playback.requestId, server: "http://server", token: "token", userId: "user", item: { Id: "movie-1", Type: "Movie", RunTimeTicks: 1200000000 }, videoMode: "automatic", startPaused: true, restoreMediaOptionsFocus: true })
+            request.Delete("audioStreamIndex")
             response = { requestId: request.requestId, item: request.item, startPositionTicks: 0, streamUrl: "http://server/video.mp4", streamFormat: "mp4", audioStreamIndex: 3, subtitleStreamIndex: -1, subtitleDeliveryMethod: "none" }
             m.node.pendingPlaybackRequest = request
             'bs:disable-next-line 1140
@@ -2149,7 +2195,8 @@ namespace tests
             m.assertTrue(handled)
             m.assertTrue(m.top.playRequest.startPaused)
             m.assertTrue(m.top.playRequest.restoreMediaOptionsFocus)
-            m.assertEqual(m.top.playRequest.audioStreamIndex, 3)
+            m.assertInvalid(m.top.playRequest.audioStreamIndex)
+            m.assertEqual(m.top.playRequest.resolvedAudioStreamIndex, 3)
             m.assertEqual(m.top.playRequest.subtitleStreamIndex, 2)
             m.assertEqual(m.top.playRequest.resolvedSubtitleStreamIndex, -1)
 
@@ -2279,6 +2326,7 @@ namespace tests
         @it("keeps the full pending version choice during recovery")
         function _()
             m.prepareVersionOptions()
+            m.node.activePlayback.request.resolvedAudioStreamIndex = 1
             'bs:disable-next-line 1140
             onMediaOptionsApplyTimerFire()
             'bs:disable-next-line 1140
@@ -2287,6 +2335,7 @@ namespace tests
             m.assertEqual(request.mediaSourceId, "version-2")
             m.assertEqual(request.movieVersions.selectedSourceId, "version-2")
             m.assertEqual(request.audioStreamIndex, -1)
+            m.assertInvalid(request.resolvedAudioStreamIndex)
             m.assertEqual(request.subtitleStreamIndex, -2)
             m.assertInvalid(request.resolvedSubtitleStreamIndex)
         end function
@@ -2443,6 +2492,30 @@ namespace tests
 
             m.assertEqual(m.top.playRequest.subtitleStreamIndex, -2)
             m.assertEqual(m.top.playRequest.resolvedSubtitleStreamIndex, 2)
+        end function
+
+        @it("preserves accepted automatic audio without committing a manual choice during a video mode restart")
+        function _()
+            m.prepareOptions({ videoMode: "transcode-no-remux" })
+            m.node.activePlayback.request.Delete("audioStreamIndex")
+
+            'bs:disable-next-line 1140
+            onMediaOptionsApplyTimerFire()
+
+            m.assertInvalid(m.top.playRequest.audioStreamIndex)
+            m.assertEqual(m.top.playRequest.resolvedAudioStreamIndex, 1)
+        end function
+
+        @it("drops both explicit and resolved audio indices when advancing titles")
+        function _()
+            m.prepareOptions({})
+            m.node.activePlayback.request.resolvedAudioStreamIndex = 1
+
+            'bs:disable-next-line 1140
+            request = buildQueuePlaybackRequest({ itemId: "next", item: { Id: "next" } }, 1)
+
+            m.assertInvalid(request.audioStreamIndex)
+            m.assertInvalid(request.resolvedAudioStreamIndex)
         end function
 
         @it("drops both explicit and resolved subtitle indices when advancing titles")

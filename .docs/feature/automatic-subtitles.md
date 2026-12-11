@@ -20,13 +20,19 @@ Movie and episode detail pages retain manual intent when playback closes.
 VideoPlaybackInfoTask omits SubtitleStreamIndex for unresolved automatic requests.
 It validates the selected source's DefaultSubtitleStreamIndex against subtitle
 streams; missing, negative, or unavailable indices mean Off. A selected subtitle
-triggers exactly one follow-up PlaybackInfo request with the resolved index and
-existing delivery policy. The task reuses the returned media source and opened
+triggers a follow-up PlaybackInfo request with the resolved index and existing
+delivery policy. The task reuses the returned media source and opened
 LiveStreamId, disabling AutoOpenLiveStream when a live stream is already open.
-The follow-up preserves explicit audio, or uses the returned DefaultAudioStreamIndex
-when it identifies an audio track, falling back to the file default otherwise.
-Only the final result is published, including its URL, session and stream metadata. Follow-up failure, source changes, or removal
-of the chosen track fail resolution instead of starting the discovery URL.
+The follow-up preserves explicit or previously resolved audio. For new automatic
+audio, it uses the returned DefaultAudioStreamIndex when it identifies an audio
+track, falling back to the file default otherwise. When audio and subtitles both
+need delivery negotiation, they share one follow-up request.
+Only the accepted result is published, including its URL, session and stream
+metadata. Each follow-up verifies the requested tracks, including a manually
+chosen subtitle carried through an audio follow-up. If the preferred automatic
+audio is unplayable and file-default audio can Direct Play, Starfin negotiates
+any newly discovered subtitle with the fallback audio. A source change or
+missing requested track fails resolution.
 On negotiation failure, the task attempts to close a live stream acquired during
 discovery before publishing the error. Caller-owned streams remain open. Cleanup
 has a five-second timeout; cleanup failure is logged and preserves the original

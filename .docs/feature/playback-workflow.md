@@ -26,6 +26,37 @@ remapping or exclusion rules. The six existing pure test suites mirror that
 location under `tests/rooibos/specs/source/video-player-helpers`; component suites
 continue to cover rendering, focus, events, and playback integration.
 
+## Preferred audio language
+
+Movies and episodes use the signed-in user's preferred audio language from
+Jellyfin's Playback settings. For a new title without a manual selection,
+Starfin omits the audio stream index from PlaybackInfo. Jellyfin applies its
+account rules, including the file-default track option and any remembered
+selection. If the response has no usable audio default, Starfin falls back to
+the file's default or first audio track.
+
+Audio indices belong to the selected media source. Each episode resolves its
+own track, even when multiple episodes use different indices for the same
+language. Media Options can override the current title. The accepted audio
+track is retained for same-source restarts and recovery, separately from any
+explicit choice. New queue items resolve independently.
+
+A server-selected non-default audio track uses the existing server-side stream
+selection policy, which can remux or transcode. If automatic subtitles also
+need delivery negotiation, Starfin sends both selections in one follow-up.
+If Jellyfin cannot deliver the automatic audio preference and the original
+response permits Direct Play with compatible file-default audio, Starfin plays
+the file-default track. An explicit track choice stays in effect across
+negotiation. A follow-up that drops a requested track fails with a track-specific
+message.
+
+For Direct Play, Starfin gives Roku the resolved track's language before
+loading the video. Roku OS 12.5 and later prioritize it over the device's
+language preference. When the track has no usable language or playback uses a
+server-selected stream, the player uses Roku's normal audio behavior. Native
+language matching cannot distinguish tracks with the same language. See the
+[Direct Play audio investigation](../known-issues/direct-play-audio-track-selection.md).
+
 ## Estimated finish time
 
 PlaybackControls shows `Ends at 1:50 PM` above the timeline's right edge.

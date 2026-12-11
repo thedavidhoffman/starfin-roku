@@ -41,9 +41,17 @@ existing playback modes and their descriptions. An unresolved detail-page subtit
 selection displays Jellyfin Account Default; that option remains available after
 manual selections. Off remains an explicit choice. During
 playback the actual resolved track or Off is displayed without changing automatic
-intent. Explicitly choosing that displayed track makes it a manual selection. Audio uses the marked default track,
-or the first available track, when no explicit choice exists. Display defaults
-are calculated separately from the original request and never stage edits.
+intent. Explicitly choosing that displayed track makes it a manual selection.
+Before playback, Audio checks the selected media source's Jellyfin account
+default when it matches an available track. If Jellyfin supplies no usable
+default, Audio checks the file's marked default or the first available track.
+Opening Media Options refreshes the automatic audio default for titles with
+multiple tracks. A cached version selection refreshes that version's default.
+While the refresh runs, the choices remain usable and the automatic checkmark
+waits for the result. If the request fails, the checkmark uses the loaded title
+details. A refresh updates the checkmark in place and preserves focus and edits.
+During playback, Audio checks the accepted track. An explicit pending selection
+takes precedence. Automatic checkmarks never stage edits.
 
 Selections are staged locally. Moving between categories preserves them without
 changing playback or the page. Closing publishes only selections that differ

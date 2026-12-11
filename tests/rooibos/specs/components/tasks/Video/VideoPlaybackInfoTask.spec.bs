@@ -633,6 +633,15 @@ namespace tests
                 if capture.request.fixtureLiveStream <> invalid then source.LiveStreamId = capture.request.fixtureLiveStream
                 if followup and capture.request.fixtureChangeSource = true then source.Id = "other"
                 if followup and capture.request.fixtureRemoveTrack = true then source.MediaStreams = []
+                if followup and capture.request.fixtureRemovePreferredAudio = true then source.MediaStreams.Delete(1)
+                if followup and capture.request.fixtureRemoveManualSubtitle = true then source.MediaStreams.Delete(3)
+                if followup and capture.request.fixtureNoCompatiblePreferredAudio = true then
+                    return { ok: true, data: { ErrorCode: "NoCompatibleStream", MediaSources: [] } }
+                end if
+                if followup and capture.request.fixtureRejectPreferredAudio = true and Instr(1, LCase(requestUrl), "audiostreamindex=2") > 0 then
+                    source.SupportsDirectPlay = false
+                    source.TranscodingUrl = ""
+                end if
                 sources = [source]
                 if capture.request.fixtureLeadingSource = true then sources.Unshift({ Id: "wrong", Container: "mp4", SupportsDirectPlay: true, MediaStreams: [] })
                 return { ok: true, data: { PlaySessionId: sessionId, MediaSources: sources } }
@@ -643,13 +652,16 @@ namespace tests
             executeRequest()
         end function
 
-        @it("preserves the server audio default over the file default in the followup")
+        @it("negotiates the server's audio and subtitle defaults in the same followup")
         function _()
             m.runSubtitleNegotiation({ fixtureDefaultAudio: 2 }, 4)
             capture = getGlobalAa().subtitleNegotiation
 
+            m.assertEqual(capture.calls.Count(), 2)
             m.assertEqual(Instr(1, LCase(capture.calls[0].url), "audiostreamindex="), 0)
             m.assertTrue(Instr(1, LCase(capture.calls[1].url), "audiostreamindex=2") > 0)
+            m.assertTrue(Instr(1, LCase(capture.calls[1].url), "subtitlestreamindex=4") > 0)
+            m.assertTrue(m.node.top.response.ok)
             m.assertEqual(m.node.top.response.audioStreamIndex, 2)
         end function
 
@@ -870,6 +882,131 @@ namespace tests
             m.assertTrue(m.node.top.response.ok)
             m.assertEqual(m.node.top.response.movieVersions.selectedSourceId, "version-2")
             m.assertEqual(m.node.top.response.startPositionTicks, TestMovieVersions.Create().details["version-2"].UserData.PlaybackPositionTicks)
+        end function
+
+        @describe("account audio negotiation")
+
+        @it("lets Jellyfin pick non-default audio even when the request has file stream metadata")
+        function _()
+            item = {
+                Id: "item"
+                Type: "Episode"
+                MediaSources: [{ Id: "source", MediaStreams: [
+                    { Type: "Audio", Index: 1, Language: "fra", Codec: "aac", IsDefault: true }
+                    { Type: "Audio", Index: 2, Language: "eng", Codec: "aac" }
+                ] }]
+            }
+            m.runSubtitleNegotiation({ item: item, fixtureDefaultAudio: 2 }, -1)
+            capture = getGlobalAa().subtitleNegotiation
+
+            m.assertEqual(capture.calls.Count(), 2)
+            m.assertEqual(Instr(1, LCase(capture.calls[0].url), "audiostreamindex="), 0)
+            m.assertTrue(Instr(1, LCase(capture.calls[1].url), "audiostreamindex=2") > 0)
+            m.assertTrue(Instr(1, LCase(capture.calls[1].url), "enabledirectplay=false") > 0)
+            m.assertTrue(Instr(1, LCase(capture.calls[1].url), "mediasourceid=source") > 0)
+            m.assertTrue(m.node.top.response.ok)
+            m.assertEqual(m.node.top.response.streamUrl, "http://server/final.m3u8")
+            m.assertEqual(m.node.top.response.audioStreamIndex, 2)
+            m.assertInvalid(m.node.top.request.audioStreamIndex)
+        end function
+
+        @it("keeps file-default audio on Direct Play when the server default is invalid")
+        function _()
+            m.runSubtitleNegotiation({ fixtureDefaultAudio: 99 }, -1)
+            capture = getGlobalAa().subtitleNegotiation
+
+            m.assertEqual(capture.calls.Count(), 1)
+            m.assertTrue(m.node.top.response.ok)
+            m.assertEqual(m.node.top.response.audioStreamIndex, 1)
+            m.assertEqual(m.node.top.response.playMethod, "DirectPlay")
+        end function
+
+        @it("uses the accepted automatic audio on a same-source restart")
+        function _()
+            m.runSubtitleNegotiation({ resolvedAudioStreamIndex: 2, fixtureDefaultAudio: 1 }, -1)
+            capture = getGlobalAa().subtitleNegotiation
+
+            m.assertEqual(capture.calls.Count(), 1)
+            m.assertTrue(Instr(1, LCase(capture.calls[0].url), "audiostreamindex=2") > 0)
+            m.assertTrue(Instr(1, LCase(capture.calls[0].url), "enabledirectplay=false") > 0)
+            m.assertEqual(m.node.top.response.audioStreamIndex, 2)
+        end function
+
+        @it("gives a manual audio choice precedence over the accepted automatic track")
+        function _()
+            m.runSubtitleNegotiation({ audioStreamIndex: 1, resolvedAudioStreamIndex: 2, fixtureDefaultAudio: 2 }, -1)
+            capture = getGlobalAa().subtitleNegotiation
+
+            m.assertEqual(capture.calls.Count(), 1)
+            m.assertTrue(Instr(1, LCase(capture.calls[0].url), "audiostreamindex=1") > 0)
+            m.assertEqual(m.node.top.response.audioStreamIndex, 1)
+        end function
+
+        @it("rejects the followup if the selected audio track has been removed")
+        function _()
+            m.runSubtitleNegotiation({ fixtureDefaultAudio: 2, fixtureRemovePreferredAudio: true }, -1)
+
+            m.assertFalse(m.node.top.response.ok)
+            m.assertInvalid(m.node.top.response.streamUrl)
+        end function
+
+        @it("falls back to the playable file default when the server cannot deliver preferred audio")
+        function _()
+            m.runSubtitleNegotiation({ fixtureDefaultAudio: 2, fixtureRejectPreferredAudio: true }, -1)
+            capture = getGlobalAa().subtitleNegotiation
+            response = m.node.top.response
+
+            m.assertEqual(capture.calls.Count(), 2)
+            m.assertTrue(response.ok)
+            m.assertEqual(response.playMethod, "DirectPlay")
+            m.assertEqual(response.playSessionId, "discovery-session")
+            m.assertEqual(response.audioStreamIndex, 1)
+            m.assertTrue(Instr(1, LCase(response.streamUrl), "audiostreamindex=1") > 0)
+        end function
+
+        @it("negotiates automatic subtitle delivery with the fallback audio")
+        function _()
+            m.runSubtitleNegotiation({ fixtureDefaultAudio: 2, fixtureRejectPreferredAudio: true }, 4)
+            capture = getGlobalAa().subtitleNegotiation
+            response = m.node.top.response
+
+            m.assertEqual(capture.calls.Count(), 3)
+            m.assertTrue(Instr(1, LCase(capture.calls[2].url), "audiostreamindex=1") > 0)
+            m.assertTrue(Instr(1, LCase(capture.calls[2].url), "subtitlestreamindex=4") > 0)
+            m.assertTrue(response.ok)
+            m.assertEqual(response.audioStreamIndex, 1)
+            m.assertEqual(response.subtitleStreamIndex, 4)
+        end function
+
+        @it("keeps Direct Play when Jellyfin reports no compatible stream for the preference")
+        function _()
+            m.runSubtitleNegotiation({ fixtureDefaultAudio: 2, fixtureNoCompatiblePreferredAudio: true }, -1)
+            response = m.node.top.response
+
+            m.assertTrue(response.ok)
+            m.assertEqual(response.playMethod, "DirectPlay")
+            m.assertEqual(response.audioStreamIndex, 1)
+        end function
+
+        @it("reports unplayable audio when the original video mode disallows Direct Play")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "transcode-no-remux", fixtureDefaultAudio: 2, fixtureRejectPreferredAudio: true }, -1)
+
+            m.assertFalse(m.node.top.response.ok)
+            m.assertInvalid(m.node.top.response.streamUrl)
+        end function
+
+        @it("rejects an audio followup that drops the manually selected subtitle")
+        function _()
+            m.runSubtitleNegotiation({ subtitleStreamIndex: 5, fixtureDefaultAudio: 2, fixtureRemoveManualSubtitle: true }, -1)
+            capture = getGlobalAa().subtitleNegotiation
+            response = m.node.top.response
+
+            m.assertEqual(capture.calls.Count(), 2)
+            m.assertTrue(Instr(1, LCase(capture.calls[1].url), "subtitlestreamindex=5") > 0)
+            m.assertFalse(response.ok)
+            m.assertEqual(response.errorMessage, "The selected subtitle is no longer available.")
+            m.assertInvalid(response.streamUrl)
         end function
 
         @describe("per-title bitrate negotiation")

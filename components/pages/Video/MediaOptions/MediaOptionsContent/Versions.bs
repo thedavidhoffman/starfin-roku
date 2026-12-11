@@ -8,16 +8,33 @@ import "pkg:/source/RequestFailure.bs"
 '-------------------------------------------------------------------------------
 sub selectVersion(sourceId as string)
     if m.versions.closed or MovieVersions.FindSource(m.versions.context, sourceId) = invalid then return
-    session = m.top.optionsContext.session
-    if session = invalid then return
-    request = { server: session.server, token: session.token, userId: session.userId, itemId: sourceId }
-    LatestRequestLifecycle.Queue(m.versions.load, request)
+    if m.top.optionsContext.session = invalid then return
+
+    m.selection.refreshingAudioDefault = false
     if m.versions.context.details[sourceId] <> invalid then
         m.controls.versionStatus.text = ""
         applyPendingVersion(sourceId)
+        m.selection.refreshingAudioDefault = shouldRefreshAudioDefault()
     else
         m.controls.versionStatus.text = "Loading version…"
     end if
+    queueMediaDetails(sourceId, m.selection.refreshingAudioDefault)
+end sub
+
+'-------------------------------------------------------------------------------
+' shouldRefreshAudioDefault
+'-------------------------------------------------------------------------------
+function shouldRefreshAudioDefault() as boolean
+    return m.top.optionsContext.refreshAudioDefault = true and m.top.optionsContext.session <> invalid and m.selection.pending.audioStreamIndex < 0 and m.selection.context.audioOptions.Count() > 1
+end function
+
+'-------------------------------------------------------------------------------
+' queueMediaDetails
+'-------------------------------------------------------------------------------
+sub queueMediaDetails(sourceId as string, refreshAudioDefault as boolean)
+    session = m.top.optionsContext.session
+    request = { server: session.server, token: session.token, userId: session.userId, itemId: sourceId }
+    LatestRequestLifecycle.Queue(m.versions.load, request, { refreshAudioDefault: refreshAudioDefault })
     startPendingVersionLoad()
 end sub
 
@@ -28,7 +45,7 @@ sub startPendingVersionLoad()
     entry = LatestRequestLifecycle.TakeNext(m.versions.load)
     if entry = invalid then return
     sourceId = entry.request.itemId
-    if m.versions.context.details[sourceId] <> invalid then
+    if entry.context.refreshAudioDefault <> true and m.versions.context <> invalid and m.versions.context.details[sourceId] <> invalid then
         LatestRequestLifecycle.Complete(m.versions.load, { action: "movie", requestId: entry.request.requestId }, "movie")
         return
     end if
@@ -66,13 +83,38 @@ sub handleVersionResponse(response as dynamic)
     end if
     sourceId = active.request.itemId
     m.controls.versionStatus.text = ""
-    if response.ok <> true or response.payload = invalid or Strings.ToString(response.payload.Id) <> sourceId then
+    validItem = response.ok = true and response.payload <> invalid and Strings.ToString(response.payload.Id) = sourceId
+    if completion.context.refreshAudioDefault = true then
+        m.selection.refreshingAudioDefault = false
+        if validItem then m.selection.context.audioDefaultItem = response.payload
+        updateAudioDefaultCheckmark()
+        return
+    end if
+    if not validItem then
         AppMessage.Show(RequestFailure.GetDisplayMessage(response, "Unable to load this movie version."))
         return
     end if
     ' Store the fetched item under its own identity before changing the draft.
     m.versions.context = MovieVersions.CacheDetails(m.versions.context, sourceId, response.payload)
     applyPendingVersion(sourceId)
+end sub
+
+'-------------------------------------------------------------------------------
+' updateAudioDefaultCheckmark
+'-------------------------------------------------------------------------------
+sub updateAudioDefaultCheckmark()
+    if m.selection.category <> MediaOptionsSession.Category.Audio or m.selection.pending.audioStreamIndex >= 0 then return
+
+    selection = MediaOptionsSession.DisplaySelection(m.selection.context, m.selection.pending)
+    checked = -1
+    for optionIndex = 0 to m.selection.options.Count() - 1
+        if m.selection.options[optionIndex].value.streamIndex = selection.audioStreamIndex then
+            checked = optionIndex
+            exit for
+        end if
+    end for
+    ' Update the checkmark in place so a late response never moves the focused row.
+    m.controls.options.checkedItem = checked
 end sub
 
 '-------------------------------------------------------------------------------

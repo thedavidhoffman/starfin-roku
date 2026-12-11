@@ -32,6 +32,7 @@ sub init()
     m.log = new Logger("VideoPlaybackInfoTask", m.global.logService)
     m.top.functionName = "executeRequest"
 end sub
+
 '-------------------------------------------------------------------------------
 ' executeRequest
 '-------------------------------------------------------------------------------
@@ -43,120 +44,199 @@ sub executeRequest()
         return
     end if
 
-    request = PlaybackRequest.Create(request)
+    preparation = preparePlaybackRequest(request)
+    if preparation.ok <> true then
+        m.top.response = PlaybackResponse.Failure(request, preparation.failure)
+        return
+    end if
+
+    request = preparation.request
+    resolved = resolvePlaybackStream(request)
+    if resolved.ok <> true then
+        failPlaybackNegotiation(request, resolved.failure, resolved.mediaSource)
+        return
+    end if
+
+    logPlaybackResponse(resolved.playbackInfo)
+    m.log.write("Selected stream URL: " + PlaybackRequest.MaskUrl(resolved.streamInfo.streamUrl))
+    m.top.response = PlaybackResponse.Success(request, buildPlaybackResponseData(request, resolved))
+end sub
+
+'-------------------------------------------------------------------------------
+' preparePlaybackRequest
+'-------------------------------------------------------------------------------
+function preparePlaybackRequest(incomingRequest as object) as object
+    request = PlaybackRequest.Create(incomingRequest)
     if request.loadItemDetails = true then
         itemResult = JellyfinPlaybackItem.Load(request)
         if itemResult.ok <> true then
-            m.top.response = PlaybackResponse.Failure(request, itemResult)
-            return
+            return { ok: false, failure: itemResult }
         end if
         loadedItem = itemResult.data
         if RemotePlayback.BuildSelection(loadedItem) = invalid or Strings.ToString(loadedItem.Id) <> Strings.ToString(request.itemId) or loadedItem.Type <> request.item.Type then
-            m.top.response = PlaybackResponse.Failure(request, { errorMessage: "The selected media item is no longer available." })
-            return
+            return { ok: false, failure: { errorMessage: "The selected media item is no longer available." } }
         end if
         request.item = loadedItem
         request.Delete("loadItemDetails")
         if loadedItem.Type <> MediaItem.Type.Movie then request.startPositionTicks = PlaybackProgress.GetTicksFromItem(loadedItem)
     end if
-    if request.movieVersions = invalid then
-        versions = MovieVersions.Create(request.item)
-        if versions <> invalid then
-            sourceId = Strings.ToString(request.mediaSourceId, versions.selectedSourceId)
-            if MovieVersions.FindSource(versions, sourceId) = invalid then
-                m.top.response = PlaybackResponse.Failure(request, { errorMessage: "The selected media source is no longer available." })
-                return
-            end if
-            versionResult = JellyfinMovie.Load({ server: request.server, token: request.token, userId: request.userId, itemId: sourceId })
-            if versionResult.ok <> true then
-                m.top.response = PlaybackResponse.Failure(request, versionResult)
-                return
-            end if
-            if versionResult.data = invalid or Strings.ToString(versionResult.data.Id) <> sourceId then
-                m.top.response = PlaybackResponse.Failure(request, { errorMessage: "Unable to load this movie version." })
-                return
-            end if
-            versions = MovieVersions.CacheDetails(versions, sourceId, versionResult.data)
-            request.movieVersions = MovieVersions.Select(versions, sourceId)
-            request.mediaSourceId = sourceId
-            request.item = MovieVersions.GetSelectedItem(request.movieVersions)
-        end if
+    if request.movieVersions <> invalid then return { ok: true, request: request }
+    versions = MovieVersions.Create(request.item)
+    if versions = invalid then return { ok: true, request: request }
+
+    sourceId = Strings.ToString(request.mediaSourceId, versions.selectedSourceId)
+    if MovieVersions.FindSource(versions, sourceId) = invalid then
+        return { ok: false, failure: { errorMessage: "The selected media source is no longer available." } }
     end if
 
+    versionResult = JellyfinMovie.Load({ server: request.server, token: request.token, userId: request.userId, itemId: sourceId })
+    if versionResult.ok <> true then return { ok: false, failure: versionResult }
+    if versionResult.data = invalid or Strings.ToString(versionResult.data.Id) <> sourceId then
+        return { ok: false, failure: { errorMessage: "Unable to load this movie version." } }
+    end if
+
+    versions = MovieVersions.CacheDetails(versions, sourceId, versionResult.data)
+    request.movieVersions = MovieVersions.Select(versions, sourceId)
+    request.mediaSourceId = sourceId
+    request.item = MovieVersions.GetSelectedItem(request.movieVersions)
+    return { ok: true, request: request }
+end function
+
+'-------------------------------------------------------------------------------
+' resolvePlaybackStream
+'-------------------------------------------------------------------------------
+function resolvePlaybackStream(request as object) as object
     negotiation = negotiatePlaybackInfo(request)
     result = negotiation.result
     if result.ok <> true then
         logPlaybackError(result)
-        m.top.response = PlaybackResponse.Failure(request, result)
-        return
+        return { ok: false, failure: result }
     end if
 
     mediaSource = PlaybackRequest.FirstMediaSource(result.data, Strings.ToString(request.mediaSourceId))
     if mediaSource = invalid then
-        failPlaybackNegotiation(request, { errorMessage: "The selected media source is no longer available." }, PlaybackRequest.FirstMediaSource(result.data))
-        return
+        return {
+            ok: false
+            failure: { errorMessage: "The selected media source is no longer available." }
+            mediaSource: PlaybackRequest.FirstMediaSource(result.data)
+        }
     end if
+    ' Track indices belong to the selected source, which also supplies the response metadata.
     result.data.MediaSources = [mediaSource]
-    if negotiation.subtitleIndex = SubtitleSelection.NotSet and mediaSource <> invalid then
-        defaultIndex = getExistingSubtitleStreamIndex(mediaSource, Number.ToInteger(mediaSource.DefaultSubtitleStreamIndex, SubtitleSelection.None))
-        negotiation.subtitleIndex = defaultIndex
-        if defaultIndex >= 0 then
-            ' Negotiate delivery using the server's choice without changing the viewer's intent.
-            followup = PlaybackRequest.WithChanges(request, {
-                subtitleStreamIndex: defaultIndex
-                audioStreamIndex: getResolvedAudioStreamIndex(mediaSource, negotiation.audioIndex)
-                mediaSourceId: Strings.ToString(mediaSource.Id)
-                liveStreamId: Strings.ToString(mediaSource.LiveStreamId)
-            })
-            followup.item = buildSelectedSourceItem(request, mediaSource)
-            negotiation = negotiatePlaybackInfo(followup)
-            result = negotiation.result
-            if result.ok <> true then
-                logPlaybackError(result)
-                failPlaybackNegotiation(request, result, mediaSource)
-                return
-            end if
-            finalSource = PlaybackRequest.FirstMediaSource(result.data, followup.mediaSourceId)
-            if finalSource = invalid or Strings.ToString(finalSource.Id) <> followup.mediaSourceId then
-                failPlaybackNegotiation(request, { errorMessage: "Subtitle negotiation changed the selected media source." }, mediaSource)
-                return
-            end if
-            if getExistingSubtitleStreamIndex(finalSource, defaultIndex) <> defaultIndex then
-                failPlaybackNegotiation(request, { errorMessage: "The selected subtitle is no longer available." }, mediaSource)
-                return
-            end if
-            result.data.MediaSources = [finalSource]
+    selectedAudioIndex = getResolvedAudioStreamIndex(mediaSource, negotiation.audioIndex)
+    selectedSubtitleIndex = negotiation.subtitleIndex
+    if selectedSubtitleIndex = SubtitleSelection.NotSet then
+        selectedSubtitleIndex = getExistingSubtitleStreamIndex(mediaSource, Number.ToInteger(mediaSource.DefaultSubtitleStreamIndex, SubtitleSelection.None))
+    end if
+
+    ' Direct Play serves the original file, so a non-default automatic track needs
+    ' server-side selection. Roku's audio codec limits can also require a new request.
+    automaticAudio = negotiation.audioIndex < 0 and isLiveTvPlaybackRequest(request) <> true
+    fileAudioIndex = getDefaultAudioStreamIndex(mediaSource)
+    needsAudioFollowup = false
+    if automaticAudio and selectedAudioIndex >= 0 then
+        selectedAudio = getMediaStreamByIndex(mediaSource, "audio", selectedAudioIndex)
+        needsAudioFollowup = selectedAudioIndex <> fileAudioIndex or shouldForceTranscodeAudio(selectedAudio, mediaSource)
+    end if
+    needsSubtitleFollowup = negotiation.subtitleIndex = SubtitleSelection.NotSet and selectedSubtitleIndex >= 0
+    if not needsAudioFollowup and not needsSubtitleFollowup then
+        return resolveNegotiatedPlayback(request, negotiation, mediaSource, selectedAudioIndex, selectedSubtitleIndex)
+    end if
+
+    resolved = resolveTrackFollowup(request, mediaSource, selectedAudioIndex, selectedSubtitleIndex)
+    if resolved.unplayable <> true or not needsAudioFollowup then return resolved
+    if negotiation.flags.enableDirectPlay <> true or mediaSource.SupportsDirectPlay <> true then return resolved
+    if fileAudioIndex < 0 or fileAudioIndex = selectedAudioIndex then return resolved
+    if shouldForceTranscodeAudio(getMediaStreamByIndex(mediaSource, "audio", fileAudioIndex), mediaSource) then return resolved
+
+    m.log.write("Preferred audio is unavailable for playback. Trying the file-default audio track.")
+    ' A newly discovered subtitle still needs delivery negotiation, even after falling back to file audio.
+    if needsSubtitleFollowup then
+        return resolveTrackFollowup(request, mediaSource, fileAudioIndex, selectedSubtitleIndex)
+    end if
+    return resolveNegotiatedPlayback(request, negotiation, mediaSource, fileAudioIndex, selectedSubtitleIndex)
+end function
+
+'-------------------------------------------------------------------------------
+' resolveTrackFollowup
+'-------------------------------------------------------------------------------
+function resolveTrackFollowup(request as object, mediaSource as object, audioIndex as integer, subtitleIndex as integer) as object
+    ' Reuse an opened live stream and carry its original source through failure cleanup.
+    followup = PlaybackRequest.WithChanges(request, {
+        subtitleStreamIndex: subtitleIndex
+        audioStreamIndex: audioIndex
+        mediaSourceId: Strings.ToString(mediaSource.Id)
+        liveStreamId: Strings.ToString(mediaSource.LiveStreamId)
+    })
+    followup.item = buildSelectedSourceItem(request, mediaSource)
+    negotiation = negotiatePlaybackInfo(followup)
+    result = negotiation.result
+    if result.ok <> true then
+        logPlaybackError(result)
+        return { ok: false, failure: result, mediaSource: mediaSource }
+    end if
+
+    finalSource = PlaybackRequest.FirstMediaSource(result.data, followup.mediaSourceId)
+    if finalSource = invalid or Strings.ToString(finalSource.Id) <> followup.mediaSourceId then
+        if result.data <> invalid and PlaybackRequest.FirstMediaSource(result.data) = invalid and result.data.ErrorCode = "NoCompatibleStream" then
+            return {
+                ok: false
+                unplayable: true
+                failure: { errorMessage: "Jellyfin did not provide a playable stream for the selected tracks." }
+                mediaSource: mediaSource
+            }
         end if
+        return { ok: false, failure: { errorMessage: "Stream negotiation changed the selected media source." }, mediaSource: mediaSource }
     end if
-    requestedAudioStreamIndex = negotiation.audioIndex
-    requestedSubtitleStreamIndex = negotiation.subtitleIndex
-    playbackFlags = negotiation.flags
-    alwaysBurnInSubtitleWhenTranscoding = negotiation.burnDuringTranscoding
-    logPlaybackResponse(result.data)
+    if subtitleIndex >= 0 and getExistingSubtitleStreamIndex(finalSource, subtitleIndex) <> subtitleIndex then
+        return { ok: false, failure: { errorMessage: "The selected subtitle is no longer available." }, mediaSource: mediaSource }
+    end if
+    if audioIndex >= 0 and getMediaStreamByIndex(finalSource, "audio", audioIndex) = invalid then
+        return { ok: false, failure: { errorMessage: "The selected audio track is no longer available." }, mediaSource: mediaSource }
+    end if
+    result.data.MediaSources = [finalSource]
+    return resolveNegotiatedPlayback(request, negotiation, mediaSource, audioIndex, subtitleIndex)
+end function
 
-    streamInfo = buildStreamInfo(request, result.data, requestedAudioStreamIndex, requestedSubtitleStreamIndex, playbackFlags)
+'-------------------------------------------------------------------------------
+' resolveNegotiatedPlayback
+'-------------------------------------------------------------------------------
+function resolveNegotiatedPlayback(request as object, negotiation as object, cleanupSource as object, audioIndex as integer, subtitleIndex as integer) as object
+    playbackInfo = negotiation.result.data
+    streamInfo = buildStreamInfo(request, playbackInfo, audioIndex, subtitleIndex, negotiation.flags)
     if streamInfo.ok <> true then
-        m.log.error(streamInfo.errorMessage)
-        failPlaybackNegotiation(request, streamInfo, mediaSource)
-        return
+        return { ok: false, unplayable: true, failure: streamInfo, mediaSource: cleanupSource }
     end if
+    return {
+        ok: true
+        playbackInfo: playbackInfo
+        streamInfo: streamInfo
+        burnDuringTranscoding: negotiation.burnDuringTranscoding
+    }
+end function
 
-    m.log.write("Selected stream URL: " + PlaybackRequest.MaskUrl(streamInfo.streamUrl))
+'-------------------------------------------------------------------------------
+' buildPlaybackResponseData
+'-------------------------------------------------------------------------------
+function buildPlaybackResponseData(request as object, resolved as object) as object
+    playbackInfo = resolved.playbackInfo
+    streamInfo = resolved.streamInfo
 
-    externalSubtitleTracks = SubtitlePlayback.BuildExternalTracks(result.data, request.server)
-    if shouldUseEncodedSubtitleDelivery(alwaysBurnInSubtitleWhenTranscoding, streamInfo.playbackMethod, streamInfo.subtitleStreamIndex) then
+    externalSubtitleTracks = SubtitlePlayback.BuildExternalTracks(playbackInfo, request.server)
+    if shouldUseEncodedSubtitleDelivery(resolved.burnDuringTranscoding, streamInfo.playbackMethod, streamInfo.subtitleStreamIndex) then
         externalSubtitleTrack = invalid
         subtitleDeliveryMethod = "encode"
     else
-        externalSubtitleTrack = SubtitlePlayback.BuildExternalTrack(result.data, streamInfo.subtitleStreamIndex, request.server)
-        subtitleDeliveryMethod = SubtitlePlayback.GetDeliveryMethod(result.data, streamInfo.subtitleStreamIndex)
+        externalSubtitleTrack = SubtitlePlayback.BuildExternalTrack(playbackInfo, streamInfo.subtitleStreamIndex, request.server)
+        subtitleDeliveryMethod = SubtitlePlayback.GetDeliveryMethod(playbackInfo, streamInfo.subtitleStreamIndex)
         if subtitleDeliveryMethod = "" then subtitleDeliveryMethod = "none"
     end if
     m.log.write("Resolved subtitle stream index=" + Strings.ToString(streamInfo.subtitleStreamIndex) + " deliveryMethod=" + subtitleDeliveryMethod + " externalTrackAttached=" + boolToText(externalSubtitleTrack <> invalid))
 
-    resolvedItem = buildSelectedSourceItem(request, PlaybackRequest.FirstMediaSource(result.data))
+    mediaSource = PlaybackRequest.FirstMediaSource(playbackInfo)
+    resolvedItem = buildSelectedSourceItem(request, mediaSource)
     responseData = {
-        payload: result.data
+        payload: playbackInfo
         item: resolvedItem
         streamUrl: streamInfo.streamUrl
         streamFormat: streamInfo.streamFormat
@@ -166,10 +246,10 @@ sub executeRequest()
         externalSubtitleTracks: externalSubtitleTracks
         subtitleDeliveryMethod: subtitleDeliveryMethod
     }
-    playbackResolution = buildPlaybackResolution(request, streamInfo, PlaybackRequest.FirstMediaSource(result.data))
+    playbackResolution = buildPlaybackResolution(request, streamInfo, mediaSource)
     if request.movieVersions <> invalid then responseData.movieVersions = MovieVersions.CacheDetails(request.movieVersions, streamInfo.mediaSourceId, resolvedItem)
     for each key in playbackResolution
         responseData[key] = playbackResolution[key]
     end for
-    m.top.response = PlaybackResponse.Success(request, responseData)
-end sub
+    return responseData
+end function
