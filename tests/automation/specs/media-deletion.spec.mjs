@@ -31,7 +31,7 @@ describe('Title Options fixture deletion', function () {
     await openConfirmation(movie);
   });
 
-  async function openConfirmation(target) {
+  async function openConfirmation(target, pendingOperationId) {
     await focusHomeItem(env, 'latest:fixture-movies', target.Id);
     await press(env, 'Option');
     await waitFor(async () => await value(env, options + '.subtype()') === 'MediaActionsDialog', 'Home title dialog');
@@ -42,6 +42,12 @@ describe('Title Options fixture deletion', function () {
     for (let i = 0; i < index; i++) await press(env, 'Down');
     await waitFor(() => focused(options + '.#content.0.#actionCards.' + index), 'Delete row');
     await press(env, 'Ok');
+    if (pendingOperationId !== undefined) {
+      await waitFor(async () => await value(env, confirmation + '.operationId') === pendingOperationId
+        && await value(env, confirmation + '.#content.0.#pendingLabel.visible') === true, 'original deletion progress');
+      assert.equal(await value(env, confirmation + '.#content.0.#deleteButton.visible'), false);
+      return;
+    }
     await waitFor(() => focused(confirmation + '.#content.0.#cancel'), 'confirmation on Cancel');
     // Never confirm unless the actual command is addressed to this fixture and synthetic item.
     assert.equal(await value(env, '#overlayHost.eventRaised.value.server'), fixture.url);
@@ -104,6 +110,22 @@ describe('Title Options fixture deletion', function () {
     await waitFor(async () => await value(env, '#homePage.ready')
       && await value(env, '#shelvesGroup.0.rowContent.0.raw.Id') === survivor.Id, 'Home refreshed behind header');
     assert.equal(await headerFocused(), true);
+  });
+
+  it('reattaches to the same deletion when reopening its confirmation', async function () {
+    await confirmWhileHeld();
+    const operationId = await value(env, confirmation + '.operationId');
+    await press(env, 'Back');
+    await waitFor(async () => await value(env, '#overlayHost.getChildCount()') === 0, 'returned to Home');
+    await openConfirmation(movie, operationId);
+    await press(env, 'Ok');
+    assert.equal(deletes().length, 1);
+
+    fixture.finishDelete(204);
+
+    await waitFor(async () => await value(env, '#confirmationOverlayHost.getChildCount()') === 0
+      && await value(env, '#shelvesGroup.0.rowContent.0.raw.Id') === survivor.Id, 'original deletion completed');
+    assert.equal(deletes().length, 1);
   });
 
   it('lets a second movie finish deleting while the first request is pending', async function () {

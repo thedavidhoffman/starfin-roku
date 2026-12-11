@@ -117,8 +117,23 @@ describe('Starfin Home episode images', function () {
       assert.deepEqual(await Promise.all(rows.map(row => read(`${row.path}.HDPosterUrl`))), previousUrls, 'Editing should not affect Home until Settings closes.');
       assert.deepEqual(await Promise.all(rows.map(row => read(`${row.path}.logoOverlayUrl`))), previousLogos, 'Editing must not change logos before saving.');
       await captureEvidence(this, `settings-episode-images-${from}-to-${to}`);
-      const queryBefore = await read('#nextUpTask.request.homeQueryId');
-      await closeAndSaveSettings(environment);
+      const nodeRefKey = 'episodeArtworkNextUp';
+      await environment.odc.storeNodeReferences({ nodeRefKey });
+      try {
+        const { nodeRefs } = await environment.odc.getNodesWithProperties({
+          nodeRefKey, properties: [{ field: 'id', value: 'nextUpTask' }]
+        });
+        assert.equal(nodeRefs.length, 1, 'Expected one retained Next Up task before saving.');
+        const retainedOwner = async () => (await environment.odc.getValue({
+          base: 'nodeRef', nodeRefKey, keyPath: `${nodeRefs[0]}.getParent().id`
+        })).value;
+        assert.equal(await retainedOwner(), 'watchingController');
+        await closeAndSaveSettings(environment);
+        await waitFor(async () => await read('#homePage.ready') === true, 'Home ready after saving artwork settings');
+        assert.equal(await retainedOwner(), 'watchingController', 'Changing artwork must keep the same Next Up task.');
+      } finally {
+        await environment.odc.deleteNodeReferences({ nodeRefKey });
+      }
       await assertSettingPersisted(environment, accountKey, 'account', 'home-episode-images', to);
       for (const row of rows) {
         const expected = enabled ? `/Items/${row.id}/Images/Primary` : `/Items/${row.seriesId}/Images/Thumb`;
@@ -130,7 +145,6 @@ describe('Starfin Home episode images', function () {
           assert.equal(logo, '', `${row.key} leaves show artwork and missing logos unadorned`);
         }
       }
-      assert.equal(await read('#nextUpTask.request.homeQueryId'), queryBefore, 'Changing artwork must not request Home data again.');
       await assertRenderedOverlays(environment, rows, to === 'episode-with-logo');
       await captureEvidence(this, `home-episode-images-${from}-to-${to}`);
 

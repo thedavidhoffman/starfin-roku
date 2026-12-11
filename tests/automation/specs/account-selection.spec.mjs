@@ -253,6 +253,18 @@ describe('Starfin startup account selection and switching', function () {
     assert.deepEqual(timerWrites().map(request => request.method), ['DELETE']);
   });
 
+  it('returns to sign-in when Live TV timer discovery rejects the active token', async () => {
+    const { recording } = await openUpcomingLiveTvAiring({ timerReadStatus: 401, holdTimerReads: true });
+    await waitFor(() => fixture.pendingCount('a', 'timers') === 1, 'held recording timer request');
+
+    recording.holdTimerReads = false;
+    fixture.release('a', 'timers');
+
+    await visible('#login');
+    assert.equal(await value('#homePage.visible'), false);
+    assert.ok(!fixture.requests.some(request => request.path.startsWith('/livetv/timers') && request.method !== 'GET'));
+  });
+
   it('resumes the active account with startup selection off', async () => {
     await seed([account(), account('b')], false);
     await ready();

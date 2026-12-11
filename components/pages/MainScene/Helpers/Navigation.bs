@@ -475,15 +475,15 @@ sub onMediaActionCompleted(event as object)
     outcome = event.getData()
     request = outcome.request
     if m.session = invalid then return
+    if request.action = MediaDeletion.Command.Delete then
+        if request.sessionGeneration = m.sessionGeneration or isActiveMediaActionAccount(request) then handleDeletionOutcome(outcome)
+        return
+    end if
     isLiveTvChannel = request.item <> invalid and request.item.Type = MediaItem.Type.TvChannel
     if request.sessionGeneration <> m.sessionGeneration then
         if not isLiveTvChannel or outcome.response.ok <> true or outcome.change = invalid then return
         if outcome.change.action <> MediaState.Change.Favorite then return
-        if request.server <> m.session.server or request.userId <> m.session.userId then return
-    end if
-    if request.action = MediaDeletion.Command.Delete then
-        handleDeletionOutcome(outcome)
-        return
+        if not isActiveMediaActionAccount(request) then return
     end if
     if outcome.response.ok <> true then
         failure = outcome.response
@@ -506,6 +506,13 @@ sub onMediaActionCompleted(event as object)
     if change.action = "favorite" and change.value <> true then activityAction = "Removed from favorites"
     m.log.activity(activityAction + " " + ActivityLog.ItemTitle(request.item, "item"))
 end sub
+
+'-------------------------------------------------------------------------------
+' isActiveMediaActionAccount
+'-------------------------------------------------------------------------------
+function isActiveMediaActionAccount(request as object) as boolean
+    return m.session <> invalid and request.server = m.session.server and request.userId = m.session.userId
+end function
 
 '-------------------------------------------------------------------------------
 ' publishMediaItemChange
@@ -865,7 +872,7 @@ sub refreshDeferredDeletions()
         deferred = m.deferredDeletionRefreshes
         m.deferredDeletionRefreshes = []
         for each update in deferred
-            if m.session <> invalid and update.request.sessionGeneration = m.sessionGeneration then publishMediaItemChange(update.change, update.request)
+            if m.session <> invalid and (update.request.sessionGeneration = m.sessionGeneration or isActiveMediaActionAccount(update.request)) then publishMediaItemChange(update.change, update.request)
         end for
     end if
 end sub

@@ -85,6 +85,7 @@ sub routeMediaDeleteConfirmation(request as object, origin as object)
     if owner.subtype() <> "MediaActionsDialog" or owner.item.Id <> request.itemId then return
     clearConfirmation()
     m.confirmationState = { owner: owner, requestId: request.itemId }
+    pendingId = m.mediaActionsController.callFunc("getPendingDeletionId", request)
     m.confirmationOverlayHost.callFunc("openOverlay", {
         id: MediaDeletion.Overlay.Confirmation
         componentName: "MediaDeleteConfirmationDialog"
@@ -92,6 +93,7 @@ sub routeMediaDeleteConfirmation(request as object, origin as object)
         closeField: "closeRequested"
         requestId: request.itemId
         item: owner.item
+        operationId: pendingId
         eventFields: ["confirmed"]
         sessionGeneration: origin.sessionGeneration
         deletionRequest: request
@@ -123,6 +125,7 @@ sub handleDeletionOutcome(outcome as object)
     uncertain = result.failureKind = RequestFailure.Kind.Timeout or result.failureKind = RequestFailure.Kind.ConnectionFailed or result.failureKind = RequestFailure.Kind.UnexpectedResponse
     dialog = m.confirmationOverlayHost.getChild(0)
     matched = dialog <> invalid and dialog.subtype() = "MediaDeleteConfirmationDialog" and dialog.operationId = outcome.operationId
+    notifyViewer = matched or request.sessionGeneration = m.sessionGeneration
     if matched then
         returnFocus = dialog.isInFocusChain()
         owner = m.confirmationState.owner
@@ -147,9 +150,9 @@ sub handleDeletionOutcome(outcome as object)
         end if
         if result.ok = true then m.log.activity("Deleted " + ActivityLog.ItemTitle(request.item, "item"))
     end if
-    if uncertain then
+    if uncertain and notifyViewer then
         AppMessage.Show("Couldn't confirm whether " + ActivityLog.ItemTitle(request.item, "the item") + " was deleted.")
-    else if not matched and result.ok <> true then
+    else if not matched and not uncertain and result.ok <> true and notifyViewer then
         AppMessage.Show("Unable to delete " + ActivityLog.ItemTitle(request.item, "item") + ". " + Strings.ToString(result.errorMessage))
     end if
 end sub

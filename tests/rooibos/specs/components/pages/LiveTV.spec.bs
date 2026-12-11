@@ -263,6 +263,27 @@ namespace tests
             m.node.recording.active = false
         end function
 
+        @it("updates timers without opening an old airing's menu after focus moves")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            firstProgram = m.createProgram("airing", "channel-1")
+            nextProgram = m.createProgram("later", "channel-1")
+            nextProgram.guideStart = firstProgram.guideEnd
+            nextProgram.guideEnd = nextProgram.guideStart + 1800
+            grid.callFunc("refreshSchedule", [0], [firstProgram, nextProgram])
+            task = m.prepareRecordingResponse("toggle", grid.selection, "timer-1")
+            grid.callFunc("highlightAiring", 0, nextProgram.guideStart)
+            m.assertEqual(grid.selection.programId, "later")
+
+            event = m.recordingResponse(task, { ok: true, confirmStop: true, timers: { airing: { id: "timer-1" } } })
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+
+            m.assertEqual(grid.recordingTimers.airing.id, "timer-1")
+            m.assertInvalid(m.top.overlayRequested)
+            m.assertEqual(grid.selection.programId, "later")
+        end function
+
         @it("Watch tunes the captured airing without stopping its recording")
         function _()
             m.openRecordingOptions(false)

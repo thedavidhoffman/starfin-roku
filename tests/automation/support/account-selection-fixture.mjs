@@ -77,7 +77,9 @@ export async function startAccountSelectionFixture(rokuHost) {
       const recording = state.liveTv;
       if (path === '/livetv/timers' && req.method === 'GET') {
         kind = 'timers';
-        if (recording.failedReads > 0) {
+        if (recording.timerReadStatus !== undefined) {
+          status = recording.timerReadStatus;
+        } else if (recording.failedReads > 0) {
           recording.failedReads--;
           status = 503;
         } else body = { Items: recording.timer ? [recording.timer] : [] };

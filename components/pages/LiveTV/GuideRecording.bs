@@ -74,6 +74,7 @@ function startGuideRecordingTask(request as object) as boolean
     task.observeField("response", "onGuideRecordingResponse")
     m.recording.task = task
     m.top.appendChild(task)
+    m.top.taskCreated = task
     task.control = TaskControl.Command.Run
     return true
 end function
@@ -86,6 +87,8 @@ sub detachGuideRecordingTask()
     if task = invalid then return
     m.recording.task = invalid
     task.unobserveField("response")
+    announcedTask = m.top.taskCreated
+    if announcedTask <> invalid and announcedTask.isSameNode(task) then m.top.taskCreated = invalid
     m.top.removeChild(task)
 end sub
 
@@ -107,15 +110,15 @@ sub onGuideRecordingResponse(event as object)
     response = event.getData()
     detachGuideRecordingTask()
     m.recording.timersConfirmed = response <> invalid and response.timers <> invalid and response.refreshPending <> true
-    if response = invalid then return
+    if response = invalid or response.authExpired = true then return
     if response.timers <> invalid then applyGuideRecordingTimers(response.timers)
     if not m.recording.active or not m.top.visible then return
 
     if response.ok <> true and request.command <> LiveTvRecording.Command.List then
         AppMessage.Show(RequestFailure.GetDisplayMessage(response, "Unable to update the recording."), "Live TV Recording")
-    else if response.ok = true and response.confirmStop = true and m.guideGrid.hasFocus() then
+    else if response.ok = true and response.confirmStop = true and m.guideGrid.callFunc("hasFocusedAiring", request.guideSelection) then
         selected = resolveGuideSelection(request.guideSelection)
-        if selected = invalid then return
+        if selected?.program = invalid then return
         openGuideProgramActions(request.guideSelection, request.programTitle, selected.channel.guideIsFavorite, LiveTvGuideOptions.Action.StopRecording, request)
     end if
 end sub

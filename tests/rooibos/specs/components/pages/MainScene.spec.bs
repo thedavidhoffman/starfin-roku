@@ -1708,17 +1708,38 @@ namespace tests
             m.assertTrue(Instr(1, entries[0], "Ignored unexpected Title Options close action=DeleteItem itemId=movie-1") > 0)
         end function
 
-        @it("ignores a deletion result from a previous authenticated session")
+        @it("ignores a deletion result from a different account")
         function _()
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("MainScene", collector)
             m.node.mediaActionsController.actionCompleted = {
                 operationId: 1
-                request: { sessionGeneration: m.node.sessionGeneration - 1, action: "DeleteItem", sourcePage: "home", item: { Id: "a", Name: "Old movie" } }
+                request: { sessionGeneration: m.node.sessionGeneration - 1, server: "http://server", userId: "another-user", action: "DeleteItem", itemId: "a", item: { Id: "a", Name: "Old movie" } }
                 response: { ok: true }
             }
 
             m.assertEqual(collector.callFunc("getSnapshot").Count(), 0)
+        end function
+
+        @it("reconciles a completed delete after returning to the same account")
+        function _()
+            owner = m.node.overlayHost.callFunc("openOverlay", {
+                id: "mediaActions", componentName: "MediaActionsDialog", openFunction: "openMediaActions", closeField: "closeRequested"
+                item: { Id: "other", Type: "Movie", Name: "Another movie" }
+            })
+            m.node.mediaActionsController.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.sessionGeneration - 1, server: "http://server", userId: "user", action: "DeleteItem", itemId: "a" }
+                response: { ok: true }
+            }
+
+            m.assertTrue(m.node.overlayHost.getChild(0).isSameNode(owner))
+            m.assertEqual(m.node.deferredDeletionRefreshes.Count(), 1)
+
+            owner.callFunc("closeDialog")
+
+            m.assertEqual(m.global.mediaItemChanged.itemId, "a")
+            m.assertEqual(m.global.mediaItemChanged.action, "deleted")
         end function
 
         @it("leaves a newer confirmation in place when an older deletion completes")

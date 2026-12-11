@@ -36,8 +36,10 @@ heart. A new recording on an airing already in progress captures the remainder
 of the broadcast.
 
 When `*` is checking whether a recording can be stopped, repeated presses on
-the same airing wait for that check. Watch and the favorite action remain
-available during ordinary timer refreshes.
+the same airing wait for that check. The result updates the timer state even if
+focus has moved, and the confirmation opens only while the same airing is
+focused. Watch and the favorite action remain available during ordinary timer
+refreshes. An expired Jellyfin session returns the viewer to sign-in.
 
 A red dot shows that Jellyfin has a recording timer for that airing. The dot
 starts at the tile's usual text inset and shifts the title and time to the

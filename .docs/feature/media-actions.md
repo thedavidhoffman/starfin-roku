@@ -67,7 +67,9 @@ the standard dark background at rest and a solid red background on focus. Cancel
 and Back return to Title Actions before submission. Confirming immediately disables
 the buttons and sends one authenticated `DELETE /Items/{id}`. While progress is
 visible, Back dismisses both dialogs. The controller keeps the request alive, so
-another item can be confirmed while the first deletion is pending.
+another item can be confirmed while the first deletion is pending. Reopening
+Delete for the same item on the same server and account shows the existing
+operation's progress.
 
 Only the confirmation can submit a delete. After handling navigation and Home hide
 actions, the Title Options close handler forwards only watched and favorite commands.
@@ -77,8 +79,9 @@ MediaActionsController starts a fresh task for each watched, favorite, or delete
 action and retains it in an array until it responds or reaches its 65-second
 deadline. Results are matched to the originating task. A late response after a
 deadline has no effect. MainScene checks the session before publishing item
-changes. Pages handle changes for their server and user. Watched and favorite
-changes apply in completion order. Rapid opposite toggles can temporarily show
+changes. If the viewer has returned to the same server and account, a completed
+delete still refreshes their data. Pages handle changes for their server and user.
+Watched and favorite changes apply in completion order. Rapid opposite toggles can temporarily show
 a different state until the page reloads.
 
 Successful deletion closes its own confirmation if still open. A timeout or
