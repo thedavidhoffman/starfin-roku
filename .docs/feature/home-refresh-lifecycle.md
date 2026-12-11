@@ -259,7 +259,10 @@ rebuilding shelves, capture prefers the actual focused shelf over any old target
 this also handles dialogs that restore an attached native control directly.
 Without live shelf focus, the target survives background responses and is resolved
 against the latest row membership. Successful restoration consumes it. HomeShelf
-continues to own native item selection and the nearest-item fallback.
+continues to own native item selection and the nearest-item fallback. Returning
+to an item that is still selected does not queue a horizontal jump. Background
+responses also leave a still-focused, unchanged shelf's native selection alone,
+so the viewer can keep moving as other shelves update.
 
 Separate-mode Next Up responses preserve the Continue Watching ContentNode and
 HomeShelf identity. Continue Watching responses still reproject Next Up to remove
