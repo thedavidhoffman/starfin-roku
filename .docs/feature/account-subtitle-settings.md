@@ -50,20 +50,17 @@ obsolete task responses or decisions. They cannot undo an already received POST.
 
 ## Ownership and requests
 
-SettingsDialog owns the original and pending account snapshots and its task
-lifecycle through its component-local AccountSubtitleSession.bs helper. The main dialog
-script retains opening, local persistence, previews/reset and the close path.
-Both scripts share the dialog context and existing interface. SettingsContent owns
-rendering, the picker, and focus through AccountSubtitleEditor.bs. Shared enums
-and pure helpers remain in source/settings/AccountSubtitles.bs. MainScene and
-OverlayHost pass explicit server, token, and userId context; they do not perform
-account configuration requests. AccountSubtitleTask has load/save commands and
-correlates responses by request identity, server, and user. Each HTTP request has
-a 15-second timeout.
+The feature lives under `features/subtitles/`. SubtitlePreferencesController owns the
+original and pending account snapshots, language catalog, and correlated task
+lifecycle. SettingsDialog creates it with explicit server, token, and user ID,
+forwards editor actions, and coordinates save-on-close, local persistence,
+blocking UI, and failure decisions. AccountSubtitleTask performs each request
+with a 15-second timeout.
 
-SettingsDialog validates responses and releases the completed task before routing
-to separate load/save completion handlers. deactivateAccountSession stops tasks,
-releases blocking/confirmation UI and clears the editor session.
+SettingsSubtitlesPanel owns both editor pages, their controls, and the language
+picker. SettingsContent supplies account state and retains the local burn-in
+selection in its settings snapshot. Deactivating the dialog cancels the
+controller's task and releases its blocking and confirmation UI.
 Repeated deactivation does nothing; successful saves release the blocker through
 final closure, while failed saves release it before opening confirmation.
 SettingsContent captures and restores editor focus for Keep editing, refreshing the mode description
@@ -135,7 +132,5 @@ Burn-in saves locally on close; mode/language save to Jellyfin before closure.
 Subtitle burn-in is stored per account, not per device. The legacy device value
 is ignored and is not copied to accounts. Accounts without a saved burn-in value
 use During transcoding; existing account values are preserved.
-SettingsStore.Save deletes only the obsolete device subtitle-burn-in-mode key
-alongside its normal global writes and flush. Loading settings performs no cleanup
-or migration. The legacy key may remain harmlessly until settings are saved.
-Playback consumes the active account settings and needs no selection change.
+SettingsMigration removes the obsolete device key during settings loading.
+Playback receives the active account's burn-in preference in the launch request.

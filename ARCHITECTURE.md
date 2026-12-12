@@ -119,24 +119,21 @@ owns scrolling and Send navigation. See [.docs/feature/log-upload.md](.docs/feat
 
 ## Requests, responses, and state
 
-SettingsDialog owns account subtitle configuration loading, serialized
-saves on close, and retained pending edits on failure. SettingsContent owns its editor and language
-picker. A separate top-level confirmation OverlayHost preserves Settings underneath
-a feature-owned failure dialog. MainScene routes correlated requests/results;
-SettingsDialog owns Retry/Discard/Keep editing and the canonical close path.
-Its component-local AccountSubtitleSession.bs helper contains account session state,
-requests, response handling and failure decisions; SettingsDialog.bs retains
-dialog setup, local persistence, previews and closure. Both share the same
-component context; no separate controller or additional routing layer is involved.
-Its response boundary handles correlation and task cleanup, then dispatches to
-separate load/save completion handlers. SettingsContent owns captured editor focus
-and its restoration, including focus-dependent descriptions. The dialog supplies a
-stable language catalog after loading; selection/status updates do not rebuild it.
-Closing saves use Spinner.ShowBlocking(2): input is blocked immediately, visuals
-are delayed, and existing callers retain immediate visuals by default. AccountSubtitleTask fetches and updates the signed-in Jellyfin account
-using explicit session context passed through MainScene and OverlayHost. These
-preferences do not enter SettingsStore; local settings still save on dialog close.
-Playback continues to use Jellyfin's resolved subtitle default.
+Subtitle-specific code lives under `features/subtitles/`. Its `controllers/` directory
+holds both controllers. The `settings/` directory holds the dialog session adapter,
+account preferences, task, and UI. The `playback-helpers/` directory holds shared
+selection, delivery, capability, and burn-in rules. All three builds map the
+feature into `pkg:/components/subtitles/` and `pkg:/source/subtitles/`. Rooibos specs mirror
+the packaged directories. The production function-header audit includes the feature tree.
+
+SettingsDialog creates a SubtitlePreferencesController for each account editing
+session. The controller owns pending and original preferences, the language
+catalog, and correlated AccountSubtitleTask requests. SettingsDialog owns
+save-on-close sequencing, the delayed blocking spinner, local persistence, and
+the Retry/Discard/Keep editing presentation through the confirmation OverlayHost.
+SettingsContent captures return focus and retains the complete local settings
+snapshot. SettingsSubtitlesPanel owns both editor pages, the language picker,
+and subtitle control focus. The account task receives explicit session data.
 
 - Pass session and feature context explicitly in request assocarrays, including
   values such as `server`, `token`, `userId`, library IDs, and item IDs.
@@ -403,7 +400,10 @@ including across recovery retries.
 player, routes its events, captures the restoration request, and tears it down.
 `VideoPlayer` owns on-demand playback state, queue transitions, and Roku runtime
 mechanics. `LiveTvPlayer` owns channel playback, guide-window presentation,
-and airing timing. Both players use the playback-info and playstate tasks and
+and airing timing. Each player binds a SubtitlePlaybackController to its own native Video node and
+forwards track-availability notifications. The controller attaches external tracks,
+applies local selections, and restores the previous caption mode on release.
+Both players use the playback-info and playstate tasks and
 the same retry-mode policy. Each player owns its own recovery and presentation.
 The scene-owned `LiveTvPlaystateReporter` serializes Live TV reports across
 player teardown and replacement. `PlaybackController` supplies its reference
@@ -572,23 +572,16 @@ files documented in `AGENTS.md`.
 
 SettingsDialog owns its fixed dimensions, SettingsContent owns the card width,
 and SettingsCard owns its content inset and native radio focus overhang. SettingsCard
-derives radio geometry and owns reusable card rendering. SettingsNavigation names
-subtitle category, control and page indices. SettingsContent owns controls, focus
-and the two-page subtitle editor. Category panel components contain layout only;
-SettingsContent creates Libraries initially and retains other panels on first visit.
-It owns their references, observers, option content and rendering, plus the complete
-edited snapshot independently of which panels exist. SettingsDialog supplies the
-account key before the single explicit settings load. Subtitle state and language
-catalog fields retain data received before their panel is created.
-Local burn-in is an account setting,
-while mode/language retain SettingsDialog-owned Jellyfin writes. SettingsStore
-ignores the legacy device burn-in value; the settings migration helper removes
-that obsolete key during settings loading. Accounts without a saved value use
+derives radio geometry and owns reusable card rendering. SettingsNavigation identifies the subtitle category. AccountSubtitles names
+the editor controls and pages. SettingsContent creates Libraries
+initially and retains other panels on first visit. It supplies the subtitle panel
+with retained account state, language choices and the local burn-in setting.
+SettingsStore persists burn-in per account. SettingsMigration removes the
+obsolete device-wide key during settings loading. Accounts without a saved value use
 During transcoding.
 
 Subtitle navigation uses two fixed pages (Jellyfin preferences, then local
-burn-in) with a non-focusable chevron/page indicator and a short fade. This
-keeps SettingsContent responsible for paging.
+burn-in) with a non-focusable chevron/page indicator and a short fade. SettingsSubtitlesPanel handles paging.
 
 SettingsContent owns the media-layout radio cards, edited snapshot, and two-page
 navigation independently of subtitle paging. The first page contains paired

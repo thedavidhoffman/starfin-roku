@@ -13,9 +13,9 @@ import "pkg:/source/api/JellyfinMovie.bs"
 import "pkg:/source/Encode.bs"
 import "pkg:/source/Json.bs"
 import "pkg:/source/DeviceCapabilities.bs"
-import "pkg:/source/playback/SubtitlePlayback.bs"
-import "pkg:/source/playback/SubtitleSelection.bs"
-import "pkg:/source/playback/SubtitleBurnIn.bs"
+import "pkg:/source/subtitles/SubtitlePlayback.bs"
+import "pkg:/source/subtitles/SubtitleSelection.bs"
+import "pkg:/source/subtitles/SubtitleBurnIn.bs"
 import "pkg:/source/Url.bs"
 import "pkg:/source/api/HttpClient.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
@@ -126,7 +126,7 @@ function resolvePlaybackStream(request as object) as object
     selectedAudioIndex = getResolvedAudioStreamIndex(mediaSource, negotiation.audioIndex)
     selectedSubtitleIndex = negotiation.subtitleIndex
     if selectedSubtitleIndex = SubtitleSelection.NotSet then
-        selectedSubtitleIndex = getExistingSubtitleStreamIndex(mediaSource, Number.ToInteger(mediaSource.DefaultSubtitleStreamIndex, SubtitleSelection.None))
+        selectedSubtitleIndex = SubtitleSelection.ValidateIndex(mediaSource, Number.ToInteger(mediaSource.DefaultSubtitleStreamIndex, SubtitleSelection.None))
     end if
 
     ' Direct Play serves the original file, so a non-default automatic track needs
@@ -188,7 +188,7 @@ function resolveTrackFollowup(request as object, mediaSource as object, audioInd
         end if
         return { ok: false, failure: { errorMessage: "Stream negotiation changed the selected media source." }, mediaSource: mediaSource }
     end if
-    if subtitleIndex >= 0 and getExistingSubtitleStreamIndex(finalSource, subtitleIndex) <> subtitleIndex then
+    if subtitleIndex >= 0 and SubtitleSelection.ValidateIndex(finalSource, subtitleIndex) <> subtitleIndex then
         return { ok: false, failure: { errorMessage: "The selected subtitle is no longer available." }, mediaSource: mediaSource }
     end if
     if audioIndex >= 0 and getMediaStreamByIndex(finalSource, "audio", audioIndex) = invalid then
@@ -223,13 +223,13 @@ function buildPlaybackResponseData(request as object, resolved as object) as obj
     streamInfo = resolved.streamInfo
 
     externalSubtitleTracks = SubtitlePlayback.BuildExternalTracks(playbackInfo, request.server)
-    if shouldUseEncodedSubtitleDelivery(resolved.burnDuringTranscoding, streamInfo.playbackMethod, streamInfo.subtitleStreamIndex) then
+    if SubtitleBurnIn.IsEncoded(resolved.burnDuringTranscoding, streamInfo.playbackMethod, streamInfo.subtitleStreamIndex) then
         externalSubtitleTrack = invalid
-        subtitleDeliveryMethod = "encode"
+        subtitleDeliveryMethod = SubtitlePlayback.Delivery.Encode
     else
         externalSubtitleTrack = SubtitlePlayback.BuildExternalTrack(playbackInfo, streamInfo.subtitleStreamIndex, request.server)
         subtitleDeliveryMethod = SubtitlePlayback.GetDeliveryMethod(playbackInfo, streamInfo.subtitleStreamIndex)
-        if subtitleDeliveryMethod = "" then subtitleDeliveryMethod = "none"
+        if subtitleDeliveryMethod = "" then subtitleDeliveryMethod = SubtitlePlayback.Delivery.None
     end if
     m.log.write("Resolved subtitle stream index=" + Strings.ToString(streamInfo.subtitleStreamIndex) + " deliveryMethod=" + subtitleDeliveryMethod + " externalTrackAttached=" + boolToText(externalSubtitleTrack <> invalid))
 

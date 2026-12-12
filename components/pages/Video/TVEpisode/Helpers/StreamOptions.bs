@@ -54,7 +54,7 @@ sub onVideoToolbarMediaInfoSelected()
     if item = invalid then return
     m.mediaToolbar.callFunc("deactivate")
     m.state.focusArea = "toolbar"
-    context = MediaOptionsSession.Context(item, m.state.videoMode, getSelectedAudioStreamIndex(), getSelectedSubtitleStreamIndex(), getAudioStreams(item), getSubtitleStreams(item), invalid, m.state.maxVideoBitrate)
+    context = MediaOptionsSession.Context(item, m.state.videoMode, getSelectedAudioStreamIndex(), SubtitleSelection.Intent(m.state.selectedStreams), getAudioStreams(item), SubtitleSelection.Streams(item), invalid, m.state.maxVideoBitrate)
     request = m.state.request
     if request <> invalid then
         context.session = { server: request.server, token: request.token, userId: request.userId }
@@ -72,24 +72,6 @@ sub onVideoToolbarMediaInfoSelected()
         optionsContext: context
     }
 end sub
-
-'-------------------------------------------------------------------------------
-' getSubtitleStreams
-'-------------------------------------------------------------------------------
-function getSubtitleStreams(item as dynamic) as object
-    if item = invalid or item.MediaStreams = invalid then return []
-
-    subtitleStreams = []
-    for i = 0 to item.MediaStreams.Count() - 1
-        stream = item.MediaStreams[i]
-        if stream <> invalid and LCase(Strings.ToString(stream.Type)) = "subtitle" then
-            if stream.Index = invalid then stream.AddReplace("sourceIndex", i)
-            subtitleStreams.Push(stream)
-        end if
-    end for
-
-    return subtitleStreams
-end function
 
 '-------------------------------------------------------------------------------
 ' getAudioStreams
@@ -121,7 +103,7 @@ sub applySelectedStreamsToPlaySelection(selection as dynamic)
     audioIndex = getSelectedAudioStreamIndex()
     if audioIndex >= 0 then selection.AddReplace("audioStreamIndex", audioIndex)
 
-    subtitleIndex = getSelectedSubtitleStreamIndex()
+    subtitleIndex = SubtitleSelection.Intent(m.state.selectedStreams)
     selection.Delete("subtitleStreamIndex")
     if subtitleIndex >= -1 then selection.AddReplace("subtitleStreamIndex", subtitleIndex)
 end sub
@@ -134,17 +116,6 @@ function getSelectedAudioStreamIndex() as integer
     if m.state.selectedStreams.audio = invalid then return -1
 
     return getSelectedStreamIndex(m.state.selectedStreams.audio, -1)
-end function
-
-'-------------------------------------------------------------------------------
-' getSelectedSubtitleStreamIndex
-'-------------------------------------------------------------------------------
-function getSelectedSubtitleStreamIndex() as integer
-    if m.state = invalid or m.state.selectedStreams = invalid then return -2
-    if m.state.selectedStreams.subtitleOff = true then return -1
-    if m.state.selectedStreams.subtitle = invalid then return -2
-
-    return getSelectedStreamIndex(m.state.selectedStreams.subtitle, -2)
 end function
 
 '-------------------------------------------------------------------------------
@@ -164,9 +135,6 @@ sub applyPlaybackSelection(playRequest as dynamic)
     if playRequest = invalid or m.state.request = invalid then return
     if Strings.ToString(playRequest.itemId) <> Strings.ToString(m.state.request.itemId) then return
     m.state.maxVideoBitrate = PlaybackBitrate.Normalize(playRequest.maxVideoBitrate)
-    streamIndex = Number.ToInteger(playRequest.subtitleStreamIndex, SubtitleSelection.NotSet)
-    m.state.selectedStreams.subtitleOff = streamIndex = SubtitleSelection.None
-    m.state.selectedStreams.subtitle = invalid
-    if streamIndex >= 0 then m.state.selectedStreams.subtitle = { streamIndex: streamIndex }
+    SubtitleSelection.Restore(m.state.selectedStreams, playRequest.subtitleStreamIndex)
     applySelectedStreamsToPlaySelection(m.state.playSelection)
 end sub

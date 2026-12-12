@@ -1740,10 +1740,11 @@ namespace tests
             startVideoContent(CreateObject("roSGNode", "ContentNode"), { externalSubtitleTrack: { deliveryUrl: "http://server/sub.srt" } }, 0)
             player.unobserveField("content")
             m.node.videoPlayer = originalPlayer
+            m.node.subtitlePlayback.video = originalPlayer
 
             m.assertEqual(player.globalCaptionMode, "On")
             m.assertEqual(player.subtitleTrack, "http://server/sub.srt")
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "")
             m.assertEqual(player.control, "play")
         end function
 
@@ -1755,15 +1756,36 @@ namespace tests
 
             'bs:disable-next-line 1140
             startVideoContent(CreateObject("roSGNode", "ContentNode"), { externalSubtitleTrack: { deliveryUrl: "http://server/sub.srt" } }, 0)
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "http://server/sub.srt")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "http://server/sub.srt")
             player.availableSubtitleTracks = [{ TrackName: "http://server/sub.srt" }]
             'bs:disable-next-line 1140
             onAvailableSubtitleTracksChanged()
             m.node.videoPlayer = originalPlayer
+            m.node.subtitlePlayback.video = originalPlayer
 
             m.assertEqual(player.globalCaptionMode, "On")
             m.assertEqual(player.subtitleTrack, "http://server/sub.srt")
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "")
+        end function
+
+        @it("selects a pending external track already listed when playback begins")
+        function _()
+            originalPlayer = m.node.videoPlayer
+            m.prepareActivityPlayback("playing", "buffering")
+            player = m.node.videoPlayer
+            player.globalCaptionMode = "Off"
+            player.availableSubtitleTracks = [{ TrackName: "<dev_3_0>http://server/sub.srt" }]
+            m.node.subtitlePlayback.video = player
+            m.node.subtitlePlayback.prepare(CreateObject("roSGNode", "ContentNode"), { externalSubtitleTrack: { deliveryUrl: "http://server/sub.srt" } })
+
+            'bs:disable-next-line 1140
+            onVideoStateChanged()
+            m.node.videoPlayer = originalPlayer
+            m.node.subtitlePlayback.video = originalPlayer
+
+            m.assertEqual(player.globalCaptionMode, "On")
+            m.assertEqual(player.subtitleTrack, "<dev_3_0>http://server/sub.srt")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "")
         end function
 
         @it("clears previous captions when playback has no external track")
@@ -1771,13 +1793,14 @@ namespace tests
             m.stubCall(Spinner.Show, invalid)
             originalPlayer = m.node.videoPlayer
             player = m.prepareSubtitleStartup()
-            m.node.streamOptions.pendingExternalSubtitleUrl = ""
             player.globalCaptionMode = "On"
             player.subtitleTrack = "http://server/previous.srt"
 
+            m.node.subtitlePlayback.prepare(CreateObject("roSGNode", "ContentNode"), {})
             'bs:disable-next-line 1140
             startVideoContent(CreateObject("roSGNode", "ContentNode"), {}, 0)
             m.node.videoPlayer = originalPlayer
+            m.node.subtitlePlayback.video = originalPlayer
 
             m.assertEqual(player.globalCaptionMode, "Off")
             m.assertEqual(player.subtitleTrack, "")
@@ -1795,24 +1818,26 @@ namespace tests
             startVideoContent(CreateObject("roSGNode", "ContentNode"), { externalSubtitleTrack: { deliveryUrl: "http://server/sub.srt" } }, 0)
             'bs:disable-next-line 1140
             onAvailableSubtitleTracksChanged()
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "http://server/sub.srt")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "http://server/sub.srt")
             m.assertEqual(player.subtitleTrack, "")
             player.availableSubtitleTracks = [{ TrackName: "http://server/sub.srt" }]
             'bs:disable-next-line 1140
             onAvailableSubtitleTracksChanged()
             m.node.videoPlayer = originalPlayer
+            m.node.subtitlePlayback.video = originalPlayer
 
             m.assertEqual(player.globalCaptionMode, "On")
             m.assertEqual(player.subtitleTrack, "http://server/sub.srt")
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "")
         end function
 
         function prepareSubtitleStartup() as object
             player = CreateObject("roSGNode", "Node")
             player.addFields({ content: CreateObject("roSGNode", "ContentNode"), availableSubtitleTracks: [], globalCaptionMode: "Off", subtitleTrack: "", control: "" })
             m.node.videoPlayer = player
-            m.node.streamOptions.pendingExternalSubtitleUrl = "http://server/sub.srt"
-            m.node.streamOptions.captionModeCaptured = false
+            m.node.subtitlePlayback.video = player
+            m.node.subtitlePlayback.captured = false
+            m.node.subtitlePlayback.prepare(CreateObject("roSGNode", "ContentNode"), { externalSubtitleTrack: { deliveryUrl: "http://server/sub.srt" } })
             m.node.activePlayback.subtitleStreamIndex = 2
             return player
         end function
@@ -1831,7 +1856,7 @@ namespace tests
 
             m.assertEqual(content.url, "http://server/master.m3u8?ApiKey=server-token")
             m.assertEqual(content.SubtitleTracks[0].TrackName, "http://server/base/sub.srt?ApiKey=server-token&x=a%26b#cue")
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "http://server/base/sub.srt?ApiKey=server-token&x=a%26b#cue")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "http://server/base/sub.srt?ApiKey=server-token&x=a%26b#cue")
             m.assertEqual(content.HttpHeaders.Count(), 1)
             m.assertEqual(content.HttpHeaders, [TestMediaAuthentication.ExpectedHeader("session-token", "user")])
         end function
@@ -2057,7 +2082,7 @@ namespace tests
         function _()
             m.prepareOptions({ subtitleStreamIndex: -1 }, false)
             m.node.playback.isPlaying = false
-            m.node.streamOptions.activeSubtitleDeliveryMethod = "encode"
+            m.node.subtitlePlayback.deliveryMethod = "encode"
             'bs:disable-next-line 1140
             onMediaOptionsApplyTimerFire()
 
@@ -2106,7 +2131,7 @@ namespace tests
         @it("restarts to remove burned-in subtitles")
         function _()
             m.prepareOptions({ subtitleStreamIndex: -1 })
-            m.node.streamOptions.activeSubtitleDeliveryMethod = "encode"
+            m.node.subtitlePlayback.deliveryMethod = "encode"
             previousRequestId = m.node.playback.requestId
             'bs:disable-next-line 1140
             onMediaOptionsApplyTimerFire()
@@ -2119,7 +2144,7 @@ namespace tests
         function _()
             m.prepareOptions({ subtitleStreamIndex: 4 })
             playbackInfo = { MediaSources: [{ MediaStreams: [{ Type: "Subtitle", Index: 4, DeliveryMethod: "External", DeliveryUrl: "/sub.srt?ApiKey=server-token#cue" }] }] }
-            m.node.streamOptions.externalSubtitleTracks = SubtitlePlayback.BuildExternalTracks(playbackInfo, "http://server")
+            m.node.subtitlePlayback.tracks = SubtitlePlayback.BuildExternalTracks(playbackInfo, "http://server")
             m.node.videoPlayer.availableSubtitleTracks = [{ TrackName: "#EXT-X-MEDIA:http://server/sub.srt?ApiKey=server-token#cue" }]
             previousRequestId = m.node.playback.requestId
             'bs:disable-next-line 1140
@@ -2227,10 +2252,24 @@ namespace tests
             m.assertEqual(m.node.videoPlayer.control, "resume")
         end function
 
+        @it("negotiates combined audio and subtitle edits in one restart")
+        function _()
+            m.prepareOptions({ audioStreamIndex: 3, subtitleStreamIndex: -1 })
+            previousRequestId = m.node.playback.requestId
+
+            'bs:disable-next-line 1140
+            onMediaOptionsApplyTimerFire()
+
+            m.assertEqual(m.node.playback.requestId, previousRequestId + 1)
+            m.assertEqual(m.node.playbackInfoTask.request.audioStreamIndex, 3)
+            m.assertEqual(m.node.playbackInfoTask.request.subtitleStreamIndex, -1)
+            m.assertEqual(m.node.activePlayback.subtitleStreamIndex, 2)
+        end function
+
         @it("does not let a repeated subtitle notification undo Off")
         function _()
             m.prepareOptions({ subtitleStreamIndex: -1 })
-            m.node.streamOptions.pendingExternalSubtitleUrl = "http://server/old.srt"
+            m.node.subtitlePlayback.pendingUrl = "http://server/old.srt"
             m.node.videoPlayer.availableSubtitleTracks = [{ TrackName: "http://server/old.srt" }]
             'bs:disable-next-line 1140
             onMediaOptionsApplyTimerFire()
@@ -2240,14 +2279,14 @@ namespace tests
 
             m.assertEqual(m.node.videoPlayer.globalCaptionMode, "Off")
             m.assertEqual(m.node.videoPlayer.subtitleTrack, "")
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "")
         end function
 
         @it("does not let a repeated subtitle notification undo a newer track")
         function _()
             m.prepareOptions({ subtitleStreamIndex: 4 })
-            m.node.streamOptions.pendingExternalSubtitleUrl = "http://server/old.srt"
-            m.node.streamOptions.externalSubtitleTracks = [{ index: 4, deliveryUrl: "http://server/new.srt" }]
+            m.node.subtitlePlayback.pendingUrl = "http://server/old.srt"
+            m.node.subtitlePlayback.tracks = [{ index: 4, deliveryUrl: "http://server/new.srt" }]
             m.node.videoPlayer.availableSubtitleTracks = [{ TrackName: "http://server/old.srt" }, { TrackName: "http://server/new.srt" }]
             'bs:disable-next-line 1140
             onMediaOptionsApplyTimerFire()
@@ -2262,18 +2301,18 @@ namespace tests
         @it("consumes deferred subtitle application once its track becomes available")
         function _()
             m.prepareOptions({})
-            m.node.streamOptions.pendingExternalSubtitleUrl = "http://server/old.srt"
+            m.node.subtitlePlayback.pendingUrl = "http://server/old.srt"
             m.node.videoPlayer.availableSubtitleTracks = []
             'bs:disable-next-line 1140
             onAvailableSubtitleTracksChanged()
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "http://server/old.srt")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "http://server/old.srt")
 
             m.node.videoPlayer.availableSubtitleTracks = [{ TrackName: "http://server/old.srt" }]
             'bs:disable-next-line 1140
             onAvailableSubtitleTracksChanged()
 
             m.assertEqual(m.node.videoPlayer.subtitleTrack, "http://server/old.srt")
-            m.assertEqual(m.node.streamOptions.pendingExternalSubtitleUrl, "")
+            m.assertEqual(m.node.subtitlePlayback.pendingUrl, "")
         end function
 
         @describe("movie version playback")
@@ -2408,8 +2447,9 @@ namespace tests
             m.node.activePlayback.subtitleStreamIndex = 2
             m.node.activePlayback.request.audioStreamIndex = 1
             m.node.activePlayback.request.subtitleStreamIndex = 2
-            m.node.streamOptions.activeSubtitleDeliveryMethod = "external"
-            m.node.streamOptions.externalSubtitleTracks = []
+            m.node.subtitlePlayback.video = m.node.videoPlayer
+            m.node.subtitlePlayback.deliveryMethod = "external"
+            m.node.subtitlePlayback.tracks = []
             m.node.videoPlayer.availableSubtitleTracks = []
             m.node.playback.duration = 120
             m.node.playback.position = 10

@@ -39,9 +39,9 @@ Down/Up navigation to and from the API key. See [Account selection](account-sele
 
 ## Page ownership
 
-SettingsContent owns category navigation, controls, subtitle paging and the
-language picker. SettingsNavigation names subtitle category, control and page
-indices shared by its scripts. Subtitle pages use a short fade and a non-focusable
+SettingsContent owns category navigation. SettingsSubtitlesPanel owns subtitle
+controls, paging, and the language picker. SettingsNavigation identifies the subtitle category. AccountSubtitles names the
+editor controls and pages. Subtitle pages use a short fade and a non-focusable
 page number/chevron; there is no clipped scroll surface or scrollbar.
 
 Libraries retains its existing table inside one titleless 1160 x 640px card.

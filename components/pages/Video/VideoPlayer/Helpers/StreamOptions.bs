@@ -6,7 +6,7 @@ import "pkg:/source/media-options/MovieVersions.bs"
 ' updatePlaybackControlsOptions
 '-------------------------------------------------------------------------------
 sub updatePlaybackControlsOptions(item as dynamic)
-    subtitleStreams = VideoPlayerStreamSelection.GetSubtitleStreams(item)
+    subtitleStreams = SubtitleSelection.Streams(item, false)
     audioStreams = VideoPlayerStreamSelection.GetAudioStreams(item)
     m.streamOptions.subtitleStreams = subtitleStreams
     m.streamOptions.audioStreams = audioStreams
@@ -27,7 +27,6 @@ function commitLocalSubtitleSelection(request as dynamic, streamIndex as integer
     m.activePlayback.subtitleStreamIndex = streamIndex
     m.activePlayback.subtitleStreamTitle = streamTitle
     m.pendingPlaybackRequest = acceptedRequest
-    m.streamOptions.pendingExternalSubtitleUrl = ""
     return true
 end function
 
@@ -186,13 +185,8 @@ sub onMediaOptionsApplyTimerFire()
         requestChanges.subtitleStreamIndex = changes.subtitleStreamIndex
         subtitle = MediaOptionsSession.FindValue(session.context.subtitleOptions, changes.subtitleStreamIndex)
         if subtitle <> invalid then subtitleTitle = subtitle.label
-        if changes.subtitleStreamIndex = SubtitleSelection.None then
-            if m.streamOptions.activeSubtitleDeliveryMethod = "encode" then restart = true
-        else
-            external = SubtitlePlayback.FindExternalTrack(m.streamOptions.externalSubtitleTracks, changes.subtitleStreamIndex)
-            if external <> invalid then subtitleTrack = SubtitlePlayback.FindAvailableTrackName(m.videoPlayer.availableSubtitleTracks, external.deliveryUrl)
-            if subtitleTrack = "" or SubtitlePlayback.RequiresRestart(m.streamOptions.activeSubtitleDeliveryMethod, "external") then restart = true
-        end if
+        subtitleTrack = m.subtitlePlayback.localTrack(changes.subtitleStreamIndex)
+        if subtitleTrack = invalid then restart = true
     end if
     position = session.position
     if changes.chapter <> invalid then position = changes.chapter.startPositionSeconds
@@ -211,14 +205,7 @@ sub onMediaOptionsApplyTimerFire()
     end if
     if changes.subtitleStreamIndex <> invalid then
         if commitLocalSubtitleSelection(request, changes.subtitleStreamIndex, subtitleTitle) then
-            m.videoPlayer.subtitleTrack = subtitleTrack
-            if changes.subtitleStreamIndex = SubtitleSelection.None then
-                setSubtitleCaptionMode("Off")
-                m.streamOptions.activeSubtitleDeliveryMethod = "none"
-            else
-                setSubtitleCaptionMode("On")
-                m.streamOptions.activeSubtitleDeliveryMethod = "external"
-            end if
+            m.subtitlePlayback.commitTrack(subtitleTrack)
             m.log.activity("Selected subtitles " + ActivityLog.Quote(subtitleTitle, "Off"))
         end if
     end if

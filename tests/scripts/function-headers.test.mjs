@@ -157,21 +157,21 @@ test('ignores commented declarations and anonymous callbacks', () => {
 test('includes untracked production files and excludes tests and generated output', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'starfin-headers-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const directory of ['components/nested', 'source', 'tests', 'build', 'out']) {
+  for (const directory of ['components/nested', 'source', 'features/subtitles/playback-helpers', 'tests', 'build', 'out']) {
     fs.mkdirSync(path.join(root, directory), { recursive: true });
   }
-  for (const file of ['components/nested/Example.bs', 'source/helper.brs', 'tests/Example.spec.bs', 'build/output.brs', 'out/output.brs']) {
+  for (const file of ['components/nested/Example.bs', 'source/helper.brs', 'features/subtitles/playback-helpers/Captions.bs', 'tests/Example.spec.bs', 'build/output.brs', 'out/output.brs']) {
     fs.writeFileSync(path.join(root, file), 'sub missing()\nend sub');
   }
   const result = checkProductionHeaders(root);
-  assert.equal(result.files, 2);
-  assert.deepEqual(result.diagnostics.map(item => item.file), ['components/nested/Example.bs', 'source/helper.brs']);
+  assert.equal(result.files, 3);
+  assert.deepEqual(result.diagnostics.map(item => item.file), ['components/nested/Example.bs', 'source/helper.brs', 'features/subtitles/playback-helpers/Captions.bs']);
 });
 
 test('CLI returns failure for violations even when run from another directory', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'starfin-header-cli-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const directory of ['components', 'source', 'scripts']) fs.mkdirSync(path.join(root, directory));
+  for (const directory of ['components', 'source', 'features', 'scripts']) fs.mkdirSync(path.join(root, directory));
   for (const file of ['function-headers.mjs', 'verify-function-headers.mjs']) {
     fs.copyFileSync(new URL(`../../scripts/${file}`, import.meta.url), path.join(root, 'scripts', file));
   }

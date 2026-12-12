@@ -1,28 +1,52 @@
-import "pkg:/source/settings/AccountSubtitles.bs"
+import "pkg:/source/settings/SettingsList.bs"
+import "pkg:/source/ui/Remote.bs"
+import "pkg:/source/subtitles/SubtitleBurnIn.bs"
+import "pkg:/source/subtitles/AccountSubtitles.bs"
 import "pkg:/source/ui/SpinnerControl.bs"
 import "pkg:/source/ui/AnimationControl.bs"
 import "pkg:/source/settings/SettingsNavigation.bs"
 
 '-------------------------------------------------------------------------------
-' initAccountSubtitleReferences
+' init
 '-------------------------------------------------------------------------------
-sub initAccountSubtitleReferences(panel as object)
+sub init()
+    initReferences()
+    subtitleModeTitles = []
+    for each option in AccountSubtitles.Modes()
+        subtitleModeTitles.Push(option.title)
+    end for
+    SettingsList.SetTitles(m.accountUi.modes, subtitleModeTitles)
+    SettingsList.SetTitles(m.accountUi.burnIn, ["During transcoding", "Prefer external subtitles", "Always burn in"])
+    initHandlers()
+    onAccountSubtitleState()
+    onAccountLanguageOptionsChanged()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
     m.accountUi = {
-        modes: panel.findNode("accountSubtitleModes"), modeCard: panel.findNode("accountSubtitleModeCard")
-        currentLanguage: panel.findNode("accountSubtitleCurrentLanguage")
-        language: panel.findNode("accountSubtitleLanguage")
-        retry: panel.findNode("accountSubtitleRetry"), languages: panel.findNode("accountSubtitleLanguages")
-        picker: panel.findNode("accountSubtitlePicker"), editor: panel.findNode("accountSubtitleEditor")
-        fields: panel.findNode("accountSubtitleFields"), failure: panel.findNode("accountSubtitleFailure")
-        spinner: panel.findNode("accountSubtitleSpinner"), state: invalid
-        pages: { localPage: panel.findNode("subtitleLocalPage"), accountPage: panel.findNode("subtitleAccountPage"), up: panel.findNode("subtitlePageUp"), down: panel.findNode("subtitlePageDown"), number: panel.findNode("subtitlePageNumber"), fade: panel.findNode("subtitlePageFade"), index: SettingsNavigation.SubtitlePage.Account }
+        burnIn: m.top.findNode("subtitleBurnInOptions"), burnInCard: m.top.findNode("subtitleBurnInCard")
+        modes: m.top.findNode("accountSubtitleModes"), modeCard: m.top.findNode("accountSubtitleModeCard")
+        currentLanguage: m.top.findNode("accountSubtitleCurrentLanguage")
+        language: m.top.findNode("accountSubtitleLanguage")
+        retry: m.top.findNode("accountSubtitleRetry"), languages: m.top.findNode("accountSubtitleLanguages")
+        picker: m.top.findNode("accountSubtitlePicker"), editor: m.top.findNode("accountSubtitleEditor")
+        fields: m.top.findNode("accountSubtitleFields"), failure: m.top.findNode("accountSubtitleFailure")
+        spinner: m.top.findNode("accountSubtitleSpinner"), state: invalid
+        pages: { localPage: m.top.findNode("subtitleLocalPage"), accountPage: m.top.findNode("subtitleAccountPage"), up: m.top.findNode("subtitlePageUp"), down: m.top.findNode("subtitlePageDown"), number: m.top.findNode("subtitlePageNumber"), fade: m.top.findNode("subtitlePageFade"), index: AccountSubtitles.Page.Account }
     }
 end sub
 
 '-------------------------------------------------------------------------------
-' initAccountSubtitleHandlers
+' initHandlers
 '-------------------------------------------------------------------------------
-sub initAccountSubtitleHandlers()
+sub initHandlers()
+    m.accountUi.burnIn.observeField("itemSelected", "onSubtitleBurnInSelected")
+    m.accountUi.burnIn.observeField("itemFocused", "onSubtitleBurnInFocused")
+    m.top.observeField("accountSubtitleState", "onAccountSubtitleState")
+    m.top.observeField("accountSubtitleLanguageOptions", "onAccountLanguageOptionsChanged")
     m.accountUi.modes.observeField("itemSelected", "onAccountModeSelected")
     m.accountUi.modes.observeField("itemFocused", "onAccountModeFocused")
     m.accountUi.language.observeField("buttonSelected", "onAccountLanguageOpen")
@@ -36,7 +60,6 @@ end sub
 sub onAccountSubtitleState()
     state = m.top.accountSubtitleState
     m.accountUi.state = state
-    if m.categoryPanels[SettingsNavigation.Category.Subtitles] = invalid then return
     if state = invalid then return
     ownedLoadingFocus = m.accountUi.spinner.hasFocus()
     updateSubtitleBusyIndicator()
@@ -44,12 +67,11 @@ sub onAccountSubtitleState()
     m.accountUi.failure.visible = state.status = AccountSubtitles.Status.Failed
     updateAccountSelections()
     if state.status = AccountSubtitles.Status.Idle then
-        m.focusState.returnFocus = invalid
         m.accountUi.picker.visible = false
         m.accountUi.editor.visible = true
     end if
-    if ownedLoadingFocus and m.accountUi.pages.index = SettingsNavigation.SubtitlePage.Account and m.focusState.categoryIndex = SettingsNavigation.Category.Subtitles then
-        if state.status = AccountSubtitles.Status.Ready or state.status = AccountSubtitles.Status.Failed then focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.Mode)
+    if ownedLoadingFocus and m.accountUi.pages.index = AccountSubtitles.Page.Account and m.top.visible then
+        if state.status = AccountSubtitles.Status.Ready or state.status = AccountSubtitles.Status.Failed then focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
     end if
     updateAccountModeDescription()
 end sub
@@ -58,14 +80,13 @@ end sub
 ' onAccountLanguageOptionsChanged
 '-------------------------------------------------------------------------------
 sub onAccountLanguageOptionsChanged()
-    if m.categoryPanels[SettingsNavigation.Category.Subtitles] = invalid then return
     titles = []
     options = m.top.accountSubtitleLanguageOptions
     if options = invalid then options = []
     for each language in options
         titles.Push(language.title)
     end for
-    setOptionTitles(m.accountUi.languages, titles)
+    SettingsList.SetTitles(m.accountUi.languages, titles)
     updateAccountSelections()
 end sub
 
@@ -98,29 +119,27 @@ end sub
 function focusAccountSubtitleControl(index as integer) as boolean
     state = m.accountUi.state
     if state <> invalid and state.status = AccountSubtitles.Status.Saving then return false
-    if index < SettingsNavigation.SubtitleControl.Mode or index > SettingsNavigation.SubtitleControl.BurnIn then return false
-    controls = [m.accountUi.modes, m.accountUi.language, m.settingsControls.subtitleBurnInOptions]
-    if index <> SettingsNavigation.SubtitleControl.BurnIn then
+    if index < AccountSubtitles.Control.Mode or index > AccountSubtitles.Control.BurnIn then return false
+    controls = [m.accountUi.modes, m.accountUi.language, m.accountUi.burnIn]
+    if index <> AccountSubtitles.Control.BurnIn then
         if state = invalid then return false
         if state.status = AccountSubtitles.Status.Failed then
-            if index <> SettingsNavigation.SubtitleControl.Mode then return false
-            controls[SettingsNavigation.SubtitleControl.Mode] = m.accountUi.retry
+            if index <> AccountSubtitles.Control.Mode then return false
+            controls[AccountSubtitles.Control.Mode] = m.accountUi.retry
         else if state.status <> AccountSubtitles.Status.Ready then
-            m.focusState.controlIndex = SettingsNavigation.SubtitleControl.Mode
-            showSubtitlePage(SettingsNavigation.SubtitlePage.Account)
+            showSubtitlePage(AccountSubtitles.Page.Account)
             m.accountUi.spinner.setFocus(true)
             return true
         end if
     end if
-    m.focusState.controlIndex = index
     for each button in [m.accountUi.language, m.accountUi.retry]
         button.hasFocusVisual = button.isSameNode(controls[index])
     end for
-    pageIndex = SettingsNavigation.SubtitlePage.Local
-    if index <> SettingsNavigation.SubtitleControl.BurnIn then pageIndex = SettingsNavigation.SubtitlePage.Account
+    pageIndex = AccountSubtitles.Page.Local
+    if index <> AccountSubtitles.Control.BurnIn then pageIndex = AccountSubtitles.Page.Account
     if m.accountUi.pages.index <> pageIndex then
-        if index = SettingsNavigation.SubtitleControl.BurnIn then m.settingsControls.subtitleBurnInOptions.jumpToItem = 0
-        if index = SettingsNavigation.SubtitleControl.Mode and state.status = AccountSubtitles.Status.Ready then m.accountUi.modes.jumpToItem = 0
+        if index = AccountSubtitles.Control.BurnIn then m.accountUi.burnIn.jumpToItem = 0
+        if index = AccountSubtitles.Control.Mode and state.status = AccountSubtitles.Status.Ready then m.accountUi.modes.jumpToItem = 0
     end if
     showSubtitlePage(pageIndex)
     controls[index].setFocus(true)
@@ -132,34 +151,31 @@ end function
 ' handleAccountSubtitleKey
 '-------------------------------------------------------------------------------
 function handleAccountSubtitleKey(key as string) as boolean
-    if m.categoryPanels[SettingsNavigation.Category.Subtitles] = invalid then return false
     state = m.accountUi.state
     if state = invalid then return false
-    if state.status = AccountSubtitles.Status.Saving then return true
     if m.accountUi.picker.visible then
         if key = Remote.Key.Back or key = Remote.Key.Left then closeAccountLanguagePicker()
         return true
     end if
-    if m.focusState.categoryIndex <> SettingsNavigation.Category.Subtitles then return false
-    if m.userCategoryList.isInFocusChain() or m.deviceCategoryList.isInFocusChain() then return false
+    if not m.top.isInFocusChain() then return false
     if key = Remote.Key.Left then
         for each button in [m.accountUi.language, m.accountUi.retry]
             button.hasFocusVisual = false
         end for
-        focusFirstField()
+        m.top.categoryFocusRequested = true
         updateAccountModeDescription()
         return true
     end if
     if key = Remote.Key.Down then
-        if m.accountUi.language.isInFocusChain() or m.accountUi.retry.isInFocusChain() or m.accountUi.spinner.hasFocus() then return focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.BurnIn)
-        if m.accountUi.modes.isInFocusChain() and m.accountUi.modes.itemFocused = AccountSubtitles.Modes().Count() - 1 then return focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.Language)
+        if m.accountUi.language.isInFocusChain() or m.accountUi.retry.isInFocusChain() or m.accountUi.spinner.hasFocus() then return focusAccountSubtitleControl(AccountSubtitles.Control.BurnIn)
+        if m.accountUi.modes.isInFocusChain() and m.accountUi.modes.itemFocused = AccountSubtitles.Modes().Count() - 1 then return focusAccountSubtitleControl(AccountSubtitles.Control.Language)
         return true
     end if
     if key = Remote.Key.Up then
-        if m.accountUi.language.isInFocusChain() then return focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.Mode)
-        if m.settingsControls.subtitleBurnInOptions.isInFocusChain() and m.settingsControls.subtitleBurnInOptions.itemFocused = 0 then
-            if state.status = AccountSubtitles.Status.Ready then return focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.Language)
-            return focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.Mode)
+        if m.accountUi.language.isInFocusChain() then return focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
+        if m.accountUi.burnIn.isInFocusChain() and m.accountUi.burnIn.itemFocused = 0 then
+            if state.status = AccountSubtitles.Status.Ready then return focusAccountSubtitleControl(AccountSubtitles.Control.Language)
+            return focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
         end if
         return true
     end if
@@ -185,7 +201,6 @@ end sub
 ' updateAccountModeDescription
 '-------------------------------------------------------------------------------
 sub updateAccountModeDescription()
-    if m.categoryPanels[SettingsNavigation.Category.Subtitles] = invalid then return
     state = m.accountUi.state
     if state = invalid or state.pending = invalid then return
     index = m.accountUi.modes.checkedItem
@@ -216,7 +231,7 @@ end sub
 sub closeAccountLanguagePicker()
     m.accountUi.picker.visible = false
     m.accountUi.editor.visible = true
-    focusAccountSubtitleControl(SettingsNavigation.SubtitleControl.Language)
+    focusAccountSubtitleControl(AccountSubtitles.Control.Language)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -236,8 +251,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub onAccountRetry()
     m.accountUi.retry.hasFocusVisual = false
-    m.focusState.controlIndex = SettingsNavigation.SubtitleControl.Mode
-    showSubtitlePage(SettingsNavigation.SubtitlePage.Account)
+    showSubtitlePage(AccountSubtitles.Page.Account)
     m.accountUi.spinner.control = SpinnerControl.Command.Start
     m.accountUi.spinner.setFocus(true)
     m.top.accountSubtitleAction = { kind: AccountSubtitles.Action.Retry }
@@ -250,12 +264,12 @@ sub showSubtitlePage(index as integer)
     pages = m.accountUi.pages
     changed = pages.index <> index
     pages.index = index
-    pages.localPage.visible = index = SettingsNavigation.SubtitlePage.Local
-    pages.accountPage.visible = index = SettingsNavigation.SubtitlePage.Account
-    pages.up.visible = index = SettingsNavigation.SubtitlePage.Local
-    pages.down.visible = index = SettingsNavigation.SubtitlePage.Account
+    pages.localPage.visible = index = AccountSubtitles.Page.Local
+    pages.accountPage.visible = index = AccountSubtitles.Page.Account
+    pages.up.visible = index = AccountSubtitles.Page.Local
+    pages.down.visible = index = AccountSubtitles.Page.Account
     pages.number.text = "1 / 2"
-    if index = SettingsNavigation.SubtitlePage.Local then pages.number.text = "2 / 2"
+    if index = AccountSubtitles.Page.Local then pages.number.text = "2 / 2"
     if changed then
         pages.fade.control = AnimationControl.Command.Stop
         pages.fade.control = AnimationControl.Command.Start
@@ -269,8 +283,56 @@ end sub
 sub updateSubtitleBusyIndicator()
     state = m.accountUi.state
     command = SpinnerControl.Command.Stop
-    if state <> invalid and m.accountUi.pages.index = SettingsNavigation.SubtitlePage.Account then
+    if state <> invalid and m.accountUi.pages.index = AccountSubtitles.Page.Account then
         if state.status = AccountSubtitles.Status.Loading then command = SpinnerControl.Command.Start
     end if
     if m.accountUi.spinner.control <> command then m.accountUi.spinner.control = command
 end sub
+
+'-------------------------------------------------------------------------------
+' onSubtitleBurnInSelected
+'-------------------------------------------------------------------------------
+sub onSubtitleBurnInSelected()
+    selectedIndex = m.accountUi.burnIn.itemSelected
+    if selectedIndex < 0 then return
+    m.accountUi.burnIn.checkedItem = selectedIndex
+    m.top.burnInSelected = getSubtitleBurnInModeForIndex(selectedIndex)
+end sub
+
+'-------------------------------------------------------------------------------
+' onSubtitleBurnInFocused
+'-------------------------------------------------------------------------------
+sub onSubtitleBurnInFocused()
+    index = m.accountUi.burnIn.itemFocused
+    m.accountUi.burnInCard.description = getSubtitleBurnInDescription(index)
+end sub
+
+'-------------------------------------------------------------------------------
+' setSubtitleBurnInOption
+'-------------------------------------------------------------------------------
+sub setSubtitleBurnInOption(value as dynamic)
+    selectedIndex = 0
+    if value = SubtitleBurnIn.Mode.PreferExternal then selectedIndex = 1
+    if value = SubtitleBurnIn.Mode.Always then selectedIndex = 2
+    m.accountUi.burnIn.checkedItem = selectedIndex
+    m.accountUi.burnIn.jumpToItem = selectedIndex
+    m.accountUi.burnInCard.description = getSubtitleBurnInDescription(selectedIndex)
+end sub
+
+'-------------------------------------------------------------------------------
+' getSubtitleBurnInModeForIndex
+'-------------------------------------------------------------------------------
+function getSubtitleBurnInModeForIndex(index as integer) as string
+    if index = 1 then return SubtitleBurnIn.Mode.PreferExternal
+    if index = 2 then return SubtitleBurnIn.Mode.Always
+    return SubtitleBurnIn.Mode.DuringTranscoding
+end function
+
+'-------------------------------------------------------------------------------
+' getSubtitleBurnInDescription
+'-------------------------------------------------------------------------------
+function getSubtitleBurnInDescription(index as integer) as string
+    if index = 1 then return "Uses Roku-native external subtitles whenever supported, including during transcoding. This reduces server processing and preserves video quality, but subtitle timing may be less reliable on some media."
+    if index = 2 then return "Always burns the selected subtitle into the video. This provides the most reliable synchronization but disables Direct Play and requires additional server processing."
+    return "Burns subtitles into the video when Jellyfin is already transcoding. Uses external subtitles during Direct Play. This is the recommended balance of subtitle synchronization, video quality, and server usage."
+end function

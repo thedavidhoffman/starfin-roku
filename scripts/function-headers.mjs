@@ -59,6 +59,6 @@ export function checkProductionHeaders(root) {
       }
     }
   }
-  for (const directory of ['components', 'source']) visit(path.join(root, directory));
+  for (const directory of ['components', 'source', 'features']) visit(path.join(root, directory));
   return { files, functions, diagnostics };
 }

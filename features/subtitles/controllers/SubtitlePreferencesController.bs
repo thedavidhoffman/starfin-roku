@@ -1,0 +1,116 @@
+import "pkg:/source/subtitles/AccountSubtitles.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+
+class SubtitlePreferencesController
+    context as object
+    active = true
+    status = AccountSubtitles.Status.Idle
+    requestId = 0
+    task as dynamic
+    original as dynamic
+    pending as dynamic
+    languages as dynamic
+
+    '---------------------------------------------------------------------------
+    ' new
+    '---------------------------------------------------------------------------
+    sub new(context as object)
+        m.context = context
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' changes
+    '---------------------------------------------------------------------------
+    function changes() as object
+        if m.original = invalid or m.pending = invalid then return {}
+        return AccountSubtitles.Changes(m.original, m.pending)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' edit
+    '---------------------------------------------------------------------------
+    function edit(action as object) as boolean
+        if m.status <> AccountSubtitles.Status.Ready then return false
+        if action.kind = AccountSubtitles.Action.Mode then
+            if not AccountSubtitles.IsMode(action.value) then return false
+            m.pending.mode = action.value
+        else if action.kind = AccountSubtitles.Action.Language then
+            m.pending.language = action.value
+        else
+            return false
+        end if
+        return true
+    end function
+
+    '---------------------------------------------------------------------------
+    ' startRequest
+    '---------------------------------------------------------------------------
+    sub startRequest(command as string, responseHandler as string)
+        m.requestId++
+        request = {
+            command: command, requestId: m.requestId
+            server: m.context.server, token: m.context.token, userId: m.context.userId
+        }
+        m.status = AccountSubtitles.Status.Loading
+        if command = AccountSubtitles.Command.Save then
+            request.changes = m.changes()
+            m.status = AccountSubtitles.Status.Saving
+        end if
+        m.task = CreateObject("roSGNode", "AccountSubtitleTask")
+        m.task.request = request
+        m.task.observeFieldScoped("response", responseHandler)
+        m.task.control = TaskControl.Command.Run
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' accept
+    '---------------------------------------------------------------------------
+    function accept(event as object) as dynamic
+        if not m.active or m.task = invalid then return invalid
+        if not event.getRoSGNode().isSameNode(m.task) then return invalid
+        response = event.getData()
+        if response = invalid then return invalid
+        if response.requestId <> m.requestId or response.server <> m.context.server or response.userId <> m.context.userId then return invalid
+        m.task.unobserveFieldScoped("response")
+        m.task = invalid
+        return response
+    end function
+
+    '---------------------------------------------------------------------------
+    ' completeLoad
+    '---------------------------------------------------------------------------
+    sub completeLoad(response as object)
+        if response.ok <> true then
+            m.status = AccountSubtitles.Status.Failed
+            return
+        end if
+        m.original = AccountSubtitles.Snapshot(response.configuration)
+        m.pending = AccountSubtitles.Snapshot(response.configuration)
+        m.languages = AccountSubtitles.Languages(response.cultures, m.original.language)
+        m.status = AccountSubtitles.Status.Ready
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' completeSave
+    '---------------------------------------------------------------------------
+    sub completeSave(response as object)
+        if response.ok = true then
+            m.original = AccountSubtitles.Snapshot(response.configuration)
+            m.pending = AccountSubtitles.Snapshot(response.configuration)
+        end if
+        m.status = AccountSubtitles.Status.Ready
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' deactivate
+    '---------------------------------------------------------------------------
+    sub deactivate()
+        m.active = false
+        m.context = invalid
+        if m.task <> invalid then
+            m.task.unobserveFieldScoped("response")
+            m.task.control = TaskControl.Command.Stop
+            m.task = invalid
+        end if
+    end sub
+end class

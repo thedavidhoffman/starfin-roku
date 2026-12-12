@@ -7,7 +7,29 @@ saving pending choices when Settings closes; see [account subtitle settings](acc
 The local per-account subtitle burn-in preference is independent. Starfin does not
 report subtitle indices for per-title persistence.
 
+## Code ownership
+
+The feature lives in `features/subtitles/`. SubtitleSelection owns intent, stream choices,
+and source-index validation. SubtitleBurnIn supplies burn-in policy, SubtitleProfiles
+supplies Roku device capabilities, and SubtitlePlayback builds external track descriptors.
+The task negotiates audio, subtitles, and the media source together.
+
+On-demand and Live TV each bind a SubtitlePlaybackController to their own Video
+node. It prepares content and applies a pending selection when Roku publishes
+available tracks or playback enters Playing. A restart can reuse an already
+published track list. Once applied, the selection is consumed so later state
+changes leave the viewer's choice intact. Teardown restores the prior caption
+mode. VideoPlayer checks local switching
+eligibility alongside other pending media options before committing any change.
+A restart commits the newly negotiated selection when its response is accepted.
+
 ## Selection and delivery
+
+External subtitle tracks require a nonnegative Jellyfin stream index. An unindexed
+stream is omitted from the Roku track list, so explicit Off stays off even when
+that stream has a delivery URL. Both players select a Roku track by its complete
+delivery URL, including the query and fragment, and retain any Roku prefix when
+assigning the track name.
 
 Playback requests retain subtitleStreamIndex as user intent: absent or -2 is
 automatic, -1 is explicit Off, and a nonnegative index is a manual track.

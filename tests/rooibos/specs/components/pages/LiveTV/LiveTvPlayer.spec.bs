@@ -8,6 +8,7 @@ namespace tests
 
         protected override function beforeEach()
             m.node.videoPlayer = { state: "none", control: "", position: 0, globalCaptionMode: "On" }
+            m.node.subtitlePlayback.video = m.node.videoPlayer
             m.node.tasks.playbackInfo = { request: invalid, response: invalid, control: "" }
             m.reporter = CreateObject("roSGNode", "LiveTvPlaystateReporterStub")
             m.reporter.reports = []
@@ -41,6 +42,45 @@ namespace tests
             m.assertEqual(report.playSessionId, "session")
             m.assertEqual(report.liveStreamId, "tuner")
             m.assertFalse(report.canSeek)
+        end function
+
+        @it("selects an external caption when Roku publishes the negotiated live track")
+        function _()
+            m.node.videoPlayer.globalCaptionMode = "Off"
+            m.startChannel(0, 3600)
+            m.acceptStream({ deliveryUrl: "http://server/live.vtt" })
+            m.assertEqual(m.node.videoPlayer.globalCaptionMode, "Off")
+
+            m.node.videoPlayer.availableSubtitleTracks = [{ TrackName: "http://server/live.vtt" }]
+            'bs:disable-next-line 1140
+            onAvailableSubtitleTracksChanged()
+
+            m.assertEqual(m.node.videoPlayer.subtitleTrack, "http://server/live.vtt")
+            m.assertEqual(m.node.videoPlayer.globalCaptionMode, "On")
+        end function
+
+        @it("restores the original Roku caption mode when the channel closes")
+        function _()
+            m.startChannel(0, 3600)
+            m.acceptStream()
+            m.assertEqual(m.node.videoPlayer.globalCaptionMode, "Off")
+
+            m.top.callFunc("stopForRemoval")
+
+            m.assertEqual(m.node.videoPlayer.globalCaptionMode, "On")
+        end function
+
+        @it("selects an already available live subtitle when playback begins")
+        function _()
+            m.node.videoPlayer.globalCaptionMode = "Off"
+            m.startChannel(0, 3600)
+            m.node.videoPlayer.availableSubtitleTracks = [{ TrackName: "<dev_3_0>http://server/live.vtt" }]
+            m.acceptStream({ deliveryUrl: "http://server/live.vtt" })
+
+            m.setPlaying(10)
+
+            m.assertEqual(m.node.videoPlayer.subtitleTrack, "<dev_3_0>http://server/live.vtt")
+            m.assertEqual(m.node.videoPlayer.globalCaptionMode, "On")
         end function
 
         @it("rejects a stale playback negotiation response")
@@ -299,13 +339,14 @@ namespace tests
             }
         end sub
 
-        private sub acceptStream()
+        private sub acceptStream(subtitleTrack = invalid as dynamic)
             m.node.tasks.playbackInfo.response = {
                 ok: true
                 requestId: m.node.tasks.playbackInfo.request.requestId
                 playSessionId: "session"
                 liveStreamId: "tuner"
                 playMethod: "Transcode"
+                externalSubtitleTrack: subtitleTrack
                 streamUrl: "http://server/stream"
                 streamFormat: "hls"
             }

@@ -1,18 +1,24 @@
 import "pkg:/source/Format.bs"
 import "pkg:/source/String.bs"
-import "pkg:/source/playback/SubtitleSelection.bs"
+import "pkg:/source/subtitles/SubtitleSelection.bs"
 import "pkg:/source/Url.bs"
 
 namespace SubtitlePlayback
+
+    enum Delivery
+        External = "external"
+        Encode = "encode"
+        None = "none"
+    end enum
 
     '---------------------------------------------------------------------------
     ' SubtitlePlayback.NormalizeDeliveryMethod
     '---------------------------------------------------------------------------
     function NormalizeDeliveryMethod(value as dynamic) as string
-        method = LCase(Strings.ToString(value, "none"))
-        if method = "external" then return "external"
-        if method = "encode" then return "encode"
-        return "none"
+        method = LCase(Strings.ToString(value, Delivery.None))
+        if method = Delivery.External then return Delivery.External
+        if method = Delivery.Encode then return Delivery.Encode
+        return Delivery.None
     end function
 
     '---------------------------------------------------------------------------
@@ -21,7 +27,7 @@ namespace SubtitlePlayback
     function RequiresRestart(currentDeliveryMethod as dynamic, targetDeliveryMethod as dynamic) as boolean
         currentMethod = SubtitlePlayback.NormalizeDeliveryMethod(currentDeliveryMethod)
         targetMethod = SubtitlePlayback.NormalizeDeliveryMethod(targetDeliveryMethod)
-        return currentMethod <> "external" or targetMethod <> "external"
+        return currentMethod <> Delivery.External or targetMethod <> Delivery.External
     end function
 
     '---------------------------------------------------------------------------
@@ -30,7 +36,7 @@ namespace SubtitlePlayback
     function BuildExternalTrack(playbackInfo as dynamic, streamIndex as integer, server as string) as dynamic
         stream = SubtitlePlayback.__GetSelectedStream(playbackInfo, streamIndex)
         if stream = invalid then return invalid
-        if LCase(Strings.ToString(stream.DeliveryMethod)) <> "external" then return invalid
+        if LCase(Strings.ToString(stream.DeliveryMethod)) <> Delivery.External then return invalid
 
         deliveryUrl = Url.Resolve(server, stream.DeliveryUrl)
         if deliveryUrl = "" then return invalid
@@ -68,7 +74,7 @@ namespace SubtitlePlayback
     ' SubtitlePlayback.FindExternalTrack
     '---------------------------------------------------------------------------
     function FindExternalTrack(tracks as dynamic, streamIndex as integer) as dynamic
-        if tracks = invalid then return invalid
+        if tracks = invalid or streamIndex < 0 then return invalid
         for each track in tracks
             if track <> invalid and Number.ToInteger(track.index, SubtitleSelection.None) = streamIndex then return track
         end for
@@ -90,10 +96,14 @@ namespace SubtitlePlayback
     function FindAvailableTrackName(availableTracks as dynamic, deliveryUrl as string) as string
         if availableTracks = invalid or deliveryUrl = "" then return ""
 
+        ' Roku can prepend track metadata to the negotiated URL.
+        trackUrlPattern = CreateObject("roRegex", "https?://.*$", "i")
         for each availableTrack in availableTracks
             if availableTrack = invalid then continue for
             trackName = Strings.ToString(availableTrack.TrackName)
-            if Instr(1, trackName, deliveryUrl) > 0 then return trackName
+            if trackName = deliveryUrl then return trackName
+            match = trackUrlPattern.Match(trackName)
+            if match.Count() > 0 and match[0] = deliveryUrl then return trackName
         end for
 
         return ""
@@ -103,6 +113,7 @@ namespace SubtitlePlayback
     ' SubtitlePlayback.__GetSelectedStream
     '---------------------------------------------------------------------------
     function __GetSelectedStream(playbackInfo as dynamic, streamIndex as integer) as dynamic
+        if streamIndex < 0 then return invalid
         if playbackInfo = invalid or playbackInfo.MediaSources = invalid or playbackInfo.MediaSources.Count() = 0 then return invalid
         mediaSource = playbackInfo.MediaSources[0]
         if mediaSource = invalid or mediaSource.MediaStreams = invalid then return invalid

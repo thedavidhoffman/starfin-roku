@@ -198,6 +198,14 @@ not reliably available to the screenshot API. State checkpoints remain attached
 to the report as structured metadata, and every playback case uses failure-safe
 cleanup.
 
+The external subtitle playback test uses the Jellyfin library copy of
+`The Super Mario Galaxy Movie` with embedded English and Canadian French tracks.
+It sets Prefer external subtitles, launches the movie by deep link, and uses the
+playback toolbar to switch English → Canadian French → Off. It checks the native
+Video node's selected track URL and caption mode, then restores the account's
+burn-in preference and the movie's watch history. Run this workflow with
+`npm run automation:test -- --grep "Starfin external subtitle playback"`.
+
 Release Date browsing preserves normal server-backed pagination by requesting
 `PremiereDate,ProductionYear,SortName` from Jellyfin. The additional fields give
 the API a production-year fallback and deterministic title tie-breaker without

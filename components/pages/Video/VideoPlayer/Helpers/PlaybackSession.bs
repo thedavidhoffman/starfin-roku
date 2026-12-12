@@ -258,18 +258,7 @@ function buildVideoContent(response as object, request as object, item as dynami
     content.title = VideoPlayerMetadata.GetItemTitle(item)
     content.PlayStart = startPositionSeconds
 
-    m.streamOptions.pendingExternalSubtitleUrl = ""
-    m.streamOptions.activeSubtitleDeliveryMethod = SubtitlePlayback.NormalizeDeliveryMethod(response.subtitleDeliveryMethod)
-    m.streamOptions.externalSubtitleTracks = response.externalSubtitleTracks
-    if m.streamOptions.externalSubtitleTracks = invalid then m.streamOptions.externalSubtitleTracks = []
-    rokuSubtitleTracks = []
-    for each externalTrack in m.streamOptions.externalSubtitleTracks
-        rokuSubtitleTracks.Push(externalTrack.track)
-    end for
-    if rokuSubtitleTracks.Count() > 0 then content.SubtitleTracks = rokuSubtitleTracks
-    if response.externalSubtitleTrack <> invalid then
-        m.streamOptions.pendingExternalSubtitleUrl = response.externalSubtitleTrack.deliveryUrl
-    end if
+    m.subtitlePlayback.prepare(content, response)
     m.log.write("Subtitle content resolvedIndex=" + Strings.ToString(response.subtitleStreamIndex) + " externalTrackAttached=" + boolToText(response.externalSubtitleTrack <> invalid))
 
     return content
@@ -315,12 +304,6 @@ end sub
 sub startVideoContent(content as object, response as object, startPositionSeconds as integer)
     logPlaybackContentAssignment(response, startPositionSeconds)
     applyDirectPlayAudioPreference(response)
-    ' Content assignment can select subtitles synchronously and consume the pending URL.
-    ' Decide from the resolved response before that callback can enable captions.
-    if response.externalSubtitleTrack = invalid then
-        setSubtitleCaptionMode("Off")
-        m.videoPlayer.subtitleTrack = ""
-    end if
     m.videoPlayer.content = content
     m.top.setFocus(true)
     updateBufferingSpinner(VideoPlayerState.Value.Buffering)
@@ -347,43 +330,12 @@ end sub
 ' onAvailableSubtitleTracksChanged
 '-------------------------------------------------------------------------------
 sub onAvailableSubtitleTracksChanged()
-    deliveryUrl = m.streamOptions.pendingExternalSubtitleUrl
-    if deliveryUrl = "" then return
-
-    trackName = SubtitlePlayback.FindAvailableTrackName(m.videoPlayer.availableSubtitleTracks, deliveryUrl)
-    if trackName = "" then return
-
-    m.streamOptions.pendingExternalSubtitleUrl = ""
-    setSubtitleCaptionMode("On")
-    m.videoPlayer.subtitleTrack = trackName
-    m.log.write("External subtitle track selected resolvedIndex=" + Strings.ToString(m.activePlayback.subtitleStreamIndex))
-end sub
-
-'-------------------------------------------------------------------------------
-' setSubtitleCaptionMode
-'-------------------------------------------------------------------------------
-sub setSubtitleCaptionMode(captionMode as string)
-    if m.streamOptions.captionModeCaptured <> true then
-        m.streamOptions.originalCaptionMode = m.videoPlayer.globalCaptionMode
-        m.streamOptions.captionModeCaptured = true
+    if m.subtitlePlayback.tracksChanged() then
+        m.log.write("External subtitle track selected resolvedIndex=" + Strings.ToString(m.activePlayback.subtitleStreamIndex))
     end if
-    m.videoPlayer.globalCaptionMode = captionMode
 end sub
 
-'-------------------------------------------------------------------------------
-' cleanupSubtitlePlayback
-'-------------------------------------------------------------------------------
-sub cleanupSubtitlePlayback()
-    m.videoPlayer.subtitleTrack = ""
-    m.streamOptions.pendingExternalSubtitleUrl = ""
-    m.streamOptions.externalSubtitleTracks = []
-    m.streamOptions.activeSubtitleDeliveryMethod = "none"
-    if m.streamOptions.captionModeCaptured = true then
-        m.videoPlayer.globalCaptionMode = m.streamOptions.originalCaptionMode
-    end if
-    m.streamOptions.captionModeCaptured = false
-    m.streamOptions.originalCaptionMode = invalid
-end sub
+
 
 '-------------------------------------------------------------------------------
 ' onPlaystateTimerFire

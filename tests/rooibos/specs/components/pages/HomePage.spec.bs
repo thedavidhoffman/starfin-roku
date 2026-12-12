@@ -59,6 +59,19 @@ namespace tests
         end sub
 
         protected override function afterEach()
+            if m.focusTimer <> invalid then
+                m.focusTimer.control = "stop"
+                m.focusTimer.unobserveFieldScoped("fire")
+                m.top.removeChild(m.focusTimer)
+                m.focusTimer = invalid
+                m.shelfExpectation = invalid
+                getGlobalAa().Delete("homeShelfFocusSuite")
+            end if
+            if m.remotePlayShelf <> invalid then
+                m.top.removeChild(m.remotePlayShelf)
+                m.node.homeState.shelfNodes = []
+                m.remotePlayShelf = invalid
+            end if
             m.node.homeState.layout.loading = true
             m.node.watchingController.callFunc("resetSession", invalid)
             'bs:disable-next-line 1140
@@ -2741,6 +2754,7 @@ namespace tests
             m.assertInvalid(content.getChild(0).tracksPlaybackProgress)
         end function
 
+        @async(10000)
         @it("restores the selected video by identity after Home shelves rebuild")
         function _()
             m.node.homeState.rowOrder = ["libraries", "continueWatching"]
@@ -2749,6 +2763,13 @@ namespace tests
             addRow("continueWatching", "Continue Watching", [{ Id: "home-1", Type: "Video" }, item])
             'bs:disable-next-line 1140
             renderRows()
+            shelf = m.node.homeState.shelfNodes[0]
+            shelf.callFunc("activate", item.Id)
+            m.waitForShelfItem(shelf, item.Id, true, m.reorderSelectedShelf)
+        end function
+
+        private sub reorderSelectedShelf()
+            item = m.shelfExpectation.shelf.callFunc("getFocusedItem")
             'bs:disable-next-line 1140
             selectHomeItem(item)
             m.focusTestSurface = CreateObject("roSGNode", "Group")
@@ -2768,10 +2789,9 @@ namespace tests
 
             m.assertEqual(m.node.homeState.focusedShelfIndex, 1)
             shelf = m.node.homeState.shelfNodes[1]
-            m.assertTrue(shelf.isInFocusChain())
-            m.assertEqual(shelf.findNode("items").jumpToRowItem, [0, 0])
             m.assertInvalid(m.top.selectedHomeMediaVideo)
-        end function
+            m.waitForShelfItem(shelf, item.Id, true, m.done)
+        end sub
 
         @it("falls back to an available shelf if the originating row disappears")
         function _()
@@ -2923,33 +2943,64 @@ namespace tests
             m.node.homeState.shelfNodes = []
         end function
 
+        @async(10000)
         @it("restores the exact Home shelf item after Play")
         function _()
-            shelf = m.createRemotePlayShelf()
+            m.remotePlayShelf = m.createRemotePlayShelf()
+            m.waitForShelfItem(m.remotePlayShelf, "second", true, m.playSecondShelfItem)
+        end function
 
+        private sub playSecondShelfItem()
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("play", true))
             m.assertEqual(m.top.playbackSelected.itemId, "second")
             m.assertEqual(m.node.homeState.focus.returnTarget, { rowKey: "movies", itemId: "second" })
-            ' Playback owns focus before the background shelf can change selection.
             m.focusTestSurface = CreateObject("roSGNode", "Group")
+            m.focusTestSurface.focusable = true
             m.top.getScene().appendChild(m.focusTestSurface)
             m.top.callFunc("deactivate")
             m.focusTestSurface.setFocus(true)
-            shelf.findNode("items").jumpToRowItem = [0, 0]
+            ' A remounted shelf starts on its first card while playback owns focus.
+            m.top.removeChild(m.remotePlayShelf)
+            m.remotePlayShelf = m.appendRemotePlayShelf()
+            m.top.visible = true
+            m.assertTrue(m.focusTestSurface.isInFocusChain())
             m.assertEqual(m.node.homeState.focus.returnTarget, { rowKey: "movies", itemId: "second" })
 
-            m.top.visible = true
             m.top.callFunc("focusHome")
+            m.waitForShelfItem(m.remotePlayShelf, "second", true, m.done)
+        end sub
 
-            m.assertEqual(shelf.findNode("items").rowItemFocused, [0, 1])
-            m.assertEqual(shelf.callFunc("getFocusedItem").Id, "second")
-            m.assertTrue(shelf.isInFocusChain())
-            m.top.removeChild(shelf)
-            m.node.homeState.shelfNodes = []
-        end function
+        private sub waitForShelfItem(shelf as object, itemId as string, hasFocus as boolean, onReady as dynamic)
+            m.shelfExpectation = { shelf: shelf, itemId: itemId, hasFocus: hasFocus }
+            m.onShelfItemReady = onReady
+            if m.focusTimer = invalid then
+                getGlobalAa().homeShelfFocusSuite = m
+                m.focusTimer = m.top.createChild("Timer")
+                m.focusTimer.duration = 0.05
+                m.focusTimer.repeat = true
+                m.focusTimer.observeFieldScoped("fire", "tests_OnHomeShelfFocusTimer")
+            end if
+            m.focusTimer.control = "start"
+        end sub
+
+        sub checkShelfItemFocus()
+            expected = m.shelfExpectation
+            item = expected.shelf.callFunc("getFocusedItem")
+            if item = invalid or item.Id <> expected.itemId then return
+            if expected.shelf.isInFocusChain() <> expected.hasFocus then return
+            m.focusTimer.control = "stop"
+            m.onShelfItemReady()
+        end sub
 
         private function createRemotePlayShelf() as object
+            shelf = m.appendRemotePlayShelf()
+            shelf.callFunc("activate", "second")
+            m.top.playbackSelected = invalid
+            return shelf
+        end function
+
+        private function appendRemotePlayShelf() as object
             shelf = CreateObject("roSGNode", "HomeShelf")
             row = CreateObject("roSGNode", "ContentNode")
             row.addFields({ rowKey: "movies" })
@@ -2960,8 +3011,6 @@ namespace tests
             m.node.homeState.shelfNodes = [shelf]
             m.node.homeState.focusedShelfIndex = 0
             m.node.homeState.shelfPositions = []
-            shelf.callFunc("activate", "second")
-            m.top.playbackSelected = invalid
             return shelf
         end function
 
@@ -4097,5 +4146,10 @@ namespace tests
         end function
 
     end class
+
+    sub OnHomeShelfFocusTimer()
+        suite = getGlobalAa().homeShelfFocusSuite
+        if suite <> invalid then suite.checkShelfItemFocus()
+    end sub
 
 end namespace

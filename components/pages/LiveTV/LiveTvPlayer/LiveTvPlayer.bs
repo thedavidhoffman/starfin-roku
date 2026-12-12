@@ -1,3 +1,4 @@
+import "pkg:/components/subtitles/controllers/SubtitlePlaybackController.bs"
 import "pkg:/source/playback/ActivePlayback.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/playback/MediaControl.bs"
@@ -8,7 +9,6 @@ import "pkg:/source/playback/Playstate.bs"
 import "pkg:/source/ui/Remote.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/ui/Spinner.bs"
-import "pkg:/source/playback/SubtitlePlayback.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/ui/TimerControl.bs"
 import "pkg:/source/playback/VideoPlayerState.bs"
@@ -41,6 +41,7 @@ end sub
 sub initReferences()
     m.log = new Logger("LiveTvPlayer", m.global.logService)
     m.videoPlayer = m.top.findNode("videoPlayer")
+    m.subtitlePlayback = new SubtitlePlaybackController(m.videoPlayer)
     m.controls = m.top.findNode("playbackControls")
     m.presentation = {
         background: m.top.findNode("videoBackground")
@@ -60,7 +61,6 @@ sub initReferences()
         paused: false
         pauseAfterReconnect: false
     }
-    m.captions = { pendingUrl: "", originalMode: invalid }
     m.recovery = {
         bufferTimer: m.top.findNode("recoveryBufferTimer")
         stableTimer: m.top.findNode("recoveryStableTimer")
@@ -146,7 +146,7 @@ sub onPlaybackInfoResponse()
     content = JellyfinAuth.CreateContent(request.server, response.streamUrl, request.token, request.userId)
     content.streamFormat = response.streamFormat
     content.title = getLiveTvTitle(item)
-    configureSubtitles(content, response)
+    m.subtitlePlayback.prepare(content, response)
     startLiveAiring(request, item)
     m.videoPlayer.content = content
     m.playback.phase = LiveTvSession.Phase.Active
@@ -164,6 +164,7 @@ sub onVideoStateChanged()
     updateRecoveryTimers(state)
     m.controls.isPlaying = state = VideoPlayerState.Value.Playing or state = VideoPlayerState.Value.Buffering
     if state = VideoPlayerState.Value.Playing then
+        onAvailableSubtitleTracksChanged()
         m.presentation.startupTitle.visible = false
         if not m.top.ready then m.top.ready = true
         wasPaused = m.playback.paused
@@ -188,44 +189,14 @@ sub onVideoStateChanged()
     end if
 end sub
 
-'-------------------------------------------------------------------------------
-' configureSubtitles
-'-------------------------------------------------------------------------------
-sub configureSubtitles(content as object, response as object)
-    tracks = []
-    if response.externalSubtitleTracks <> invalid then
-        for each track in response.externalSubtitleTracks
-            tracks.Push(track.track)
-        end for
-    end if
-    if tracks.Count() > 0 then content.SubtitleTracks = tracks
-    if response.externalSubtitleTrack <> invalid then
-        m.captions.pendingUrl = response.externalSubtitleTrack.deliveryUrl
-    else
-        setCaptionMode("Off")
-        m.videoPlayer.subtitleTrack = ""
-    end if
-end sub
 
 '-------------------------------------------------------------------------------
 ' onAvailableSubtitleTracksChanged
 '-------------------------------------------------------------------------------
 sub onAvailableSubtitleTracksChanged()
-    if m.captions.pendingUrl = "" then return
-    trackName = SubtitlePlayback.FindAvailableTrackName(m.videoPlayer.availableSubtitleTracks, m.captions.pendingUrl)
-    if trackName = "" then return
-    m.captions.pendingUrl = ""
-    setCaptionMode("On")
-    m.videoPlayer.subtitleTrack = trackName
+    m.subtitlePlayback.tracksChanged()
 end sub
 
-'-------------------------------------------------------------------------------
-' setCaptionMode
-'-------------------------------------------------------------------------------
-sub setCaptionMode(mode as string)
-    if m.captions.originalMode = invalid then m.captions.originalMode = m.videoPlayer.globalCaptionMode
-    m.videoPlayer.globalCaptionMode = mode
-end sub
 
 '-------------------------------------------------------------------------------
 ' reportPlaystateUpdate
@@ -273,12 +244,7 @@ sub stopForRemoval()
     m.playback.accepted = invalid
     m.playback.pending = invalid
     m.playback.paused = false
-    m.captions.pendingUrl = ""
-    m.videoPlayer.subtitleTrack = ""
-    if m.captions.originalMode <> invalid then
-        m.videoPlayer.globalCaptionMode = m.captions.originalMode
-        m.captions.originalMode = invalid
-    end if
+    m.subtitlePlayback.release()
     m.presentation.startupTitle.visible = false
     hideControls()
     m.videoPlayer.control = MediaControl.Command.Stop

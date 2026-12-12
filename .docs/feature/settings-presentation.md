@@ -11,9 +11,9 @@ SettingsDialog assigns the account key, then explicitly loads and applies the fu
 local settings snapshot once before opening. Content initialization does not read
 settings from the registry.
 
-Other panels are layout-only components created when their category first becomes
-displayed, including through category-list focus. SettingsContent owns one creation
-path for references, card layout, option content, saved values and control observers.
+Other panels are created when their category first becomes
+displayed, including through category-list focus. SettingsContent owns panel creation and card layout. SettingsSubtitlesPanel owns
+its option content and control observers.
 Visited panels remain attached until the dialog closes; switching categories does
 not recreate controls or discard edits. There is no background preloading or cache
 across dialog sessions.
@@ -21,8 +21,8 @@ across dialog sessions.
 The full edited snapshot remains independent of panel creation, so closing without
 visiting every category preserves unvisited preferences. Subtitle state and language
 options received before first visiting Subtitles are retained on SettingsContent and
-applied when its panel is created. SettingsDialog retains subtitle requests and the
-existing save/failure workflow.
+applied when its panel is created. SubtitlePreferencesController owns account requests, and
+SettingsDialog coordinates save-on-close and failure decisions.
 
 This removes hidden category construction and duplicate settings loading from the
 launch path. The first visit to another category incurs its construction cost;

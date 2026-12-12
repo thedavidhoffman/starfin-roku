@@ -1,0 +1,99 @@
+import "pkg:/source/subtitles/SubtitlePlayback.bs"
+import "pkg:/source/subtitles/SubtitleSelection.bs"
+
+class SubtitlePlaybackController
+    video as object
+    pendingUrl = ""
+    tracks = []
+    deliveryMethod = SubtitlePlayback.Delivery.None
+    captured = false
+    originalMode as dynamic
+
+    '---------------------------------------------------------------------------
+    ' new
+    '---------------------------------------------------------------------------
+    sub new(video as object)
+        m.video = video
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' prepare
+    '---------------------------------------------------------------------------
+    sub prepare(content as object, response as object)
+        m.pendingUrl = ""
+        m.deliveryMethod = SubtitlePlayback.NormalizeDeliveryMethod(response.subtitleDeliveryMethod)
+        m.tracks = response.externalSubtitleTracks
+        if m.tracks = invalid then m.tracks = []
+        descriptors = []
+        for each external in m.tracks
+            descriptors.Push(external.track)
+        end for
+        if descriptors.Count() > 0 then content.SubtitleTracks = descriptors
+        if response.externalSubtitleTrack <> invalid then
+            m.pendingUrl = response.externalSubtitleTrack.deliveryUrl
+        else
+            m.selectTrack("")
+        end if
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' tracksChanged
+    '---------------------------------------------------------------------------
+    function tracksChanged() as boolean
+        if m.pendingUrl = "" then return false
+        track = SubtitlePlayback.FindAvailableTrackName(m.video.availableSubtitleTracks, m.pendingUrl)
+        if track = "" then return false
+        m.selectTrack(track)
+        return true
+    end function
+
+    '---------------------------------------------------------------------------
+    ' localTrack
+    '---------------------------------------------------------------------------
+    function localTrack(streamIndex as integer) as dynamic
+        if streamIndex = SubtitleSelection.None then
+            if m.deliveryMethod = SubtitlePlayback.Delivery.Encode then return invalid
+            return ""
+        end if
+        if SubtitlePlayback.RequiresRestart(m.deliveryMethod, SubtitlePlayback.Delivery.External) then return invalid
+        external = SubtitlePlayback.FindExternalTrack(m.tracks, streamIndex)
+        if external = invalid then return invalid
+        track = SubtitlePlayback.FindAvailableTrackName(m.video.availableSubtitleTracks, external.deliveryUrl)
+        if track = "" then return invalid
+        return track
+    end function
+
+    '---------------------------------------------------------------------------
+    ' selectTrack
+    '---------------------------------------------------------------------------
+    sub selectTrack(track as string)
+        m.pendingUrl = ""
+        if not m.captured then
+            m.originalMode = m.video.globalCaptionMode
+            m.captured = true
+        end if
+        m.video.globalCaptionMode = (track = "") ? "Off" : "On"
+        m.video.subtitleTrack = track
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' commitTrack
+    '---------------------------------------------------------------------------
+    sub commitTrack(track as string)
+        m.selectTrack(track)
+        m.deliveryMethod = (track = "") ? SubtitlePlayback.Delivery.None : SubtitlePlayback.Delivery.External
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' release
+    '---------------------------------------------------------------------------
+    sub release()
+        m.pendingUrl = ""
+        m.tracks = []
+        m.deliveryMethod = SubtitlePlayback.Delivery.None
+        m.video.subtitleTrack = ""
+        if m.captured then m.video.globalCaptionMode = m.originalMode
+        m.captured = false
+        m.originalMode = invalid
+    end sub
+end class

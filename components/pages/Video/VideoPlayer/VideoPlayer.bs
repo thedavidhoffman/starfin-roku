@@ -1,3 +1,4 @@
+import "pkg:/components/subtitles/controllers/SubtitlePlaybackController.bs"
 import "pkg:/source/ui/Remote.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/diagnostics/ActivityLog.bs"
@@ -18,9 +19,8 @@ import "pkg:/source/playback/PlaybackMode.bs"
 import "pkg:/source/playback/PlaybackAction.bs"
 import "pkg:/source/ui/TimerControl.bs"
 import "pkg:/source/playback/VideoPlayerState.bs"
-import "pkg:/source/playback/SubtitlePlayback.bs"
-import "pkg:/source/playback/SubtitleSelection.bs"
-import "pkg:/source/playback/SubtitleBurnIn.bs"
+import "pkg:/source/subtitles/SubtitleSelection.bs"
+import "pkg:/source/subtitles/SubtitleBurnIn.bs"
 import "pkg:/source/DateTime.bs"
 import "pkg:/source/media-presentation/MediaMetadataFormatting.bs"
 import "pkg:/source/media-options/MediaOptions.bs"
@@ -62,6 +62,7 @@ end sub
 sub initReferences()
     m.log = new Logger("VideoPlayer", m.global.logService)
     m.videoPlayer = m.top.findNode("videoPlayer")
+    m.subtitlePlayback = new SubtitlePlaybackController(m.videoPlayer)
     m.playbackControls = m.top.findNode("playbackControls")
     m.clock = m.top.findNode("clock")
     m.castGradient = m.top.findNode("castGradient")
@@ -136,11 +137,6 @@ sub initReferences()
     m.streamOptions = {
         subtitleStreams: []
         audioStreams: []
-        pendingExternalSubtitleUrl: ""
-        externalSubtitleTracks: []
-        activeSubtitleDeliveryMethod: "none"
-        captionModeCaptured: false
-        originalCaptionMode: invalid
     }
 
     m.seek = {
@@ -249,6 +245,8 @@ sub onVideoStateChanged()
         if beginEpisodeQueueFinishResolution() then return
         finishCompletedPlayback()
     else if state = VideoPlayerState.Value.Playing then
+        ' A restart can reuse Roku's available track list without another field notification.
+        onAvailableSubtitleTracksChanged()
         finishStartupArtwork()
         m.top.ready = true
         if m.mediaOptions.session <> invalid then m.videoPlayer.control = MediaControl.Command.Pause
@@ -363,7 +361,7 @@ sub stopPlayback(preserveRecovery = false as boolean)
     cancelPlaybackActionCompletion()
     reportPlaystateStop()
     cleanupTrickplayPreload()
-    cleanupSubtitlePlayback()
+    m.subtitlePlayback.release()
     m.videoPlayer.control = MediaControl.Command.Stop
     if preserveRecovery <> true then resetMediaSegments()
     if preserveRecovery <> true then hidePlaybackIntroPresentation()

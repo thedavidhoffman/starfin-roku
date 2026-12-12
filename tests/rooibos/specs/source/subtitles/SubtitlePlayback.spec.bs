@@ -92,6 +92,34 @@ namespace tests
             m.assertInvalid(SubtitlePlayback.BuildExternalTrack(playbackInfo, 4, "https://media.test"))
         end function
 
+        @it("keeps Off when an external subtitle has no index")
+        function _()
+            playbackInfo = m.makePlaybackInfo("/unindexed.srt")
+            playbackInfo.MediaSources[0].MediaStreams[0].Delete("Index")
+
+            m.assertInvalid(SubtitlePlayback.BuildExternalTrack(playbackInfo, -1, "https://media.test"))
+            m.assertEqual(SubtitlePlayback.GetDeliveryMethod(playbackInfo, -1), "")
+        end function
+
+        @it("omits unindexed external tracks while retaining stream zero")
+        function _()
+            playbackInfo = m.makePlaybackInfo("/unindexed.srt")
+            streams = playbackInfo.MediaSources[0].MediaStreams
+            streams[0].Delete("Index")
+            streams.Push({ Type: "Subtitle", Index: 0, DeliveryMethod: "External", DeliveryUrl: "/indexed.srt" })
+
+            tracks = SubtitlePlayback.BuildExternalTracks(playbackInfo, "https://media.test")
+
+            m.assertEqual(tracks.Count(), 1)
+            m.assertEqual(tracks[0].index, 0)
+            m.assertEqual(tracks[0].track.TrackName, "https://media.test/indexed.srt")
+        end function
+
+        @it("rejects Off when looking up an unindexed track descriptor")
+        function _()
+            m.assertInvalid(SubtitlePlayback.FindExternalTrack([{ deliveryUrl: "/unindexed.srt" }], -1))
+        end function
+
         @it("preserves each supplied URL when building the subtitle track list")
         function _()
             playbackInfo = m.makePlaybackInfo("/sub.srt?ApiKey=server-token#first")
@@ -110,6 +138,22 @@ namespace tests
             tracks = [{ TrackName: "#EXT-X-MEDIA:" + subtitleUrl }]
             m.assertEqual(SubtitlePlayback.FindAvailableTrackName(tracks, subtitleUrl), tracks[0].TrackName)
             m.assertEqual(SubtitlePlayback.FindAvailableTrackName(tracks, "missing"), "")
+        end function
+
+        @it("selects the complete delivery URL when a longer track URL comes first")
+        function _()
+            subtitleUrl = "https://media.test/sub.vtt?track=1"
+            tracks = [{ TrackName: "#EXT-X-MEDIA:" + subtitleUrl + "0" }, { TrackName: "#EXT-X-MEDIA:" + subtitleUrl }]
+
+            m.assertEqual(SubtitlePlayback.FindAvailableTrackName(tracks, subtitleUrl), tracks[1].TrackName)
+        end function
+
+        @it("ignores a requested URL embedded in another track's query")
+        function _()
+            subtitleUrl = "https://media.test/sub.vtt"
+            tracks = [{ TrackName: "https://media.test/other.vtt?next=" + subtitleUrl }]
+
+            m.assertEqual(SubtitlePlayback.FindAvailableTrackName(tracks, subtitleUrl), "")
         end function
 
         @it("restarts when switching across encoded and external delivery (case 1)")
