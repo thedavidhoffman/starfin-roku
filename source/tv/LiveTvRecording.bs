@@ -1,8 +1,13 @@
+import "pkg:/source/Number.bs"
+
 namespace LiveTvRecording
+
+    const RequestTimeoutMs = 10000
 
     enum Command
         List = "list"
-        Toggle = "toggle"
+        Record = "record"
+        Cancel = "cancel"
         Stop = "stop"
     end enum
 
@@ -12,5 +17,25 @@ namespace LiveTvRecording
         ConflictedOk = "ConflictedOk"
         ConflictedNotOk = "ConflictedNotOk"
     end enum
+
+    '---------------------------------------------------------------------------
+    ' LiveTvRecording.AvailableCommand
+    '---------------------------------------------------------------------------
+    function AvailableCommand(timer as dynamic, airingStart as integer, airingEnd as integer, now as integer) as string
+        if timer = invalid then
+            if airingEnd > now then return Command.Record
+            return ""
+        end if
+        if timer.id = "" then return ""
+        if timer.inProgress = true then return Command.Stop
+        if airingEnd <= now then return ""
+
+        timerStart = airingStart
+        if timer.startTime <> invalid and timer.startTime > 0 then timerStart = timer.startTime
+        effectiveStart = timerStart - Number.ToInteger(timer.prePaddingSeconds)
+        ' Allow for a DELETE reaching the tuner after pre-padding starts.
+        if effectiveStart - now <= (RequestTimeoutMs \ 1000) then return Command.Stop
+        return Command.Cancel
+    end function
 
 end namespace

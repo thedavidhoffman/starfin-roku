@@ -20,16 +20,17 @@ namespace tests
 
         @it("creates one timer with Jellyfin defaults then refreshes its server ID")
         function _()
-            response = m.runRecordingRequest("toggle", "", false, [
-                m.timerSnapshot("")
+            response = m.runRecordingRequest("record", "", false, [
                 { ok: true, data: ParseJson("{""ProgramId"":""Program-1"",""ServiceName"":""DVR"",""PrePaddingSeconds"":120}") }
+                m.timerSnapshot("")
                 { ok: true, status: 204 }
                 m.timerSnapshot("New")
             ])
 
             calls = getGlobalAa().recordingHttpCalls
             m.assertEqual(calls.Count(), 4)
-            m.assertEqual(calls[1].url, "http://test.invalid/LiveTv/Timers/Defaults?ProgramId=Program-1")
+            m.assertEqual(calls[0].url, "http://test.invalid/LiveTv/Timers/Defaults?ProgramId=Program-1")
+            m.assertEqual(calls[1].url, "http://test.invalid/LiveTv/Timers")
             m.assertEqual(calls[2].method, "POST")
             m.assertEqual(calls[2].url, "http://test.invalid/LiveTv/Timers")
             m.assertTrue(Instr(1, calls[2].body, Chr(34) + "PrePaddingSeconds" + Chr(34)) > 0)
@@ -39,7 +40,7 @@ namespace tests
 
         @it("cancels a scheduled airing by timer ID")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", false, [
+            response = m.runRecordingRequest("cancel", "timer-1", false, [
                 m.timerSnapshot("New")
                 { ok: true, status: 204 }
                 m.timerSnapshot("")
@@ -52,33 +53,49 @@ namespace tests
             m.assertInvalid(response.timers["program-1"])
         end function
 
-        @it("requires confirmation when a scheduled timer has started before its airing")
+        @it("rejects cancellation when a scheduled timer has started before its airing")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", false, [m.timerSnapshot("InProgress")])
+            response = m.runRecordingRequest("cancel", "timer-1", false, [m.timerSnapshot("InProgress")])
 
-            m.assertTrue(response.confirmStop)
+            m.assertTrue(response.optionsChanged)
             m.assertTrue(response.timers["program-1"].inProgress)
             m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
         end function
 
-        @it("requires confirmation when the airing has begun but Jellyfin still reports a scheduled timer")
+        @it("rejects cancellation when the airing has begun but Jellyfin still reports a scheduled timer")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", true, [m.timerSnapshot("New")])
+            response = m.runRecordingRequest("cancel", "timer-1", true, [m.timerSnapshot("New")])
 
-            m.assertTrue(response.confirmStop)
+            m.assertTrue(response.optionsChanged)
             m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
         end function
 
-        @it("requires confirmation when a delete could reach Jellyfin after pre-padding starts")
+        @it("rejects cancellation exactly ten seconds before pre-padding starts")
         function _()
+            now = 1792000060
+            m.stubCall(DateTime.NowSeconds, now)
             timerRead = m.timerSnapshot("New")
-            timerRead.data.Items[1].StartDate = DateTime.SecondsToIso(DateTime.NowSeconds() + 120)
-            timerRead.data.Items[1].PrePaddingSeconds = 115
+            timerRead.data.Items[1].StartDate = DateTime.SecondsToIso(now + 120)
+            timerRead.data.Items[1].PrePaddingSeconds = 110
 
-            response = m.runRecordingRequest("toggle", "timer-1", false, [timerRead])
+            response = m.runRecordingRequest("cancel", "timer-1", false, [timerRead])
 
-            m.assertTrue(response.confirmStop)
+            m.assertTrue(response.optionsChanged)
             m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
+        end function
+
+        @it("allows cancellation eleven seconds before pre-padding starts")
+        function _()
+            now = 1792000000
+            m.stubCall(DateTime.NowSeconds, now)
+            timerRead = m.timerSnapshot("New")
+            timerRead.data.Items[1].StartDate = DateTime.SecondsToIso(now + 120)
+            timerRead.data.Items[1].PrePaddingSeconds = 109
+
+            response = m.runRecordingRequest("cancel", "timer-1", false, [timerRead, { ok: true }, m.timerSnapshot("")])
+
+            m.assertTrue(response.ok)
+            m.assertEqual(getGlobalAa().recordingHttpCalls[1].method, "DELETE")
         end function
 
         @it("stops the confirmed in-progress airing")
@@ -94,19 +111,75 @@ namespace tests
             m.assertInvalid(response.timers["program-1"])
         end function
 
-        @it("keeps a timer scheduled by another client after the Record menu opened")
+        @it("stops a confirmed active recording after its listing ends")
         function _()
-            response = m.runRecordingRequest("toggle", "", false, [m.timerSnapshot("New")])
+            response = m.runRecordingRequest("stop", "timer-1", true, [
+                m.timerSnapshot("InProgress"), { ok: true }, m.timerSnapshot("")
+            ], -1)
 
             m.assertTrue(response.ok)
+            m.assertEqual(getGlobalAa().recordingHttpCalls[1].method, "DELETE")
+        end function
+
+        @it("keeps a timer another client scheduled during the recording defaults read")
+        function _()
+            response = m.runRecordingRequest("record", "", false, [{ ok: true, data: {} }, m.timerSnapshot("New")])
+
+            m.assertTrue(response.ok)
+            m.assertTrue(response.optionsChanged)
             m.assertEqual(response.timers["program-1"].id, "timer-1")
+            calls = getGlobalAa().recordingHttpCalls
+            m.assertEqual(calls.Count(), 2)
+            m.assertEqual(calls[1].method, "GET")
+            m.assertEqual(calls[1].url, "http://test.invalid/LiveTv/Timers")
+        end function
+
+        @it("leaves an ended airing alone when Jellyfin no longer reports it in progress")
+        function _()
+            response = m.runRecordingRequest("stop", "timer-1", true, [m.timerSnapshot("New")], -1)
+
+            m.assertTrue(response.optionsChanged)
             m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
             m.assertEqual(getGlobalAa().recordingHttpCalls[0].method, "GET")
         end function
 
+        @it("skips the POST when the airing ends during the defaults read")
+        function _()
+            getGlobalAa().recordingTestTime = 1792000000
+            m.stubCall(DateTime.NowSeconds, function()
+                return getGlobalAa().recordingTestTime
+            end function)
+
+            response = m.runRecordingRequest("record", "", true, [
+                { ok: true, data: {}, completedAt: 1792000002 }, m.timerSnapshot("")
+            ], 1)
+
+            m.assertTrue(response.optionsChanged)
+            calls = getGlobalAa().recordingHttpCalls
+            m.assertEqual(calls.Count(), 2)
+            m.assertEqual(calls[1].method, "GET")
+        end function
+
+        @it("leaves a replacement timer alone when Cancel was selected for the old timer")
+        function _()
+            response = m.runRecordingRequest("cancel", "old-timer", false, [m.timerSnapshot("New")])
+
+            m.assertTrue(response.optionsChanged)
+            m.assertEqual(response.timers["program-1"].id, "timer-1")
+            m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
+        end function
+
+        @it("rejects Stop when the timer is now only scheduled")
+        function _()
+            response = m.runRecordingRequest("stop", "timer-1", false, [m.timerSnapshot("New")])
+
+            m.assertTrue(response.optionsChanged)
+            m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
+        end function
+
         @it("reconciles a timed-out cancel without retrying the write")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", false, [
+            response = m.runRecordingRequest("cancel", "timer-1", false, [
                 m.timerSnapshot("New")
                 { ok: false, failureKind: "timeout" }
                 m.timerSnapshot("")
@@ -121,7 +194,7 @@ namespace tests
 
         @it("retries a failed refresh without replaying the acknowledged write")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", false, [
+            response = m.runRecordingRequest("cancel", "timer-1", false, [
                 m.timerSnapshot("New")
                 { ok: true, status: 204 }
                 { ok: false, status: 503 }
@@ -139,7 +212,7 @@ namespace tests
 
         @it("removes an acknowledged cancellation from the snapshot if both reads fail")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", false, [
+            response = m.runRecordingRequest("cancel", "timer-1", false, [
                 m.timerSnapshot("New")
                 { ok: true, status: 204 }
                 { ok: false, status: 503 }
@@ -153,7 +226,7 @@ namespace tests
 
         @it("reports session expiry during the read after an acknowledged write")
         function _()
-            response = m.runRecordingRequest("toggle", "timer-1", false, [
+            response = m.runRecordingRequest("cancel", "timer-1", false, [
                 m.timerSnapshot("New")
                 { ok: true, status: 204 }
                 { ok: false, status: 401, authExpired: true }
@@ -166,9 +239,9 @@ namespace tests
 
         @it("retains an acknowledged creation while its timer ID is unavailable")
         function _()
-            response = m.runRecordingRequest("toggle", "", false, [
-                m.timerSnapshot("")
+            response = m.runRecordingRequest("record", "", false, [
                 { ok: true, data: { ServiceName: "DVR" } }
+                m.timerSnapshot("")
                 { ok: true, status: 204 }
                 { ok: false, status: 503 }
                 { ok: false, status: 503 }
@@ -179,22 +252,32 @@ namespace tests
             m.assertEqual(response.timers["program-1"].id, "")
         end function
 
+        @it("does not start a recording when the defaults request fails")
+        function _()
+            response = m.runRecordingRequest("record", "", false, [{ ok: false, status: 503 }])
+
+            m.assertFalse(response.ok)
+            m.assertEqual(response.status, 503)
+            m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
+            m.assertEqual(getGlobalAa().recordingHttpCalls[0].method, "GET")
+        end function
+
         @it("does not attempt a write after Jellyfin refuses the timer read")
         function _()
-            response = m.runRecordingRequest("toggle", "", false, [{ ok: false, status: 403 }])
+            response = m.runRecordingRequest("record", "", false, [{ ok: true, data: {} }, { ok: false, status: 403 }])
 
             m.assertFalse(response.ok)
             m.assertEqual(response.status, 403)
-            m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 1)
+            m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 2)
         end function
 
-        private function runRecordingRequest(command as string, timerId as string, hasStarted as boolean, responses as object) as object
+        private function runRecordingRequest(command as string, timerId as string, hasStarted as boolean, responses as object, endsInSeconds = 3600 as integer) as object
             now = DateTime.NowSeconds()
             m.top.request = {
                 server: "http://test.invalid", token: "token", command: command
                 programId: "Program-1", timerId: timerId
                 startTime: hasStarted ? now - 60 : now + 1800
-                endTime: now + 3600
+                endTime: now + endsInSeconds
             }
             getGlobalAa().recordingHttpCalls = []
             getGlobalAa().recordingHttpResponses = responses
@@ -202,7 +285,9 @@ namespace tests
                 recordingHttpCalls = getGlobalAa().recordingHttpCalls
                 recordingHttpCall = { url: requestUrl, method: method, body: body }
                 recordingHttpCalls.Push(recordingHttpCall)
-                return getGlobalAa().recordingHttpResponses.Shift()
+                response = getGlobalAa().recordingHttpResponses.Shift()
+                if response?.completedAt <> invalid then getGlobalAa().recordingTestTime = response.completedAt
+                return response
             end function)
 
             'bs:disable-next-line 1140
@@ -217,6 +302,7 @@ namespace tests
         end function
 
         protected override function afterEach()
+            getGlobalAa().Delete("recordingTestTime")
             getGlobalAa().Delete("recordingHttpCalls")
             getGlobalAa().Delete("recordingHttpResponses")
         end function

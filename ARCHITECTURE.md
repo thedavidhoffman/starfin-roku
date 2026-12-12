@@ -421,8 +421,9 @@ guide owns the captured program for its options menu and dispatches Watch and
 channel favorites through the existing guide actions even while the timer
 list is unavailable.
 MainScene routes the program-actions dialog through OverlayHost using scalar
-guide and request IDs. The guide selects the recording action and retains any
-pending stop request. See
+guide and request IDs. The guide captures the offered recording command and timer ID. Only explicit dialog
+selection dispatches a write. The task rechecks the timer identity and the available
+command before creating, canceling, or stopping a recording. See
 [Live TV Guide](.docs/feature/live-tv-guide.md).
 
 Multi-version movies retain a `MovieVersions` context separately from their

@@ -26,82 +26,114 @@ namespace tests
             m.assertTrue(ticks[ticks.Count() - 2].label.visible)
         end function
 
-        @describe("channel card navigation")
+        @describe("schedule navigation")
 
-        @it("moves Left from the first visible listing to the rounded channel card")
+        @it("moves Left into the previous half-hour after paging forward")
         function _()
             m.loadChannels(1)
+            m.pressKey("fastforward")
             windowStart = m.node.cursor.windowStart
             m.top.callFunc("refreshSchedule", [0], [
-                { Id: "earlier", ChannelId: "channel-1", Name: "Earlier", guideStart: windowStart - 900, guideEnd: windowStart }
-                { Id: "current", ChannelId: "channel-1", Name: "Current", guideStart: windowStart, guideEnd: windowStart + 3600 }
+                { Id: "earlier", ChannelId: "channel-1", Name: "Earlier", guideStart: windowStart - 1800, guideEnd: windowStart - 900 }
+                { Id: "later", ChannelId: "channel-1", Name: "Later", guideStart: windowStart - 900, guideEnd: windowStart + 3600 }
             ])
+            m.top.callFunc("highlightAiring", 0, windowStart)
             m.top.setFocus(true)
-            row = m.visibleRow(0)
-            airing = m.top.selection
-            m.assertTrue(m.top.callFunc("hasFocusedAiring", airing))
 
             m.pressKey("left")
 
-            m.assertEqual(m.node.cursor.windowStart, windowStart)
-            m.assertEqual(m.top.selection.programId, "current")
-            m.assertFalse(m.top.callFunc("hasFocusedAiring", airing))
-            m.assertEqual(row.background.uri, "pkg:/images/media-actions/card-focused.9.png")
-            m.assertTrue(row.title.visible)
-            m.assertTrue(m.top.findNode("channelFocusBorder").visible)
-            m.assertEqual(row.focusedCell, -1)
+            m.assertEqual(m.node.cursor.windowStart, windowStart - 1800)
+            m.assertEqual(m.top.selection.programId, "earlier")
+            m.assertFalse(m.node.cursor.followsLiveTime)
+            m.assertTrue(m.top.hasFocus())
         end function
 
-        @it("keeps the channel column selected when moving down and activates only the channel")
+        @it("resumes live rollover when Left reveals the currently airing program")
         function _()
-            m.loadChannels(2)
-            m.top.activated = invalid
-            m.top.channelActivated = ""
-            m.top.setFocus(true)
+            slotStart = DateTime.LocalTimeBoundaryAtOrBefore(DateTime.NowSeconds(), 1800)
+            m.stubCall(DateTime.NowSeconds, slotStart + 600)
+            m.loadChannels(1)
+            m.top.callFunc("resume")
+            m.pressKey("right")
+            nextStart = slotStart + 1800
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "live", ChannelId: "channel-1", Name: "Live", guideStart: slotStart, guideEnd: nextStart }
+                { Id: "next", ChannelId: "channel-1", Name: "Next", guideStart: nextStart, guideEnd: nextStart + 1800 }
+            ])
+            m.top.callFunc("highlightAiring", 0, nextStart)
+
             m.pressKey("left")
-            m.pressKey("down")
 
-            m.pressKey("OK")
-
-            m.assertEqual(m.top.channelActivated, "channel-2")
-            m.assertInvalid(m.top.activated)
-            m.assertEqual(m.top.findNode("channelFocusBorder").translation, [0.0, 130.0])
+            m.assertEqual(m.top.selection.programId, "live")
+            m.assertEqual(m.top.selection.anchorTime, slotStart + 600)
+            m.assertEqual(m.node.liveUpdates.programEnd, nextStart)
+            m.stubCall(DateTime.NowSeconds, nextStart)
+            'bs:disable-next-line 1140
+            onLiveProgramTimer()
+            m.assertEqual(m.top.selection.programId, "next")
+            row = m.visibleRow(0)
+            m.assertTrue(row.tilesByCell[row.focusedCell.ToStr()].highlight.visible)
+            m.top.callFunc("suspend")
         end function
 
-        @it("returns to a listing with Right and routes OK to playback")
+        @it("keeps the earlier window after scrolling Left within the same live airing")
+        function _()
+            slotStart = DateTime.LocalTimeBoundaryAtOrBefore(DateTime.NowSeconds(), 1800)
+            m.stubCall(DateTime.NowSeconds, slotStart + 600)
+            m.loadChannels(1)
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "long-live", ChannelId: "channel-1", Name: "Live", guideStart: slotStart - 3600, guideEnd: slotStart + 3600 }
+            ])
+            m.top.callFunc("resume")
+
+            m.pressKey("left")
+
+            m.assertEqual(m.top.selection.programId, "long-live")
+            m.assertEqual(m.node.cursor.windowStart, slotStart - 1800)
+            m.assertFalse(m.node.cursor.followsLiveTime)
+            m.assertEqual(m.node.liveUpdates.programEnd, 0)
+            'bs:disable-next-line 1140
+            onLiveWindowTimer()
+            m.assertEqual(m.node.cursor.windowStart, slotStart - 1800)
+            m.top.callFunc("suspend")
+        end function
+
+        @it("keeps the first airing selected at the earliest guide boundary")
         function _()
             m.loadChannels(1)
-            m.top.activated = invalid
-            m.top.channelActivated = ""
+            m.pressKey("rewind")
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "first", ChannelId: "channel-1", Name: "First", guideStart: windowStart, guideEnd: windowStart + 3600 }
+            ])
+            m.top.callFunc("highlightAiring", 0, windowStart)
             m.top.setFocus(true)
-            m.pressKey("left")
 
-            m.pressKey("right")
+            m.pressKey("left")
             m.pressKey("OK")
 
-            m.assertFalse(m.top.findNode("channelFocusBorder").visible)
-            m.assertEqual(m.top.channelActivated, "")
-            m.assertEqual(m.top.activated.channelId, "channel-1")
+            m.assertEqual(m.node.cursor.windowStart, windowStart)
+            m.assertEqual(m.top.activated.programId, "first")
+            m.assertTrue(m.top.hasFocus())
         end function
+
+        @describe("channel favorites")
 
         @it("keeps the focused channel as Favorites First reorders the grid")
         function _()
             m.loadChannels(2)
             m.top.callFunc("applyBrowsePreferences", "all", true)
             m.top.setFocus(true)
-            m.pressKey("left")
             m.pressKey("down")
 
             m.top.content.getChild(1).guideIsFavorite = true
             m.top.callFunc("refreshFavorites", 1)
 
             m.assertEqual(m.top.selection.channelId, "channel-2")
-            m.assertTrue(m.top.findNode("channelFocusBorder").visible)
-            m.assertEqual(m.top.findNode("channelFocusBorder").translation, [0.0, 0.0])
             m.assertTrue(m.visibleRow(0).favoriteIcon.visible)
         end function
 
-        @it("moves to the next channel card when the focused favorite disappears")
+        @it("moves to the next channel when the focused favorite disappears")
         function _()
             m.loadChannels(3)
             for index = 0 to 2
@@ -109,30 +141,41 @@ namespace tests
             end for
             m.top.callFunc("applyBrowsePreferences", "favorites", false)
             m.top.setFocus(true)
-            m.pressKey("left")
             m.pressKey("down")
 
             m.top.content.getChild(1).guideIsFavorite = false
             m.top.callFunc("refreshFavorites", 1)
 
             m.assertEqual(m.top.selection.channelId, "channel-3")
-            m.assertTrue(m.top.findNode("channelFocusBorder").visible)
-            m.assertEqual(m.top.findNode("channelFocusBorder").translation, [0.0, 130.0])
         end function
 
-        @it("clears the channel focus border when the last favorite disappears")
+        @it("moves to the previous channel when the bottom favorite disappears")
+        function _()
+            m.loadChannels(3)
+            for channelIndex = 0 to 2
+                m.top.content.getChild(channelIndex).guideIsFavorite = true
+            end for
+            m.top.callFunc("applyBrowsePreferences", "favorites", false)
+            m.pressKey("down")
+            m.pressKey("down")
+
+            m.top.content.getChild(2).guideIsFavorite = false
+            m.top.callFunc("refreshFavorites", 2)
+
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+        end function
+
+        @it("clears the selection when the last favorite disappears")
         function _()
             m.loadChannels(1)
             m.top.content.getChild(0).guideIsFavorite = true
             m.top.callFunc("applyBrowsePreferences", "favorites", false)
             m.top.setFocus(true)
-            m.pressKey("left")
 
             m.top.content.getChild(0).guideIsFavorite = false
             m.top.callFunc("refreshFavorites", 0)
 
             m.assertInvalid(m.top.selection)
-            m.assertFalse(m.top.findNode("channelFocusBorder").visible)
         end function
 
         @describe("program options and recording markers")
@@ -181,10 +224,9 @@ namespace tests
             m.assertInvalid(m.top.optionsRequested)
         end function
 
-        @it("offers no program options on the channel card")
+        @it("offers no program options in a schedule gap")
         function _()
-            m.loadRecordingTile()
-            m.pressKey("left")
+            m.loadChannels(1)
             m.top.optionsRequested = invalid
 
             m.pressKey("options")

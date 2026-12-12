@@ -46,16 +46,6 @@ describe('Live TV guide playback', function () {
     assert.deepEqual(await value(environment, grid + '.translation'), [0, 503]);
     assert.deepEqual(await value(environment, guide + '.#browseButton.translation'), [1692, 499]);
 
-    const channelBorder = grid + '.#channelFocusBorder.visible';
-    for (let step = 0; step < 32 && !await value(environment, channelBorder); step++) {
-      await press(environment, 'Left');
-    }
-    assert.equal(await value(environment, channelBorder), true);
-    assert.equal(await value(environment, selectedChannel), channelId);
-    await press(environment, 'Right');
-    await waitFor(async () => (await value(environment, channelBorder)) === false,
-      'remote focus returned from the channel card to the listing');
-
     const player = '#playbackController.0';
     const playSession = player + '.#playbackInfoTask.response.playSessionId';
     const isPlaying = async () => (await value(environment, player + '.playRequest.itemId')) === channelId

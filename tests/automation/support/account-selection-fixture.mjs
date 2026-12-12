@@ -69,6 +69,9 @@ export async function startAccountSelectionFixture(rokuHost) {
       if (state.liveTv) body.Items.push({ Id: 'fixture-live-tv', Name: 'Live TV', Type: 'CollectionFolder', CollectionType: 'livetv' });
     } else if (state.liveTv && path === '/items' && query.get('includeitemtypes') === 'LiveTvChannel') {
       body = { Items: [state.liveTv.channel] };
+    } else if (state.liveTv && path === '/userfavoriteitems/fixture-channel' && req.method === 'POST') {
+      body = { IsFavorite: true };
+      state.liveTv.channel.UserData = body;
     } else if (state.liveTv && path === '/livetv/programs') {
       body = { Items: state.liveTv.programs };
     } else if (state.liveTv && path === '/livetv/programs/recommended') {

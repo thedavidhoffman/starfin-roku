@@ -10,8 +10,6 @@ import "pkg:/source/Json.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/String.bs"
 
-const RECORDING_REQUEST_TIMEOUT_MS = 10000
-
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
@@ -32,7 +30,7 @@ sub executeRequest()
 
     if request.command = LiveTvRecording.Command.List then
         m.top.response = loadRecordingTimers(request)
-    else if request.command = LiveTvRecording.Command.Toggle or request.command = LiveTvRecording.Command.Stop then
+    else if request.command = LiveTvRecording.Command.Record or request.command = LiveTvRecording.Command.Cancel or request.command = LiveTvRecording.Command.Stop then
         m.top.response = changeRecordingTimer(request)
     else
         m.top.response = { ok: false, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid recording command." }
@@ -75,32 +73,35 @@ function changeRecordingTimer(request as object) as object
     if Strings.ToString(request.programId) = "" or request.startTime = invalid or request.endTime = invalid or request.timerId = invalid then
         return { ok: false, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid recording airing." }
     end if
+    if request.command = LiveTvRecording.Command.Record then
+        defaults = sendTimerRequest(request, "/LiveTv/Timers/Defaults?ProgramId=" + Encode.Url(request.programId), "GET")
+        if defaults.ok <> true then return defaults
+        if not Arrays.IsAssocArray(defaults.data) then
+            return { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "The server returned invalid recording defaults." }
+        end if
+        payload = defaults.data
+        payload.ProgramId = request.programId
+        body = Json.Serialize(payload)
+    end if
+
+    ' Read timer state after preparing the payload so this is the last request before the write.
     snapshot = loadRecordingTimers(request)
     if snapshot.ok <> true then return snapshot
-
-    now = DateTime.NowSeconds()
-    if request.endTime <= now and request.command <> LiveTvRecording.Command.Stop then return snapshot
 
     programId = LCase(request.programId)
     timer = snapshot.timers[programId]
     actualTimerId = ""
     if timer <> invalid then actualTimerId = timer.id
-    ' If another client changed the timer, show its current state before accepting another toggle.
-    if actualTimerId <> request.timerId then return snapshot
+    available = LiveTvRecording.AvailableCommand(timer, request.startTime, request.endTime, DateTime.NowSeconds())
+    if actualTimerId <> request.timerId or available <> request.command then
+        snapshot.optionsChanged = true
+        return snapshot
+    end if
 
-    if timer <> invalid then
-        timerStart = timer.startTime
-        if timerStart <= 0 then timerStart = request.startTime
-        effectiveStart = timerStart - timer.prePaddingSeconds
-        ' A DELETE already in flight can arrive after the tuner starts recording.
-        if request.command = LiveTvRecording.Command.Toggle and (timer.inProgress or effectiveStart <= now + RECORDING_REQUEST_TIMEOUT_MS / 1000) then
-            snapshot.confirmStop = true
-            return snapshot
-        end if
-        writeResponse = sendTimerRequest(request, "/LiveTv/Timers/" + Encode.Url(timer.id), "DELETE")
+    if request.command = LiveTvRecording.Command.Record then
+        writeResponse = sendTimerRequest(request, "/LiveTv/Timers", "POST", body)
     else
-        if request.command = LiveTvRecording.Command.Stop then return snapshot
-        writeResponse = createRecordingTimer(request)
+        writeResponse = sendTimerRequest(request, "/LiveTv/Timers/" + Encode.Url(timer.id), "DELETE")
     end if
 
     return reconcileRecordingWrite(request, programId, timer <> invalid, snapshot.timers, writeResponse)
@@ -134,24 +135,8 @@ function reconcileRecordingWrite(request as object, programId as string, cancell
 end function
 
 '-------------------------------------------------------------------------------
-' createRecordingTimer
-'-------------------------------------------------------------------------------
-function createRecordingTimer(request as object) as object
-    defaults = sendTimerRequest(request, "/LiveTv/Timers/Defaults?ProgramId=" + Encode.Url(request.programId), "GET")
-    if defaults.ok <> true then return defaults
-    if not Arrays.IsAssocArray(defaults.data) then
-        return { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "The server returned invalid recording defaults." }
-    end if
-
-    payload = defaults.data
-    payload.ProgramId = request.programId
-    body = Json.Serialize(payload)
-    return sendTimerRequest(request, "/LiveTv/Timers", "POST", body)
-end function
-
-'-------------------------------------------------------------------------------
 ' sendTimerRequest
 '-------------------------------------------------------------------------------
 function sendTimerRequest(request as object, path as string, method as string, body = invalid as dynamic) as object
-    return HttpClient.Request(request.server + path, method, invalid, body, JellyfinAuth.BuildTokenHeaders(request.token), true, RECORDING_REQUEST_TIMEOUT_MS)
+    return HttpClient.Request(request.server + path, method, invalid, body, JellyfinAuth.BuildTokenHeaders(request.token), true, LiveTvRecording.RequestTimeoutMs)
 end function

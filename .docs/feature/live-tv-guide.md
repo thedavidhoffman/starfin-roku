@@ -6,12 +6,15 @@ to request descriptions alongside genre metadata. When a listing has no synopsis
 the description stays empty.
 
 The rounded channel cards use the channel's Jellyfin primary image as its logo
-when available and fall back to its number and name. From the first visible
-listing in a row, Left moves to the channel card and Right returns to the
-listings. A white border marks the focused card, and Up and Down move between
-channel cards. OK toggles that channel's favorite status. The heart updates
-after Jellyfin confirms the change. In Favorites, removing the focused channel
-moves focus to the next visible channel, or the previous one at the end.
+when available and fall back to its number and name. Focus stays in the listings.
+At the first visible listing, Left reveals the preceding half-hour on the same
+channel. When Left brings the currently airing program back into focus, the
+highlight and preview resume advancing with live TV. Scrolling Left within
+the same long airing keeps the earlier window in place. Future listings stay
+selected while browsing. At the earliest guide window, Left keeps the current selection.
+Use `*` on a program to favorite or unfavorite its channel. In Favorites,
+removing the selected channel selects the next visible channel, or the
+previous one at the end. Removing the only favorite leaves the guide empty.
 
 ## Program options and recordings
 
@@ -25,21 +28,21 @@ the menu still offers Watch and the channel favorite action. Opening it after
 a failed read retries in the background. Close and reopen the menu to use
 any recording options that become available.
 
-With Jellyfin's recording management permission, `*` on a scheduled airing
-cancels its recording directly. If the recording is underway or about to
-start, including its pre-padding, the same program menu shows **Watch**,
-**Stop recording**, and **Favorite channel** or **Unfavorite channel**, in
-that order. Watch gets initial focus. **Stop recording** stops only that
-airing, including when a series rule scheduled it. Back returns focus to the
-guide and leaves the recording running. Both favorite actions use an outline
-heart. A new recording on an airing already in progress captures the remainder
-of the broadcast.
+Pressing `*` opens the menu with **Watch** focused. A scheduled airing offers
+**Cancel recording**. An airing already recording or about to start, including
+pre-padding and the ten seconds before recording can begin, offers **Stop recording**.
+Stop stays available after the listing ends while Jellyfin reports an active
+recording, including post-padding. Moving focus or closing with Back leaves
+the recording alone. Choosing Watch or a channel favorite only performs that action.
 
-When `*` is checking whether a recording can be stopped, repeated presses on
-the same airing wait for that check. The result updates the timer state even if
-focus has moved, and the confirmation opens only while the same airing is
-focused. Watch and the favorite action remain available during ordinary timer
-refreshes. An expired Jellyfin session returns the viewer to sign-in.
+Selecting a recording action applies it to that airing, including a single airing
+scheduled by a series rule. The guide rechecks the timer with Jellyfin before
+writing. For Record, it loads the recording defaults first, then checks the timer
+and that the airing is still running or upcoming before submitting the request.
+If the timer was replaced, removed, or started recording while the menu
+was open, the guide updates its recording indicators and asks the viewer to
+reopen Options. A new recording on an airing already in progress captures the
+remainder of the broadcast. An expired Jellyfin session returns to sign-in.
 
 A red dot shows that Jellyfin has a recording timer for that airing. The dot
 starts at the tile's usual text inset and shifts the title and time to the
@@ -49,8 +52,8 @@ refreshes them after each change. Jellyfin's acknowledgment updates the dot
 even if the guide needs to retry reading the timer list. Recording changes
 resume once Jellyfin confirms the timer list. The time window and selection
 stay put. If the guide rolls over while `*` is held, releasing it leaves the
-new selection alone. Channel cards, schedule gaps, and ended programs have no
-recording action. OK continues to tune the channel.
+new selection alone. Schedule gaps have no recording action. OK continues to
+tune the channel.
 
 ## Watching while browsing
 

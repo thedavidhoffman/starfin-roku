@@ -1,5 +1,4 @@
 import "pkg:/source/tv/LiveTvRecording.bs"
-import "pkg:/source/tv/LiveTvGuideOptions.bs"
 
 '-------------------------------------------------------------------------------
 ' resetGuideRecording
@@ -19,7 +18,6 @@ end sub
 ' refreshGuideRecordings
 '-------------------------------------------------------------------------------
 sub refreshGuideRecordings()
-    if m.guideOptions.selection?.stopRequest <> invalid then return
     request = m.liveTvState.request
     permissions = request?.permissions
     if permissions?.canAccessLiveTv <> true and not m.recording.canManage then return
@@ -34,30 +32,17 @@ function hasConfirmedGuideTimers() as boolean
 end function
 
 '-------------------------------------------------------------------------------
-' hasPendingGuideTimerToggle
-'-------------------------------------------------------------------------------
-function hasPendingGuideTimerToggle(target as object) as boolean
-    request = m.recording.task?.request
-    if request = invalid or request.command <> LiveTvRecording.Command.Toggle or Strings.ToString(request.timerId) = "" then return false
-    selection = request.guideSelection
-    return selection <> invalid and selection.programId = target.programId and selection.channelId = target.channelId
-end function
-
-'-------------------------------------------------------------------------------
 ' requestGuideRecording
 '-------------------------------------------------------------------------------
-function requestGuideRecording(program as object, expectedTimerId as string, guideSelection as object) as boolean
+function requestGuideRecording(program as object, command as string, expectedTimerId as string) as boolean
     if not m.recording.active or not m.recording.canManage or not hasConfirmedGuideTimers() then return false
-    if program.guideEnd <= DateTime.NowSeconds() then return false
-
+    ' Revalidate the captured choice against the fresh server timer in the task.
     return startGuideRecordingTask({
-        command: LiveTvRecording.Command.Toggle
+        command: command
         programId: program.Id
-        programTitle: program.Name
         startTime: program.guideStart
         endTime: program.guideEnd
         timerId: expectedTimerId
-        guideSelection: guideSelection
     })
 end function
 
@@ -116,21 +101,7 @@ sub onGuideRecordingResponse(event as object)
 
     if response.ok <> true and request.command <> LiveTvRecording.Command.List then
         AppMessage.Show(RequestFailure.GetDisplayMessage(response, "Unable to update the recording."), "Live TV Recording")
-    else if response.ok = true and response.confirmStop = true and m.guideGrid.callFunc("hasFocusedAiring", request.guideSelection) then
-        selected = resolveGuideSelection(request.guideSelection)
-        if selected?.program = invalid then return
-        openGuideProgramActions(request.guideSelection, request.programTitle, selected.channel.guideIsFavorite, LiveTvGuideOptions.Action.StopRecording, request)
+    else if response.optionsChanged = true then
+        AppMessage.Show("Recording options changed. Press * again to see the available actions.", "Live TV Recording")
     end if
-end sub
-
-'-------------------------------------------------------------------------------
-' stopGuideRecording
-'-------------------------------------------------------------------------------
-sub stopGuideRecording(request as object)
-    if not m.recording.canManage or not hasConfirmedGuideTimers() then
-        AppMessage.Show("Recording status is unavailable. Press * again to refresh it.", "Live TV Recording")
-        return
-    end if
-    request.command = LiveTvRecording.Command.Stop
-    startGuideRecordingTask(request)
 end sub
