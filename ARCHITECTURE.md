@@ -30,7 +30,7 @@ owners of their own loading and rendering lifecycles.
 - `components/controls/`: Reusable SceneGraph UI controls. Controls expose narrow
   fields and interface functions and should not own page-specific API behavior.
 - `components/controllers/`: Long-lived coordinators used across page changes,
-  such as authentication, media actions, playback lifecycle, and theme audio.
+  such as authentication, playback lifecycle, and theme audio.
 - `components/tasks/`: SceneGraph task nodes for API and background work. Tasks
   accept explicit request data and publish correlated response data; they do not
   reach into page or scene state.
@@ -41,6 +41,9 @@ owners of their own loading and rendering lifecycles.
   `components/` for feature UI. Keep each SceneGraph component's XML and script
   together. Use `settings/` for Settings editor UI and its session adapters.
   Create a directory when the feature has code that belongs in it.
+- `features/media-actions/`: Title Actions and delete-confirmation UI, the
+  MediaActionsController, watched/favorite/deletion tasks, and shared item-change
+  helpers. Detail pages and VideoPlayer can use WatchedTask directly.
 - `features/trickplay/`: Jellyfin scrub previews. VideoPlayer owns the seek position and
   playback lifecycle. Its TrickplayController owns the active preload run and ready
   sheet URIs. Each run has a dedicated task that downloads and cleans up its files.
@@ -55,8 +58,7 @@ owners of their own loading and rendering lifecycles.
   helpers. `playback/` holds shared player contracts and policies. `library-browse/`,
   `media-presentation/`, and `settings/` hold shared browsing, card, artwork,
   status badge, and settings helpers. `media-options/` holds stream, chapter,
-  and version selection. `media-actions/` holds title action contracts and item
-  state updates, and `tv/` holds series and episode helpers and task responses.
+  and version selection. `tv/` holds series and episode helpers and task responses.
   `ui/` holds shared SceneGraph interaction helpers. `appearance/` holds themes,
   resolution profiles, and local visual assets. `task-lifecycle/` holds task
   contracts and request lifecycle helpers, and `diagnostics/` holds logging and

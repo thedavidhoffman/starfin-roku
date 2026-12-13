@@ -1,5 +1,13 @@
 # Title Actions
 
+The feature lives under `features/media-actions/`. Its components present the
+action menu and deletion confirmation. MediaActionsController coordinates the
+watched, favorite, and deletion tasks. Detail pages also use WatchedTask for
+toolbar actions, and VideoPlayer uses it for playback completion. Shared helpers
+define the action contracts and apply item changes in observing pages. The
+production, Rooibos, and automation builds map these files to their existing
+package paths.
+
 Press `*` while focused on a title card in Home, Search, the video or music
 library, a series' season grid, or a season's episode list to open the shared
 Title Actions dialog. A centered, rounded 512 × 288 frame sits above the title
