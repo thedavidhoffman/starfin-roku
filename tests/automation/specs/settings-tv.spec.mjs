@@ -121,7 +121,7 @@ describe('Starfin Home episode images', function () {
       await environment.odc.storeNodeReferences({ nodeRefKey });
       try {
         const { nodeRefs } = await environment.odc.getNodesWithProperties({
-          nodeRefKey, properties: [{ field: 'id', value: 'nextUpTask' }]
+          nodeRefKey, properties: [{ field: 'id', value: 'nextupTask' }]
         });
         assert.equal(nodeRefs.length, 1, 'Expected one retained Next Up task before saving.');
         const retainedOwner = async () => (await environment.odc.getValue({

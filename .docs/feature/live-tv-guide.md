@@ -42,7 +42,8 @@ and that the airing is still running or upcoming before submitting the request.
 If the timer was replaced, removed, or started recording while the menu
 was open, the guide updates its recording indicators and asks the viewer to
 reopen Options. A new recording on an airing already in progress captures the
-remainder of the broadcast. An expired Jellyfin session returns to sign-in.
+remainder of the broadcast. If Jellyfin reports an expired session, the guide
+keeps the recording task attached so MainScene can return the viewer to sign-in.
 
 A red dot shows that Jellyfin has a recording timer for that airing. The dot
 starts at the tile's usual text inset and shifts the title and time to the

@@ -30,10 +30,14 @@ describe('Starfin TV series library', function () {
     await waitFor(async () => await environment.odc.isInFocusChain({ base: 'scene', keyPath: '#seasonsGrid' }), 'season grid focus');
     const focusedIndex = (await environment.odc.getValue({ base: 'scene', keyPath: '#seasonsGrid.itemFocused' })).value;
     const season = cards[focusedIndex].raw;
+    const { value: unplayedItemCount } = await environment.odc.getValue({
+      base: 'scene', keyPath: `#seasonsGrid.content.${focusedIndex}.raw.UserData.UnplayedItemCount`
+    });
+    assert.ok(Number.isInteger(unplayedItemCount), 'The focused season must have an unplayed episode count.');
 
     // Replay the current count as a controlled success notification; no server write.
     await environment.odc.setValue({ base: 'scene', keyPath: '#dynamicPageHost.1.seasonWatchedStateChange', value: {
-      seasonId: season.Id, unplayedItemCount: season.UserData.UnplayedItemCount
+      seasonId: season.Id, unplayedItemCount
     }});
     const response = await waitFor(async () => {
       const state = await environment.odc.getValues({ requests: {
