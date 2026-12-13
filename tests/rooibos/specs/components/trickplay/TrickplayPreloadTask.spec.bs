@@ -10,12 +10,12 @@ namespace tests
 
         @it("builds remote and stable local tile URIs")
         function _()
-            request = { server: "http://server", token: "a b", itemId: "item-1", tileWidth: 320, tileCount: 3 }
+            request = { requestId: "test-run", server: "http://server", token: "a b", itemId: "item-1", tileWidth: 320, tileCount: 3 }
 
             'bs:disable-next-line 1140
             m.assertEqual(getRemoteTrickplayUrl(request, 2), "http://server/Videos/item-1/Trickplay/320/2.jpg")
             'bs:disable-next-line 1140
-            m.assertEqual(getLocalTrickplayUri(request, 2), "tmp:/starfin-trickplay-item-1-320-2.jpg")
+            m.assertEqual(getLocalTrickplayUri(request, 2), "tmp:/starfin-trickplay-test-run-2.jpg")
             'bs:disable-next-line 1140
             m.assertEqual(getTileCount(request), 3)
         end function
@@ -50,9 +50,60 @@ namespace tests
 
         @describe("authenticated download")
 
+        @it("rejects a sheet shorter than the declared unencoded length")
+        function _()
+            localUri = "tmp:/trickplay-length-" + CreateObject("roDeviceInfo").GetRandomUUID() + ".jpg"
+            m.assertTrue(WriteAsciiFile(localUri + ".part", "part"))
+
+            'bs:disable-next-line 1140
+            published = publishDownloadedSheet(localUri + ".part", localUri, { "Content-Length": "8" })
+            fileSystem = CreateObject("roFileSystem")
+            finalExists = fileSystem.Exists(localUri)
+            if finalExists then fileSystem.Delete(localUri)
+            fileSystem.Delete(localUri + ".part")
+
+            m.assertFalse(published)
+            m.assertFalse(finalExists)
+        end function
+
         @async(20000)
         @it("sends authentication on the actual tile download request")
         function _()
+            m.startFixtureDownload()
+        end function
+
+        @async(20000)
+        @it("discards an HTTP error body without publishing a ready sheet")
+        function _()
+            m.startFixtureDownload("unauthorized")
+        end function
+
+        @async(20000)
+        @it("discards an empty HTTP 200 sheet")
+        function _()
+            m.startFixtureDownload("empty")
+        end function
+
+        @async(20000)
+        @it("discards a nonempty partial HTTP 206 sheet")
+        function _()
+            m.startFixtureDownload("partial")
+        end function
+
+        @async(20000)
+        @it("releases an in-flight download and removes its partial file")
+        function _()
+            m.startFixtureDownload("held")
+        end function
+
+        @async(20000)
+        @it("releasing an older run preserves the replacement run's downloaded sheet")
+        function _()
+            m.startFixtureDownload("overlap")
+        end function
+
+        private sub startFixtureDownload(scenario = "success" as string)
+            requestId = CreateObject("roDeviceInfo").GetRandomUUID()
             fixture = ParseJson(ReadAsciiFile("pkg:/test-fixtures/http-fixture.json"))
             m.assertNotInvalid(fixture, "Run through npm test to start the HTTP fixture.")
 
@@ -61,37 +112,75 @@ namespace tests
                 failure: ""
                 task: CreateObject("roSGNode", "TrickplayPreloadTask")
                 fixture: fixture
-                localUri: "tmp:/starfin-trickplay-" + fixture.itemId + "-320-0.jpg"
+                localUri: "tmp:/starfin-trickplay-" + requestId + "-0.jpg"
+                overlap: scenario = "overlap"
+                rejectDownload: scenario = "unauthorized" or scenario = "empty" or scenario = "partial"
+                held: scenario = "held"
+                readyUri: ""
             }
             m.downloadState.task.request = {
-                action: "add"
+                requestId: requestId
                 server: fixture.server
-                token: fixture.token
-                itemId: fixture.itemId
+                token: (scenario = "unauthorized" ? "incorrect-token" : fixture.token)
+                itemId: (fixture.sheetItems.DoesExist(scenario) ? fixture.sheetItems[scenario] : fixture.itemId)
                 tileWidth: 320
                 tileCount: 1
             }
             GetGlobalAA().trickplayDownloadSuite = m
-            m.downloadState.task.observeFieldScoped("state", "tests_OnTrickplayDownloadState")
+            m.downloadState.task.observeFieldScoped("response", "tests_OnTrickplayDownloadState")
+            if m.downloadState.held then
+                timer = m.top.createChild("Timer")
+                m.downloadState.partialFileTimer = timer
+                timer.duration = 0.05
+                timer.repeat = true
+                timer.observeFieldScoped("fire", "tests_OnTrickplayPartialFileTimer")
+                timer.control = "start"
+            end if
             m.downloadState.task.control = "run"
-        end function
+        end sub
+
+        sub releaseAfterPartialWrite()
+            if m.downloadState = invalid or m.downloadState.cleanupTask <> invalid then return
+            fileSystem = CreateObject("roFileSystem")
+            partialFile = fileSystem.Stat(m.downloadState.localUri + ".part")
+            if partialFile = invalid or partialFile.size = invalid or partialFile.size <= 0 then return
+            m.downloadState.partialFileTimer.control = "stop"
+            m.startDownloadCleanup()
+        end sub
 
         private function readCapture() as string
             return ReadAsciiFile(m.downloadState.localUri)
         end function
 
-        private sub checkDownload()
+        private sub checkDownload(response = invalid as dynamic)
             if m.downloadState = invalid then return
-            if m.downloadState.completed or m.downloadState.cleanupTask <> invalid then return
+            if m.downloadState.completed then return
+            if m.downloadState.held = true then
+                m.failDownload("Held transfer published a response before cancellation finished.")
+                return
+            end if
+            if m.downloadState.cleanupTask <> invalid then return
             try
-                if m.downloadState.task.state = "run" or m.downloadState.task.state = "init" then return
-                response = m.downloadState.task.response
+                if response = invalid then response = m.downloadState.task.response
                 if Type(response) <> "roAssociativeArray" then
                     m.failDownload("Download finished without a response.")
                     return
                 end if
                 if response.complete <> true then
-                    m.failDownload("Download did not complete.")
+                    if response.uri <> invalid then m.downloadState.readyUri = response.uri
+                    return
+                end if
+                if m.downloadState.rejectDownload = true then
+                    fs = CreateObject("roFileSystem")
+                    if m.downloadState.readyUri <> "" or fs.Exists(m.downloadState.localUri) or fs.Exists(m.downloadState.localUri + ".part") then
+                        m.failDownload("Failed download published or retained a sheet.")
+                        return
+                    end if
+                    m.startDownloadCleanup()
+                    return
+                end if
+                if m.downloadState.readyUri <> invalid and m.downloadState.readyUri <> m.downloadState.localUri then
+                    m.failDownload("Download did not publish the expected sheet URI.")
                     return
                 end if
                 m.validateCapture(m.readCapture())
@@ -120,7 +209,26 @@ namespace tests
                 m.failDownload("Download capture has an incorrect authorization header.")
                 return
             end if
-            m.startDownloadCleanup()
+            if m.downloadState.overlap = true then
+                replacement = CreateObject("roSGNode", "TrickplayPreloadTask")
+                request = m.downloadState.task.request
+                request.requestId = CreateObject("roDeviceInfo").GetRandomUUID()
+                replacement.request = request
+                m.downloadState.replacement = replacement
+                replacement.observeFieldScoped("response", "tests_OnReplacementSheet")
+                replacement.control = "run"
+            else
+                m.startDownloadCleanup()
+            end if
+        end sub
+
+        private sub onReplacement(response as object)
+            if response.complete = true then
+                if m.downloadState.replacementUri = invalid then m.failDownload("Replacement did not publish its sheet.")
+                m.startDownloadCleanup()
+            else
+                m.downloadState.replacementUri = response.uri
+            end if
         end sub
 
         private sub failDownload(message as string)
@@ -135,7 +243,18 @@ namespace tests
             if m.downloadState.completed then return
             try
                 if m.downloadState.cleanupTask.state = "run" or m.downloadState.cleanupTask.state = "init" then return
+                if m.downloadState.held = true then
+                    fileSystem = CreateObject("roFileSystem")
+                    response = m.downloadState.cleanupTask.response
+                    if response <> invalid and response.uri <> invalid then m.downloadState.failure = "Cancelled transfer published a sheet."
+                    if fileSystem.Exists(m.downloadState.localUri) or fileSystem.Exists(m.downloadState.localUri + ".part") then
+                        m.downloadState.failure = "Cancelled transfer left a cache file."
+                    end if
+                end if
                 if m.readCapture() <> "" then m.downloadState.failure = "Downloaded tile was not removed."
+                if m.downloadState.replacementUri <> invalid then
+                    if ReadAsciiFile(m.downloadState.replacementUri) = "" then m.downloadState.failure = "Old cleanup removed the replacement sheet."
+                end if
             catch error
                 m.downloadState.failure = "Cleanup callback error: " + error.message
             end try
@@ -146,7 +265,7 @@ namespace tests
             if m.downloadState = invalid then return
             if m.downloadState.completed then return
             m.downloadState.completed = true
-            m.downloadState.task.unobserveFieldScoped("state")
+            m.downloadState.task.unobserveFieldScoped("response")
             if m.downloadState.cleanupTask <> invalid then m.downloadState.cleanupTask.unobserveFieldScoped("state")
             GetGlobalAA().Delete("trickplayDownloadSuite")
             m.assertTrue(m.downloadState.failure = "", m.downloadState.failure)
@@ -155,9 +274,17 @@ namespace tests
 
         protected override function afterEach()
             if m.downloadState <> invalid then
-                m.downloadState.task.unobserveFieldScoped("state")
-                m.downloadState.task.control = "stop"
-                if m.downloadState.completed <> true then m.startDownloadCleanup()
+                if m.downloadState.partialFileTimer <> invalid then
+                    m.downloadState.partialFileTimer.control = "stop"
+                    m.downloadState.partialFileTimer.unobserveFieldScoped("fire")
+                    m.top.removeChild(m.downloadState.partialFileTimer)
+                end if
+                m.downloadState.task.unobserveFieldScoped("response")
+                m.downloadState.task.releaseRequested = true
+                if m.downloadState.replacement <> invalid then
+                    m.downloadState.replacement.unobserveFieldScoped("response")
+                    m.downloadState.replacement.releaseRequested = true
+                end if
                 if m.downloadState.cleanupTask <> invalid then m.downloadState.cleanupTask.unobserveFieldScoped("state")
                 m.downloadState = invalid
                 GetGlobalAA().Delete("trickplayDownloadSuite")
@@ -166,16 +293,10 @@ namespace tests
 
         private sub startDownloadCleanup()
             if m.downloadState.cleanupTask <> invalid then return
-            m.downloadState.task.unobserveFieldScoped("state")
-            m.downloadState.cleanupTask = CreateObject("roSGNode", "TrickplayPreloadTask")
-            m.downloadState.cleanupTask.request = {
-                action: "remove"
-                itemId: m.downloadState.fixture.itemId
-                tileWidth: 320
-                tileCount: 1
-            }
+            if m.downloadState.held <> true then m.downloadState.task.unobserveFieldScoped("response")
+            m.downloadState.cleanupTask = m.downloadState.task
             m.downloadState.cleanupTask.observeFieldScoped("state", "tests_OnTrickplayCleanupState")
-            m.downloadState.cleanupTask.control = "run"
+            m.downloadState.cleanupTask.releaseRequested = true
         end sub
 
         @describe("download callback failure handling")
@@ -304,9 +425,19 @@ namespace tests
 
     end class
 
-    sub OnTrickplayDownloadState()
+    sub OnTrickplayDownloadState(event as object)
         suite = GetGlobalAA().trickplayDownloadSuite
-        if suite <> invalid then suite.checkDownload()
+        if suite <> invalid then suite.checkDownload(event.GetData())
+    end sub
+
+    sub OnTrickplayPartialFileTimer()
+        suite = GetGlobalAA().trickplayDownloadSuite
+        if suite <> invalid then suite.releaseAfterPartialWrite()
+    end sub
+
+    sub OnReplacementSheet(event as object)
+        suite = GetGlobalAA().trickplayDownloadSuite
+        if suite <> invalid then suite.onReplacement(event.GetData())
     end sub
 
     sub OnTrickplayCleanupState()

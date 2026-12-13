@@ -1,0 +1,99 @@
+import "pkg:/source/trickplay/VideoPlayerTrickplay.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/diagnostics/Logger.bs"
+
+class TrickplayController
+    activeRun as dynamic
+    log as object
+
+    '---------------------------------------------------------------------------
+    ' new
+    '---------------------------------------------------------------------------
+    sub new(activityLogger as object)
+        m.log = activityLogger
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' start
+    '---------------------------------------------------------------------------
+    sub start(item as dynamic, itemId as string, session as object)
+        m.release()
+        result = VideoPlayerTrickplay.BuildStateResult(item, itemId)
+        if not result.ok then
+            m.log.write("Trickplay unavailable itemId=" + itemId + ": " + result.reason)
+            return
+        end if
+
+        m.log.write("Trickplay available itemId=" + itemId + " widthKey=" + result.widthKey + " sheetCount=" + result.state.tileCount.ToStr())
+        requestId = CreateObject("roDeviceInfo").GetRandomUUID()
+        task = CreateObject("roSGNode", "TrickplayPreloadTask")
+        m.activeRun = { id: requestId, metadata: result.state, sheets: {}, task: task }
+        task.request = {
+            requestId: requestId
+            itemId: itemId
+            server: session.server
+            token: session.token
+            userId: session.userId
+            tileWidth: result.state.tileWidth
+            tileCount: result.state.tileCount
+        }
+        task.observeFieldScoped("response", "onTrickplayPreloadResponse")
+        task.control = TaskControl.Command.Run
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' release
+    '---------------------------------------------------------------------------
+    sub release()
+        if m.activeRun = invalid then return
+        task = m.activeRun.task
+        m.activeRun = invalid
+        task.unobserveFieldScoped("response")
+        task.releaseRequested = true
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' acceptSheet
+    '---------------------------------------------------------------------------
+    function acceptSheet(response as dynamic) as boolean
+        if m.activeRun = invalid or response = invalid then return false
+        if response.requestId <> m.activeRun.id or response.ok <> true then return false
+        if response.tileIndex = invalid or response.uri = invalid or response.uri = "" then return false
+        m.activeRun.sheets[response.tileIndex.ToStr()] = response.uri
+        return true
+    end function
+
+    '---------------------------------------------------------------------------
+    ' preview
+    '---------------------------------------------------------------------------
+    function preview(position as float, duration as float, deltaSeconds as integer) as object
+        if m.activeRun = invalid then return {}
+        metadata = m.activeRun.metadata
+        tileBuffer = 15
+        baseScale = VideoPlayerTrickplay.GetFiveImageScale(metadata.tileWidth, tileBuffer)
+        images = []
+        for slot = -2 to 2
+            imagePosition = position + (deltaSeconds * slot)
+            image = {}
+            if imagePosition >= 0 and imagePosition <= duration then
+                tile = VideoPlayerTrickplay.BuildPreviewImage(imagePosition, metadata)
+                uri = m.activeRun.sheets[tile.tileIndex.ToStr()]
+                if uri <> invalid then
+                    tile.uri = uri
+                    image = tile
+                end if
+            end if
+            images.Push(image)
+        end for
+
+        return {
+            layoutWidth: 1713
+            gap: tileBuffer
+            tileWidth: metadata.tileWidth
+            tileHeight: metadata.tileHeight
+            largeScale: baseScale * 1.2
+            smallScale: baseScale * 0.7
+            images: images
+        }
+    end function
+end class

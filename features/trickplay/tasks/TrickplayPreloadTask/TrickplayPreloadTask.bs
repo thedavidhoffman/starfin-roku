@@ -1,0 +1,147 @@
+import "pkg:/source/String.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/diagnostics/Logger.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.log = new Logger("TrickplayPreloadTask", m.global.logService)
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    if request = invalid or Strings.ToString(request.requestId) = "" then return
+    fileSystem = CreateObject("roFileSystem")
+    port = CreateObject("roMessagePort")
+    m.top.observeField("releaseRequested", port)
+    attemptedSheets = 0
+    for tileIndex = 0 to getTileCount(request) - 1
+        if m.top.releaseRequested then exit for
+        localUri = getLocalTrickplayUri(request, tileIndex)
+        attemptedSheets++
+        ready = false
+        try
+            ready = downloadTrickplayFile(request, tileIndex, localUri, port)
+        catch error
+            m.log.error("Trickplay sheet download interrupted: " + error.message)
+        end try
+        if ready and not m.top.releaseRequested then
+            m.top.response = { ok: true, requestId: request.requestId, itemId: request.itemId, tileIndex: tileIndex, uri: localUri }
+        else if fileSystem.Exists(localUri + ".part") then
+            fileSystem.Delete(localUri + ".part")
+        end if
+    end for
+
+    if not m.top.releaseRequested then
+        m.top.response = { ok: true, requestId: request.requestId, itemId: request.itemId, complete: true }
+    end if
+    ' The worker owns published sheets until the player releases this run.
+    while not m.top.releaseRequested
+        wait(0, port)
+    end while
+
+    for tileIndex = 0 to attemptedSheets - 1
+        localUri = getLocalTrickplayUri(request, tileIndex)
+        if fileSystem.Exists(localUri) then fileSystem.Delete(localUri)
+        if fileSystem.Exists(localUri + ".part") then fileSystem.Delete(localUri + ".part")
+    end for
+    m.top.unobserveField("releaseRequested")
+end sub
+
+'-------------------------------------------------------------------------------
+' downloadTrickplayFile
+'-------------------------------------------------------------------------------
+function downloadTrickplayFile(request as object, tileIndex as integer, localUri as string, port as object) as boolean
+    requestUrl = getRemoteTrickplayUrl(request, tileIndex)
+    if requestUrl = "" then return false
+
+    transfer = CreateObject("roUrlTransfer")
+    transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+    transfer.EnableEncodings(true)
+    transfer.SetMessagePort(port)
+    mediaRequest = JellyfinAuth.BuildMediaRequest(request.server, requestUrl, request.token, request.userId)
+    transfer.SetUrl(mediaRequest.url)
+    for each headerName in mediaRequest.headers
+        transfer.AddHeader(headerName, mediaRequest.headers[headerName])
+    end for
+
+    partialUri = localUri + ".part"
+    if not transfer.AsyncGetToFile(partialUri) then return false
+    timer = CreateObject("roTimespan")
+    remainingMs = 30000
+    while remainingMs > 0 and not m.top.releaseRequested
+        message = wait(remainingMs, port)
+        if message = invalid then exit while
+        if type(message) = "roUrlEvent" then
+            if message.GetSourceIdentity() = transfer.GetIdentity() then
+                status = message.GetResponseCode()
+                if status = 200 then return publishDownloadedSheet(partialUri, localUri, message.GetResponseHeaders())
+                m.log.error("Trickplay preload failed tileIndex=" + tileIndex.ToStr() + " status=" + status.ToStr())
+                return false
+            end if
+        end if
+        remainingMs = 30000 - timer.TotalMilliseconds()
+    end while
+    transfer.AsyncCancel()
+    return false
+end function
+
+'-------------------------------------------------------------------------------
+' publishDownloadedSheet
+'-------------------------------------------------------------------------------
+function publishDownloadedSheet(partialUri as string, localUri as string, headers as dynamic) as boolean
+    sheetFile = CreateObject("roFileSystem").Stat(partialUri)
+    if sheetFile = invalid or sheetFile.size = invalid or sheetFile.size <= 0 then return false
+    if headers <> invalid then
+        ' Content-Length counts encoded bytes when the transfer decompresses a response.
+        encoding = LCase(Strings.ToString(headers.LookupCI("Content-Encoding")))
+        if encoding = "" or encoding = "identity" then
+            expectedSize = Number.ToInteger(headers.LookupCI("Content-Length"), -1)
+            if expectedSize >= 0 and sheetFile.size <> expectedSize then return false
+        end if
+    end if
+    return MoveFile(partialUri, localUri)
+end function
+
+'-------------------------------------------------------------------------------
+' getRemoteTrickplayUrl
+'-------------------------------------------------------------------------------
+function getRemoteTrickplayUrl(request as object, tileIndex as integer) as string
+    server = request.server
+    itemId = Strings.ToString(request.itemId)
+    token = Strings.ToString(request.token)
+    tileWidth = getTileWidth(request)
+    if server = "" or itemId = "" or token = "" or tileWidth <= 0 then return ""
+
+    return Url.Resolve(server, "/Videos/" + itemId + "/Trickplay/" + tileWidth.ToStr() + "/" + tileIndex.ToStr() + ".jpg")
+end function
+
+'-------------------------------------------------------------------------------
+' getLocalTrickplayUri
+'-------------------------------------------------------------------------------
+function getLocalTrickplayUri(request as object, tileIndex as integer) as string
+    return "tmp:/starfin-trickplay-" + request.requestId + "-" + tileIndex.ToStr() + ".jpg"
+end function
+
+'-------------------------------------------------------------------------------
+' getTileCount
+'-------------------------------------------------------------------------------
+function getTileCount(request as object) as integer
+    if request = invalid then return 0
+    return Number.ToInteger(request.tileCount, 0)
+end function
+
+'-------------------------------------------------------------------------------
+' getTileWidth
+'-------------------------------------------------------------------------------
+function getTileWidth(request as object) as integer
+    if request = invalid then return 0
+    return Number.ToInteger(request.tileWidth, 0)
+end function

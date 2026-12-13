@@ -9,7 +9,7 @@ report subtitle indices for per-title persistence.
 
 ## Code ownership
 
-The feature lives in `features/subtitles/`. SubtitleSelection owns intent, stream choices,
+The playback rules live in `features/subtitles/helpers/`. SubtitleSelection owns intent, stream choices,
 and source-index validation. SubtitleBurnIn supplies burn-in policy, SubtitleProfiles
 supplies Roku device capabilities, and SubtitlePlayback builds external track descriptors.
 The task negotiates audio, subtitles, and the media source together.

@@ -31,12 +31,11 @@ import "pkg:/source/playback/EpisodeQueueIdentity.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
 import "pkg:/source/video-player-helpers/VideoPlayerMetadata.bs"
 import "pkg:/source/video-player-helpers/VideoPlayerStreamSelection.bs"
-import "pkg:/source/video-player-helpers/VideoPlayerTrickplay.bs"
 import "pkg:/source/video-player-helpers/VideoPlayerMediaSegments.bs"
 import "pkg:/components/pages/Video/VideoPlayer/Helpers/Cast.bs"
 import "pkg:/components/pages/Video/VideoPlayer/Helpers/StreamOptions.bs"
 import "pkg:/components/pages/Video/VideoPlayer/Helpers/Seek.bs"
-import "pkg:/components/pages/Video/VideoPlayer/Helpers/Trickplay.bs"
+import "pkg:/components/trickplay/controllers/TrickplayController.bs"
 import "pkg:/components/pages/Video/VideoPlayer/Helpers/StartupArtwork.bs"
 import "pkg:/components/pages/Video/VideoPlayer/Helpers/PlaybackSession.bs"
 import "pkg:/components/pages/Video/VideoPlayer/Helpers/EpisodeQueueController.bs"
@@ -76,7 +75,7 @@ sub initReferences()
     m.mediaSegmentsTask = m.top.findNode("mediaSegmentsTask")
     m.playstateTask = m.top.findNode("playstateTask")
     m.playbackCompletionTask = m.top.findNode("playbackCompletionTask")
-    m.trickplayPreloadTask = m.top.findNode("trickplayPreloadTask")
+    m.trickplay = new TrickplayController(m.log)
     m.controlsHideTimer = m.top.findNode("controlsHideTimer")
     m.controlsAnimation = {
         node: m.top.findNode("controlsHideAnimation")
@@ -146,8 +145,6 @@ sub initReferences()
         isAccelerating: false
     }
     
-    m.trickplay = invalid
-    m.trickplayPreloadRequest = invalid
     initMediaSegments()
     initPlaybackActions()
     initPlaybackRecovery()
@@ -167,7 +164,6 @@ sub initHandlers()
     m.episodeQueueTask.observeField("response", "onEpisodeQueueResponse")
     m.mediaSegmentsTask.observeField("response", "onMediaSegmentsResponse")
     m.playbackCompletionTask.observeField("response", "onPlaybackCompletionResponse")
-    m.trickplayPreloadTask.observeField("response", "onTrickplayPreloadResponse")
     m.videoPlayer.observeField("state", "onVideoStateChanged")
     m.videoPlayer.observeField("position", "onVideoPositionChanged")
     m.videoPlayer.observeField("duration", "onVideoDurationChanged")
@@ -360,7 +356,7 @@ sub stopPlayback(preserveRecovery = false as boolean)
     hideCast()
     cancelPlaybackActionCompletion()
     reportPlaystateStop()
-    cleanupTrickplayPreload()
+    m.trickplay.release()
     m.subtitlePlayback.release()
     m.videoPlayer.control = MediaControl.Command.Stop
     if preserveRecovery <> true then resetMediaSegments()

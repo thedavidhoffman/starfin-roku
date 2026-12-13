@@ -2403,30 +2403,59 @@ namespace tests
             m.node.mediaOptions.pendingCommit.session.context = context
         end sub
 
-        @it("requests trickplay tiles for the selected version")
-        function _()
-            m.node.activePlayback.request.movieVersions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
-            m.node.trickplay = { tileWidth: 320, tileCount: 1 }
-            m.node.trickplayPreloadTask = { request: invalid, control: "" }
+        private function startVersionPreviews() as object
+            versions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+            request = { itemId: "movie-1", movieVersions: versions }
+            item = MovieVersions.GetSelectedItem(versions)
             'bs:disable-next-line 1140
-            startTrickplayPreload()
-
-            m.assertEqual(m.node.trickplayPreloadTask.request.itemId, "version-2")
+            applyPlaybackSessionState({}, request, item)
+            return m.node.trickplay.activeRun.task
         end function
 
-        @it("accepts trickplay completion and reads the selected version's cached file")
+        @it("requests trickplay tiles for the selected version")
         function _()
-            m.node.activePlayback.request.movieVersions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
-            m.node.trickplay = { tileWidth: 320, loadedTiles: {} }
-            m.node.playback.isSeeking = false
-            m.node.trickplayPreloadTask = { response: { ok: true, itemId: "version-2", tileIndex: 0 } }
-            'bs:disable-next-line 1140
-            onTrickplayPreloadResponse()
-            'bs:disable-next-line 1140
-            uri = getLocalTrickplayUri(0)
+            task = m.startVersionPreviews()
+            m.assertEqual(task.request.itemId, "version-2")
+            m.node.trickplay.release()
+        end function
 
-            m.assertTrue(m.node.trickplay.loadedTiles["0"])
-            m.assertEqual(uri, "tmp:/starfin-trickplay-version-2-320-0.jpg")
+        @it("renders the sheet URI supplied by the active preload")
+        function _()
+            task = m.startVersionPreviews()
+            m.node.playback.isSeeking = true
+            m.node.playback.previewPosition = 0
+            m.node.playback.duration = 60
+            event = { getData: function()
+                return m.response
+            end function }
+            event.response = { ok: true, requestId: task.request.requestId, tileIndex: 0, uri: "tmp:/ready-sheet.jpg" }
+
+            'bs:disable-next-line 1140
+            onTrickplayPreloadResponse(event)
+
+            m.assertEqual(m.node.playbackControls.thumbnailData.images[2].uri, "tmp:/ready-sheet.jpg")
+            m.node.trickplay.release()
+        end function
+
+        @it("ignores a sheet delivered after playback releases its preload")
+        function _()
+            task = m.startVersionPreviews()
+            m.node.trickplay.release()
+
+            m.assertFalse(m.node.trickplay.acceptSheet({ ok: true, requestId: task.request.requestId, tileIndex: 0, uri: "tmp:/late.jpg" }))
+            m.assertEqual(m.node.trickplay.preview(0, 60, 10), {})
+        end function
+
+        @it("rejects a previous run's sheet after an immediate same-version restart")
+        function _()
+            previousTask = m.startVersionPreviews()
+            currentTask = m.startVersionPreviews()
+
+            m.assertTrue(previousTask.releaseRequested)
+            m.assertFalse(currentTask.releaseRequested)
+            m.assertFalse(m.node.trickplay.acceptSheet({ ok: true, requestId: previousTask.request.requestId, tileIndex: 0, uri: "tmp:/old.jpg" }))
+            m.assertEqual(m.node.trickplay.preview(0, 60, 10).images[2], {})
+            m.node.trickplay.release()
         end function
 
         @it("requests media segments for the selected version's timeline")

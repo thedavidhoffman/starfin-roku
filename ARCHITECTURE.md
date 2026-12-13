@@ -36,6 +36,17 @@ owners of their own loading and rendering lifecycles.
   reach into page or scene state.
 - `components/services/`: App-wide service nodes, currently including logging.
 - `components/screensavers/`: Screensaver surfaces and lifecycle behavior.
+- `features/<feature>/`: Use `controllers/` for workflow ownership, `helpers/`
+  for calculations and shared rules, `tasks/` for background work, and
+  `components/` for feature UI. Keep each SceneGraph component's XML and script
+  together. Use `settings/` for Settings editor UI and its session adapters.
+  Create a directory when the feature has code that belongs in it.
+- `features/trickplay/`: Jellyfin scrub previews. VideoPlayer owns the seek position and
+  playback lifecycle. Its TrickplayController owns the active preload run and ready
+  sheet URIs. Each run has a dedicated task that downloads and cleans up its files.
+  All three builds package the controller, preload task, and preview strip under
+  `pkg:/components/trickplay/` and the shared playback helpers under `pkg:/source/trickplay/`.
+  See [Preview Sheets](.docs/feature/preview-sheets.md).
 - `source/`: Shared BrighterScript namespaces and application startup. Put reused
   pure logic, formatting, state helpers, API utilities, and stores here.
   Startup and general-purpose helpers live at the root. `api/` holds Jellyfin
@@ -149,9 +160,9 @@ owns scrolling and Send navigation. See [.docs/feature/log-upload.md](.docs/feat
 ## Requests, responses, and state
 
 Subtitle-specific code lives under `features/subtitles/`. Its `controllers/` directory
-holds both controllers. The `settings/` directory holds the dialog session adapter,
-account preferences, task, and UI. The `playback-helpers/` directory holds shared
-selection, delivery, capability, and burn-in rules. All three builds map the
+holds both controllers. The `settings/` directory holds the dialog session adapter
+and editor UI. The `tasks/` directory holds AccountSubtitleTask. The `helpers/`
+directory holds account preference, selection, delivery, capability, and burn-in rules. All three builds map the
 feature into `pkg:/components/subtitles/` and `pkg:/source/subtitles/`. Rooibos specs mirror
 the packaged directories. The production function-header audit includes the feature tree.
 
@@ -546,12 +557,15 @@ See [Trailers](.docs/feature/trailers.md).
 ## Build and test boundaries
 
 `bsconfig.json` builds the production channel. Component-specific pure playback
-helpers live directly in `source/video-player-helpers`, using responsibility-named
+helpers for controls, playback information, segments, metadata, and stream selection
+live directly in `source/video-player-helpers`, using responsibility-named
 namespaces. Purity means independence from component `m` state, not necessarily
 use by multiple components. Production, Rooibos, and automation builds include
 them through the ordinary `source/**/*` rule; their repository and package paths match without
 remapping. Their pure unit suites live in
-`tests/rooibos/specs/source/video-player-helpers`.
+`tests/rooibos/specs/source/video-player-helpers`. Trickplay calculations live in
+`features/trickplay/helpers/`. All three builds map them to `pkg:/source/trickplay/`,
+and their suite lives in `tests/rooibos/specs/source/trickplay/`.
 
 `bsconfig-test.json` builds the Rooibos channel. It remaps test specs into the
 package's `source/tests` tree and also includes component scripts so `@SGNode`

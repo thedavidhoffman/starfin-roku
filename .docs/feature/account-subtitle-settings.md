@@ -50,7 +50,9 @@ obsolete task responses or decisions. They cannot undo an already received POST.
 
 ## Ownership and requests
 
-The feature lives under `features/subtitles/`. SubtitlePreferencesController owns the
+Under `features/subtitles/`, `settings/` contains the editor UI and session adapter,
+`helpers/` contains AccountSubtitles, and `tasks/` contains AccountSubtitleTask.
+SubtitlePreferencesController owns the
 original and pending account snapshots, language catalog, and correlated task
 lifecycle. SettingsDialog creates it with explicit server, token, and user ID,
 forwards editor actions, and coordinates save-on-close, local persistence,

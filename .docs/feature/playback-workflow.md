@@ -10,21 +10,15 @@ use separate workflows.
 
 ## Pure playback helpers
 
-The six component-specific pure playback helpers live in
-`source/video-player-helpers`: playback control calculations,
-playback-information formatting, media segments, metadata,
-stream selection, and trickplay calculations. Each exposes a responsibility-named
-namespace, such as `VideoPlayerMetadata.GetRuntimeSeconds`; internal members use
-the `__` prefix. Their calculations and state ownership are unchanged.
+The helpers in `source/video-player-helpers/` cover controls, playback-information
+formatting, media segments, metadata, and stream selection. They compute results
+independently of component `m` state and expose responsibility-named namespaces
+such as `VideoPlayerMetadata`. All three builds include them through `source/**/*`.
+Their suites live under `tests/rooibos/specs/source/video-player-helpers/`.
 
-Pure means independent of component `m` state; it does not imply use by multiple
-components. These helpers retain their component-specific playback responsibilities.
-
-Their source paths match the existing package import paths. Production, Rooibos,
-and automation builds include them once through `source/**/*`, with no helper
-remapping or exclusion rules. The six existing pure test suites mirror that
-location under `tests/rooibos/specs/source/video-player-helpers`; component suites
-continue to cover rendering, focus, events, and playback integration.
+Trickplay calculations live in `features/trickplay/helpers/`. Production,
+Rooibos, and automation map them to `pkg:/source/trickplay/`. The corresponding
+suite lives under `tests/rooibos/specs/source/trickplay/`. See [Preview Sheets](preview-sheets.md).
 
 ## Preferred audio language
 

@@ -25,9 +25,11 @@ In this model:
 
 ## Starfin Flow
 
-`VideoPlayer` owns the trickplay state. It reads Jellyfin's trickplay metadata, computes which five preview tiles should be shown while scrubbing, and sends those tiles to `PlaybackControls` as `thumbnailData`.
+VideoPlayer starts and releases its `TrickplayController` with each playback session. During scrubbing it passes the seek position, duration, and preview spacing to the controller and forwards the resulting five slots to PlaybackControls. Metadata parsing, tile selection, and layout calculations live in `features/trickplay/helpers/`.
 
-`TrickplayPreloadTask` downloads sheet JPGs into `tmp:/` before they are displayed. This avoids showing remote `Poster` nodes while the image is still loading.
+The controller gives each preload run a unique ID and records the sheet URIs reported by that run's `TrickplayPreloadTask`. The task publishes a run-specific JPG after an HTTP 200 transfer writes a nonempty file. For unencoded responses with a declared length, the file size must match. Empty files, partial responses, and failed transfers leave the corresponding preview slots empty. Other sheets can still load.
+
+On stop or replacement, the controller drops the active run before signaling its task to release the files. A release wakes the task during a download or after preloading finishes. Replaying the same version creates a new task with its own filenames, so earlier cleanup can finish independently.
 
 `TrickplayPreviewStrip` renders the five preview slots. It keeps each slot hidden until that slot's `Poster.loadStatus` reports `ready`, which prevents blank black boxes during the first scrub.
 

@@ -129,7 +129,7 @@ const geometryChecks = {
   "source/appearance/ResolutionAssets.bs": ["function __GetImageUri(category as string, filename as string)", "ResolutionProfile.GetName()"],
   "components/pages/Video/TVShow/TVSeasonCard/TVSeasonCard.bs": ["MaskAssets.Apply(m.posterMask, \"season-poster-mask.png\", [207, 312], [138, 208])", "MaskAssets.Apply(m.posterMask, \"season-poster-large-mask.png\", [400, 603], [267, 402])"],
   "components/pages/Video/TVSeason/TVEpisodePoster/TVEpisodePoster.bs": ["MaskAssets.Apply(m.posterMask, \"episode-thumbnail-mask.png\", [width, height], [hdWidth, hdHeight])"],
-  "components/pages/Video/VideoPlayer/TrickplayPreviewStrip/TrickplayPreviewStrip.bs": ["MaskAssets.Apply(slot.imageMask, maskFilename, [tileWidth, tileHeight], [hdTileWidth, hdTileHeight])"],
+  "features/trickplay/components/TrickplayPreviewStrip/TrickplayPreviewStrip.bs": ["MaskAssets.Apply(slot.imageMask, maskFilename, [tileWidth, tileHeight], [hdTileWidth, hdTileHeight])"],
   "components/pages/Music/MusicAlbumCard/MusicAlbumCard.bs": ["MaskAssets.Apply(m.albumMask, \"album-mask-300.png\", [300, 300], [200, 200])", "MaskAssets.Apply(m.albumMask, \"album-mask-342.png\", [342, 342], [228, 228])"],
   "components/pages/Music/MusicArtistCard/MusicArtistCard.bs": ["MaskAssets.Apply(m.top.findNode(\"artistMask\"), \"album-mask-342.png\", [342, 342], [228, 228])"],
   "components/pages/Music/ArtistAlbumRowItem/ArtistAlbumRowItem.bs": ["MaskAssets.Apply(m.top.findNode(\"albumMask\"), \"album-mask-300.png\", [300, 300], [200, 200])"],
@@ -430,6 +430,7 @@ const scanImageReferences = (directory) => {
   }
 };
 scanImageReferences(path.join(root, "components"));
+scanImageReferences(path.join(root, "features"));
 scanImageReferences(path.join(root, "source"));
 for (const definition of focusGeometry) {
   if (!referencedImages.has(definition.asset)) failures.push(`${definition.asset}: focus geometry asset is not referenced by SceneGraph code`);
