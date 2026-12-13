@@ -13,6 +13,7 @@ import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/ui/TimerControl.bs"
 import "pkg:/source/playback/VideoPlayerState.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/AuthToken.bs"
 import "pkg:/components/pages/LiveTV/LiveTvPlayer/LiveAiring.bs"
 import "pkg:/components/pages/LiveTV/LiveTvPlayer/LiveTvRecovery.bs"
 
@@ -135,6 +136,16 @@ sub onPlaybackInfoResponse()
 
     if response.ok <> true then
         message = RequestFailure.GetDisplayMessage(response, "Unable to play this channel.")
+        if response.authExpired = true then
+            AuthToken.PublishRejection(m.playback.pending.token)
+            ' Session expiration can synchronously remove this player.
+            if m.playback.phase = LiveTvSession.Phase.Resolving and m.playback.requestId = response.requestId then
+                m.top.playbackFailed = message
+                stopForRemoval()
+                m.top.closeRequested = true
+            end if
+            return
+        end if
         recoverStream(message, true)
         return
     end if

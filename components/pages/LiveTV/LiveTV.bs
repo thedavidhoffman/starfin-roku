@@ -1,6 +1,6 @@
 import "pkg:/source/ui/Remote.bs"
+import "pkg:/source/api/AuthToken.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
-import "pkg:/source/Char.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/api/ApiPayload.bs"
 import "pkg:/source/Format.bs"
@@ -97,7 +97,6 @@ sub initState()
             initialDisplayed: false
             prefetchQueued: false
             loadFailed: false
-            loggedFirstProgramData: false
         }
     }
     m.recording = { active: false, canManage: false, task: invalid, timers: {}, timersConfirmed: false }
@@ -255,6 +254,11 @@ sub onChannelsResponse()
     if response.ok <> true then
         m.liveTvState.isLoading = false
         Spinner.Hide()
+        if response.authExpired = true then
+            showEmptyPreview("Unable to load Live TV", "The server rejected the channel list request.")
+            AuthToken.PublishRejection(response.token)
+            return
+        end if
         message = (response.failureKind <> invalid ? "Unable to load Live TV channels. " : "") + RequestFailure.GetDisplayMessage(response, "Unable to load Live TV channels.")
         AppMessage.Show(message)
         m.log.activity("Live TV load failed: " + Strings.ToString(response.errorMessage, message))
@@ -328,7 +332,6 @@ sub loadNextScheduleBatch()
     m.liveTvState.schedule.batchRows = batchRows
     m.scheduleTask = CreateObject("roSGNode", "LiveTvScheduleTask")
     m.top.appendChild(m.scheduleTask)
-    m.top.taskCreated = m.scheduleTask
     m.scheduleTask.observeFieldScoped("response", "onScheduleResponse")
     m.scheduleTask.request = request
     if m.liveTvState.schedule.loadFailed then
@@ -406,7 +409,6 @@ sub finishAllScheduleLoading()
     if m.guideGrid.selection = invalid then onGuideSelectionChanged()
 
     m.log.write("Live TV schedule load complete")
-    logMissingFirstProgramData()
     logLiveTvGenres()
 end sub
 
@@ -421,17 +423,26 @@ sub handleScheduleLoadError(response as object)
     m.liveTvState.schedule.loadFailed = true
     m.liveTvState.isLoading = false
 
-    if m.liveTvState.schedule.initialDisplayed <> true then
+    initialBatchFailed = not m.liveTvState.schedule.initialDisplayed
+    if initialBatchFailed then
         showLoadedGuide()
         m.scheduleBatchTimer.control = TimerControl.Command.Stop
         m.liveTvState.schedule.prefetchQueued = false
+    else
+        onGuideSelectionChanged()
+    end if
+
+    if response.authExpired = true then
+        AuthToken.PublishRejection(response.token)
+        return
+    end if
+    if initialBatchFailed then
         AppMessage.Show(message)
         m.log.activity("Live TV guide load failed: " + Strings.ToString(response.errorMessage, message))
         m.log.write("Live TV initial schedule batch failed; guide shown without schedule data")
         return
     end if
 
-    onGuideSelectionChanged()
     m.log.write("Live TV background schedule load stopped: " + Strings.ToString(response.errorMessage, message))
 end sub
 
@@ -508,7 +519,6 @@ sub resetScheduleState()
     m.liveTvState.schedule.initialDisplayed = false
     m.liveTvState.schedule.prefetchQueued = false
     m.liveTvState.schedule.loadFailed = false
-    m.liveTvState.schedule.loggedFirstProgramData = false
 end sub
 
 '-------------------------------------------------------------------------------
@@ -522,8 +532,6 @@ sub stopScheduleTask()
     task.control = TaskControl.Command.Stop
     m.scheduleTask = invalid
     m.liveTvState.schedule.batchRows = []
-    announcedTask = m.top.taskCreated
-    if announcedTask <> invalid and announcedTask.isSameNode(task) then m.top.taskCreated = invalid
     m.top.removeChild(task)
 end sub
 
@@ -564,7 +572,6 @@ end function
 ' publishScheduleBatch
 '-------------------------------------------------------------------------------
 sub publishScheduleBatch(payload as object)
-    if payload.firstProgram <> invalid then logFirstProgramData(payload.firstProgram)
     if payload.genres <> invalid then
         for each genreKey in payload.genres
             if not m.liveTvState.genres.DoesExist(genreKey) then m.liveTvState.genres[genreKey] = payload.genres[genreKey]
@@ -592,26 +599,6 @@ sub logLiveTvGenres()
     end if
 
     m.log.write("Live TV genres: " + joinCommaTextParts(genres))
-end sub
-
-'-------------------------------------------------------------------------------
-' logFirstProgramData
-'-------------------------------------------------------------------------------
-sub logFirstProgramData(program as object)
-    if m.liveTvState.schedule.loggedFirstProgramData = true then return
-
-    m.liveTvState.schedule.loggedFirstProgramData = true
-    m.log.write("Live TV first program data: " + stringifyDiagnosticValue(program))
-end sub
-
-'-------------------------------------------------------------------------------
-' logMissingFirstProgramData
-'-------------------------------------------------------------------------------
-sub logMissingFirstProgramData()
-    if m.liveTvState.schedule.loggedFirstProgramData = true then return
-
-    m.liveTvState.schedule.loggedFirstProgramData = true
-    m.log.write("Live TV first program data: none found")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -646,81 +633,6 @@ function joinCommaTextParts(parts as object) as string
     end for
 
     return text
-end function
-
-'-------------------------------------------------------------------------------
-' stringifyDiagnosticValue
-'-------------------------------------------------------------------------------
-function stringifyDiagnosticValue(value as dynamic) as string
-    return stringifyDiagnosticValueAtDepth(value, 0)
-end function
-
-'-------------------------------------------------------------------------------
-' stringifyDiagnosticValueAtDepth
-'-------------------------------------------------------------------------------
-function stringifyDiagnosticValueAtDepth(value as dynamic, depth as integer) as string
-    if value = invalid then return "invalid"
-    if depth > 4 then return "..."
-
-    valueType = Type(value)
-    if valueType = "roAssociativeArray" or valueType = "roSGNodeEvent" then
-        return stringifyDiagnosticAssocArray(value, depth)
-    end if
-    if valueType = "roArray" then
-        return stringifyDiagnosticArray(value, depth)
-    end if
-    if valueType = "Boolean" then
-        if value then return "true"
-        return "false"
-    end if
-    if valueType = "Integer" or valueType = "LongInteger" or valueType = "Float" or valueType = "Double" then
-        return value.ToStr()
-    end if
-
-    return quoteDiagnosticString(Strings.ToString(value))
-end function
-
-'-------------------------------------------------------------------------------
-' stringifyDiagnosticAssocArray
-'-------------------------------------------------------------------------------
-function stringifyDiagnosticAssocArray(value as object, depth as integer) as string
-    parts = []
-    keys = []
-    for each key in value
-        keys.Push(key)
-    end for
-    keys.Sort()
-
-    for each key in keys
-        parts.Push(Strings.ToString(key) + ": " + stringifyDiagnosticValueAtDepth(value[key], depth + 1))
-    end for
-
-    return "{ " + joinCommaTextParts(parts) + " }"
-end function
-
-'-------------------------------------------------------------------------------
-' stringifyDiagnosticArray
-'-------------------------------------------------------------------------------
-function stringifyDiagnosticArray(value as object, depth as integer) as string
-    parts = []
-    count = value.Count()
-    limit = count
-    if limit > 12 then limit = 12
-
-    for i = 0 to limit - 1
-        parts.Push(stringifyDiagnosticValueAtDepth(value[i], depth + 1))
-    end for
-    if count > limit then parts.Push("... +" + (count - limit).ToStr() + " more")
-
-    return "[ " + joinCommaTextParts(parts) + " ]"
-end function
-
-'-------------------------------------------------------------------------------
-' quoteDiagnosticString
-'-------------------------------------------------------------------------------
-function quoteDiagnosticString(value as string) as string
-    text = value.Replace(Char.DoubleQuote, "\" + Char.DoubleQuote)
-    return Char.DoubleQuote + text + Char.DoubleQuote
 end function
 
 '-------------------------------------------------------------------------------

@@ -1,3 +1,5 @@
+import "pkg:/source/EventBus.bs"
+import "pkg:/source/api/AuthToken.bs"
 import "pkg:/source/AccountPicker.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
@@ -5,7 +7,6 @@ import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/Encode.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/Url.bs"
-import "pkg:/source/ui/TimerControl.bs"
 import "pkg:/source/store/AuthStore.bs"
 import "pkg:/source/store/RegistryStore.bs"
 
@@ -13,37 +14,59 @@ import "pkg:/source/store/RegistryStore.bs"
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-
     m.log = new Logger("AuthController", m.global.logService)
     m.log.write("init")
 
-    m.authApiTask = m.top.findNode("authApiTask")
-    m.quickConnectTasks = [m.top.findNode("quickConnectTaskA"), m.top.findNode("quickConnectTaskB")]
-    m.quickConnectTimer = m.top.findNode("quickConnectTimer")
-    m.quickConnectDispatchTimer = m.top.findNode("quickConnectDispatchTimer")
+    initReferences()
     m.savedSession = AuthStore.Load()
     m.authState = {
         isResumingSession: false
         pendingSwitch: invalid
         logoutTasks: []
-        quickConnect: {
-            active: false
-            generation: 0
-            server: ""
-            secret: ""
-            code: ""
-            nextTaskIndex: 0
-            taskBusy: [false, false]
-            pendingRequest: invalid
-        }
     }
 
-    m.authApiTask.observeField("response", "onAuthApiResponse")
-    m.quickConnectTasks[0].observeField("response", "onQuickConnectResponse")
-    m.quickConnectTasks[1].observeField("response", "onQuickConnectResponse")
-    m.quickConnectTimer.observeField("fire", "onQuickConnectTimerFired")
-    m.quickConnectDispatchTimer.observeField("fire", "onQuickConnectDispatchTimerFired")
     m.top.savedSession = m.savedSession
+    initHandlers()
+    processInitialRequests()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.authApiTask = m.top.findNode("authApiTask")
+    m.quickConnect = m.top.findNode("quickConnect")
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.authApiTask.observeField("response", "onAuthApiResponse")
+    m.quickConnect.observeField("authenticationCompleted", "onQuickConnectAuthenticated")
+    EventBus.Subscribe(Events.Auth.TokenRejected, "onTokenRejected")
+    m.top.observeField("loginRequest", "onLoginRequestChanged")
+    m.top.observeField("logoutRequest", "onLogoutRequestChanged")
+    m.top.observeField("resetStarfinRequested", "onResetStarfinRequested")
+    m.top.observeField("switchAccountRequest", "onSwitchAccountRequestChanged")
+    m.top.observeField("expireActiveSessionRequested", "onExpireActiveSessionRequested")
+    m.top.observeField("resumeRequested", "onResumeRequested")
+    m.top.observeField("quickConnectRequest", "onQuickConnectRequestChanged")
+    m.top.observeField("quickConnectCancelRequested", "onQuickConnectCancelRequested")
+end sub
+
+'-------------------------------------------------------------------------------
+' processInitialRequests
+'-------------------------------------------------------------------------------
+sub processInitialRequests()
+    if m.top.loginRequest <> invalid and m.top.loginRequest.Count() > 0 then onLoginRequestChanged()
+    if m.top.logoutRequest <> invalid and m.top.logoutRequest.Count() > 0 then onLogoutRequestChanged()
+    if m.top.resetStarfinRequested then onResetStarfinRequested()
+    if m.top.switchAccountRequest <> invalid and m.top.switchAccountRequest.Count() > 0 then onSwitchAccountRequestChanged()
+    if m.top.expireActiveSessionRequested <> invalid and m.top.expireActiveSessionRequested.Count() > 0 then onExpireActiveSessionRequested()
+    if m.top.resumeRequested then onResumeRequested()
+    if m.top.quickConnectRequest <> invalid and m.top.quickConnectRequest.Count() > 0 then onQuickConnectRequestChanged()
+    if m.top.quickConnectCancelRequested then onQuickConnectCancelRequested()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -53,192 +76,23 @@ sub onQuickConnectRequestChanged()
     request = m.top.quickConnectRequest
     if request = invalid then return
 
-    cancelQuickConnect(false)
-    state = m.authState.quickConnect
-    state.active = true
-    state.server = request.server
     m.authState.isResumingSession = false
     m.authState.pendingSwitch = invalid
-    publishQuickConnectState("starting", "", "Starting Quick Connect...")
-    runQuickConnectRequest("initiate")
+    m.quickConnect.callFunc("startAttempt", request)
 end sub
 
 '-------------------------------------------------------------------------------
 ' onQuickConnectCancelRequested
 '-------------------------------------------------------------------------------
 sub onQuickConnectCancelRequested()
-    cancelQuickConnect(true)
+    m.quickConnect.callFunc("cancelAttempt", true)
 end sub
 
 '-------------------------------------------------------------------------------
-' onQuickConnectTimerFired
+' onQuickConnectAuthenticated
 '-------------------------------------------------------------------------------
-sub onQuickConnectTimerFired()
-    if m.authState.quickConnect.active <> true then return
-    runQuickConnectRequest("poll")
-end sub
-
-'-------------------------------------------------------------------------------
-' onQuickConnectDispatchTimerFired
-'-------------------------------------------------------------------------------
-sub onQuickConnectDispatchTimerFired()
-    dispatchPendingQuickConnectRequest()
-end sub
-
-'-------------------------------------------------------------------------------
-' runQuickConnectRequest
-'-------------------------------------------------------------------------------
-sub runQuickConnectRequest(action as string)
-    state = m.authState.quickConnect
-    request = {
-        action: action
-        generation: state.generation
-        server: state.server
-    }
-    if action <> "initiate" then request.secret = state.secret
-    dispatchQuickConnectRequest(request)
-end sub
-
-'-------------------------------------------------------------------------------
-' dispatchQuickConnectRequest
-'-------------------------------------------------------------------------------
-sub dispatchQuickConnectRequest(request as object)
-    state = m.authState.quickConnect
-    taskIndex = -1
-    for offset = 0 to 1
-        candidate = (state.nextTaskIndex + offset) mod 2
-        if state.taskBusy[candidate] <> true then
-            taskIndex = candidate
-            exit for
-        end if
-    end for
-
-    if taskIndex < 0 then
-        ' Keep only the newest intent while both bounded Task nodes finish.
-        state.pendingRequest = request
-        return
-    end if
-
-    state.taskBusy[taskIndex] = true
-    state.nextTaskIndex = 1 - taskIndex
-    task = m.quickConnectTasks[taskIndex]
-    task.request = request
-    task.control = TaskControl.Command.Run
-end sub
-
-'-------------------------------------------------------------------------------
-' onQuickConnectResponse
-'-------------------------------------------------------------------------------
-sub onQuickConnectResponse(event as object)
-    response = event.getData()
-    if response <> invalid then handleQuickConnectResponse(response)
-    releaseQuickConnectTask(event.getRoSGNode())
-    if m.authState.quickConnect.pendingRequest <> invalid then m.quickConnectDispatchTimer.control = TimerControl.Command.Start
-end sub
-
-'-------------------------------------------------------------------------------
-' releaseQuickConnectTask
-'-------------------------------------------------------------------------------
-sub releaseQuickConnectTask(task as object)
-    for i = 0 to m.quickConnectTasks.Count() - 1
-        if m.quickConnectTasks[i].isSameNode(task) then
-            m.authState.quickConnect.taskBusy[i] = false
-            return
-        end if
-    end for
-end sub
-
-'-------------------------------------------------------------------------------
-' dispatchPendingQuickConnectRequest
-'-------------------------------------------------------------------------------
-sub dispatchPendingQuickConnectRequest()
-    state = m.authState.quickConnect
-    request = state.pendingRequest
-    if request = invalid then return
-    if state.active <> true or request.generation <> state.generation then
-        state.pendingRequest = invalid
-        return
-    end if
-
-    state.pendingRequest = invalid
-    m.quickConnectDispatchTimer.control = TimerControl.Command.Stop
-    dispatchQuickConnectRequest(request)
-end sub
-
-'-------------------------------------------------------------------------------
-' handleQuickConnectResponse
-'-------------------------------------------------------------------------------
-sub handleQuickConnectResponse(response as object)
-    state = m.authState.quickConnect
-    if state.active <> true or response.generation <> state.generation then return
-
-    if response.ok <> true then
-        if response.action = "poll" and (response.status = 0 or response.status >= 500) then
-            publishQuickConnectState("waiting", "", "Connection interrupted. Retrying...")
-            m.quickConnectTimer.control = TimerControl.Command.Start
-            return
-        end if
-        failQuickConnect(RequestFailure.GetDisplayMessage(response, "Quick Connect failed."))
-        return
-    end if
-
-    if response.action = "initiate" then
-        state.secret = response.secret
-        publishQuickConnectState("waiting", response.code, "Approve this code in Jellyfin.")
-        m.quickConnectTimer.control = TimerControl.Command.Start
-    else if response.action = "poll" and response.authenticated = true then
-        publishQuickConnectState("authenticating", "", "Quick Connect approved. Signing in...")
-        runQuickConnectRequest("authenticate")
-    else if response.action = "poll" then
-        m.quickConnectTimer.control = TimerControl.Command.Start
-    else if response.action = "authenticate" then
-        state.active = false
-        state.secret = ""
-        state.code = ""
-        state.pendingRequest = invalid
-        m.quickConnectTimer.control = TimerControl.Command.Stop
-        m.quickConnectDispatchTimer.control = TimerControl.Command.Stop
-        publishQuickConnectState("idle", "", "")
-        storeAuthenticatedSession(response)
-    end if
-end sub
-
-'-------------------------------------------------------------------------------
-' publishQuickConnectState
-'-------------------------------------------------------------------------------
-sub publishQuickConnectState(phase as string, code as string, message as string)
-    if code <> "" then m.authState.quickConnect.code = code
-    m.top.quickConnectState = { phase: phase, code: m.authState.quickConnect.code, message: message }
-end sub
-
-'-------------------------------------------------------------------------------
-' failQuickConnect
-'-------------------------------------------------------------------------------
-sub failQuickConnect(message as string)
-    state = m.authState.quickConnect
-    state.active = false
-    state.secret = ""
-    state.code = ""
-    state.pendingRequest = invalid
-    m.quickConnectTimer.control = TimerControl.Command.Stop
-    m.quickConnectDispatchTimer.control = TimerControl.Command.Stop
-    publishQuickConnectState("failed", "", message)
-end sub
-
-'-------------------------------------------------------------------------------
-' cancelQuickConnect
-'-------------------------------------------------------------------------------
-sub cancelQuickConnect(publishState as boolean)
-    state = m.authState.quickConnect
-    state.generation++
-    state.active = false
-    state.secret = ""
-    state.code = ""
-    state.server = ""
-    state.pendingRequest = invalid
-    m.quickConnectTimer.control = TimerControl.Command.Stop
-    m.quickConnectDispatchTimer.control = TimerControl.Command.Stop
-    if publishState then publishQuickConnectState("idle", "", "")
+sub onQuickConnectAuthenticated(event as object)
+    storeAuthenticatedSession(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -247,7 +101,7 @@ end sub
 sub onResumeRequested()
 
     m.log.write("onResumeRequested")
-    cancelQuickConnect(false)
+    m.quickConnect.callFunc("cancelAttempt", false)
 
     if hasSavedSession() then
         m.authState.isResumingSession = true
@@ -272,7 +126,7 @@ sub onLoginRequestChanged()
     request = m.top.loginRequest
     if request = invalid then return
 
-    cancelQuickConnect(false)
+    m.quickConnect.callFunc("cancelAttempt", false)
     m.authState.isResumingSession = false
     m.authState.pendingSwitch = invalid
     runAuthApiRequest(request)
@@ -286,7 +140,7 @@ sub onLogoutRequestChanged()
     m.log.write("onLogoutRequestChanged")
 
     request = m.top.logoutRequest
-    cancelQuickConnect(false)
+    m.quickConnect.callFunc("cancelAttempt", false)
 
     if request <> invalid and request.server <> invalid and request.server <> "" and request.token <> invalid and request.token <> "" then
         runLogoutApiRequest({
@@ -305,7 +159,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub onResetStarfinRequested()
     m.log.write("onResetStarfinRequested")
-    cancelQuickConnect(false)
+    m.quickConnect.callFunc("cancelAttempt", false)
 
     if m.savedSession <> invalid then
         if m.savedSession.server <> "" and m.savedSession.token <> "" then
@@ -332,9 +186,29 @@ sub onExpireActiveSessionRequested()
     request = m.top.expireActiveSessionRequested
     if request.accountKey = "" or request.accountKey <> m.savedSession.accountKey then return
     if m.savedSession.token = "" then return
+    expireActiveSession(Strings.ToString(request.message, "Your session expired. Please sign in again."))
+end sub
+
+'-------------------------------------------------------------------------------
+' onTokenRejected
+'-------------------------------------------------------------------------------
+sub onTokenRejected(notification as object)
+    rejection = notification.getData()
+    if rejection = invalid or not hasSavedSession() then return
+    fingerprint = Strings.ToString(rejection.tokenFingerprint)
+    if fingerprint = "" then return
+    activeFingerprint = AuthToken.Fingerprint(m.savedSession.token)
+    if fingerprint <> activeFingerprint then return
+    expireActiveSession("Your session has expired. Please sign in again.")
+end sub
+
+'-------------------------------------------------------------------------------
+' expireActiveSession
+'-------------------------------------------------------------------------------
+sub expireActiveSession(message as string)
     clearSavedSession()
     m.top.sessionExpired = {
-        message: Strings.ToString(request.message, "Your session expired. Please sign in again.")
+        message: message
         server: m.savedSession.server
         username: m.savedSession.username
         accountKey: m.savedSession.accountKey

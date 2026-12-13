@@ -1708,6 +1708,25 @@ namespace tests
             m.assertTrue(Instr(1, entries[0], "Ignored unexpected Title Options close action=DeleteItem itemId=movie-1") > 0)
         end function
 
+        @it("leaves a reported channel favorite rejection to the authentication controller")
+        function _()
+            m.node.authController = { expireActiveSessionRequested: invalid }
+            getGlobalAa().channelFavoriteMessage = ""
+            m.stubCall(AppMessage.Show, sub(message as string, title = "Message" as string)
+                getGlobalAa().channelFavoriteMessage = message
+            end sub)
+
+            m.node.mediaActionsController.actionCompleted = {
+                request: { action: "AddToFavorites", itemId: "channel", item: { Type: "TvChannel" }, sessionGeneration: m.node.sessionGeneration }
+                response: { ok: false, authExpired: true }
+                authRejectionPublished: true
+            }
+
+            m.assertInvalid(m.node.authController.expireActiveSessionRequested)
+            m.assertEqual(getGlobalAa().channelFavoriteMessage, "")
+            getGlobalAa().Delete("channelFavoriteMessage")
+        end function
+
         @it("ignores a deletion result from a different account")
         function _()
             collector = CreateObject("roSGNode", "LogService")
@@ -4132,6 +4151,22 @@ namespace tests
             m.assertTrue(m.node.homePage.visible)
             m.assertInvalid(m.node.tvShowPage)
             m.assertInvalid(m.node.tvSeasonPage)
+        end function
+
+        @describe("Live TV authentication ownership")
+
+        @it("leaves guide, player and durable Live TV report tasks to their event publishers")
+        function _()
+            player = m.openWindowedLiveTv()
+            guide = m.node.liveTvPage
+            reporter = player.playstateReporter
+
+            m.assertFalse(guide.hasField("taskCreated"))
+            m.assertFalse(guide.findNode("channelsTask").hasField("__authResponseObserved"))
+            m.assertFalse(player.findNode("playbackInfoTask").hasField("__authResponseObserved"))
+            m.assertFalse(player.findNode("liveAiringScheduleTask").hasField("__authResponseObserved"))
+            m.assertFalse(reporter.findNode("reportTask").hasField("__authResponseObserved"))
+            m.assertFalse(reporter.findNode("alternateReportTask").hasField("__authResponseObserved"))
         end function
 
         @describe("durable audio authentication responses")

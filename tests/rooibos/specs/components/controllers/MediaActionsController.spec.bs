@@ -119,6 +119,24 @@ namespace tests
             m.assertInvalid(m.top.actionCompleted.change)
         end function
 
+        @it("publishes the channel favorite request token after releasing the pending operation")
+        function _()
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+            request = { action: "AddToFavorites", itemId: "channel", item: { Type: "TvChannel" }, token: "abc" }
+            id = m.top.callFunc("executeAction", request)
+
+            m.finish(m.node.state.active[0].task, { ok: false, status: 401, authExpired: true })
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" })
+            m.assertEqual(m.node.state.active.Count(), 0)
+            m.assertEqual(m.top.actionCompleted.operationId, id)
+            m.assertTrue(m.top.actionCompleted.authRejectionPublished)
+            m.assertInvalid(m.top.actionCompleted.change)
+        end function
+
         function finish(sender as object, data as dynamic)
             'bs:disable-next-line 1140
             onOperationFinished(m.eventFrom(sender, data))

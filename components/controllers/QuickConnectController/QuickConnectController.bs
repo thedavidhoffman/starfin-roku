@@ -1,0 +1,217 @@
+import "pkg:/source/api/QuickConnect.bs"
+import "pkg:/source/task-lifecycle/RequestFailure.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/ui/TimerControl.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    m.attempt = {
+        active: false
+        generation: 0
+        server: ""
+        secret: ""
+        code: ""
+        nextTaskIndex: 0
+        taskBusy: [false, false]
+        pendingRequest: invalid
+    }
+    initHandlers()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.tasks = [m.top.findNode("taskA"), m.top.findNode("taskB")]
+    m.pollTimer = m.top.findNode("pollTimer")
+    m.dispatchTimer = m.top.findNode("dispatchTimer")
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.tasks[0].observeField("response", "onTaskResponse")
+    m.tasks[1].observeField("response", "onTaskResponse")
+    m.pollTimer.observeField("fire", "onPollTimerFired")
+    m.dispatchTimer.observeField("fire", "dispatchPendingRequest")
+end sub
+
+'-------------------------------------------------------------------------------
+' startAttempt
+'-------------------------------------------------------------------------------
+sub startAttempt(request as object)
+    cancelAttempt(false)
+    state = m.attempt
+    state.active = true
+    state.server = request.server
+    publishProgress(QuickConnect.Phase.Starting, "", "Starting Quick Connect...")
+    runRequest(QuickConnect.Action.Initiate)
+end sub
+
+'-------------------------------------------------------------------------------
+' onPollTimerFired
+'-------------------------------------------------------------------------------
+sub onPollTimerFired()
+    if m.attempt.active <> true then return
+    runRequest(QuickConnect.Action.Poll)
+end sub
+
+'-------------------------------------------------------------------------------
+' runRequest
+'-------------------------------------------------------------------------------
+sub runRequest(action as string)
+    state = m.attempt
+    request = {
+        action: action
+        generation: state.generation
+        server: state.server
+    }
+    if action <> QuickConnect.Action.Initiate then request.secret = state.secret
+    dispatchRequest(request)
+end sub
+
+'-------------------------------------------------------------------------------
+' dispatchRequest
+'-------------------------------------------------------------------------------
+sub dispatchRequest(request as object)
+    state = m.attempt
+    taskIndex = -1
+    for offset = 0 to 1
+        candidate = (state.nextTaskIndex + offset) mod 2
+        if state.taskBusy[candidate] <> true then
+            taskIndex = candidate
+            exit for
+        end if
+    end for
+
+    if taskIndex < 0 then
+        ' Keep only the newest intent while both bounded Task nodes finish.
+        state.pendingRequest = request
+        return
+    end if
+
+    state.taskBusy[taskIndex] = true
+    state.nextTaskIndex = 1 - taskIndex
+    task = m.tasks[taskIndex]
+    task.request = request
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onTaskResponse
+'-------------------------------------------------------------------------------
+sub onTaskResponse(event as object)
+    response = event.getData()
+    if response <> invalid then handleResponse(response)
+    releaseTask(event.getRoSGNode())
+    if m.attempt.pendingRequest <> invalid then m.dispatchTimer.control = TimerControl.Command.Start
+end sub
+
+'-------------------------------------------------------------------------------
+' releaseTask
+'-------------------------------------------------------------------------------
+sub releaseTask(task as object)
+    for i = 0 to m.tasks.Count() - 1
+        if m.tasks[i].isSameNode(task) then
+            m.attempt.taskBusy[i] = false
+            return
+        end if
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' dispatchPendingRequest
+'-------------------------------------------------------------------------------
+sub dispatchPendingRequest()
+    state = m.attempt
+    request = state.pendingRequest
+    if request = invalid then return
+    if state.active <> true or request.generation <> state.generation then
+        state.pendingRequest = invalid
+        return
+    end if
+
+    state.pendingRequest = invalid
+    m.dispatchTimer.control = TimerControl.Command.Stop
+    dispatchRequest(request)
+end sub
+
+'-------------------------------------------------------------------------------
+' handleResponse
+'-------------------------------------------------------------------------------
+sub handleResponse(response as object)
+    state = m.attempt
+    if state.active <> true or response.generation <> state.generation then return
+
+    if response.ok <> true then
+        if response.action = QuickConnect.Action.Poll and (response.status = 0 or response.status >= 500) then
+            publishProgress(QuickConnect.Phase.Waiting, "", "Connection interrupted. Retrying...")
+            m.pollTimer.control = TimerControl.Command.Start
+            return
+        end if
+        failAttempt(RequestFailure.GetDisplayMessage(response, "Quick Connect failed."))
+        return
+    end if
+
+    if response.action = QuickConnect.Action.Initiate then
+        state.secret = response.secret
+        publishProgress(QuickConnect.Phase.Waiting, response.code, "Approve this code in Jellyfin.")
+        m.pollTimer.control = TimerControl.Command.Start
+    else if response.action = QuickConnect.Action.Poll and response.authenticated = true then
+        publishProgress(QuickConnect.Phase.Authenticating, "", "Quick Connect approved. Signing in...")
+        runRequest(QuickConnect.Action.Authenticate)
+    else if response.action = QuickConnect.Action.Poll then
+        m.pollTimer.control = TimerControl.Command.Start
+    else if response.action = QuickConnect.Action.Authenticate then
+        state.active = false
+        state.secret = ""
+        state.code = ""
+        state.pendingRequest = invalid
+        m.pollTimer.control = TimerControl.Command.Stop
+        m.dispatchTimer.control = TimerControl.Command.Stop
+        publishProgress(QuickConnect.Phase.Idle, "", "")
+        m.top.authenticationCompleted = response
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' publishProgress
+'-------------------------------------------------------------------------------
+sub publishProgress(phase as string, code as string, message as string)
+    if code <> "" then m.attempt.code = code
+    m.top.progress = { phase: phase, code: m.attempt.code, message: message }
+end sub
+
+'-------------------------------------------------------------------------------
+' failAttempt
+'-------------------------------------------------------------------------------
+sub failAttempt(message as string)
+    state = m.attempt
+    state.active = false
+    state.secret = ""
+    state.code = ""
+    state.pendingRequest = invalid
+    m.pollTimer.control = TimerControl.Command.Stop
+    m.dispatchTimer.control = TimerControl.Command.Stop
+    publishProgress(QuickConnect.Phase.Failed, "", message)
+end sub
+
+'-------------------------------------------------------------------------------
+' cancelAttempt
+'-------------------------------------------------------------------------------
+sub cancelAttempt(publishState as boolean)
+    state = m.attempt
+    state.generation++
+    state.active = false
+    state.secret = ""
+    state.code = ""
+    state.server = ""
+    state.pendingRequest = invalid
+    m.pollTimer.control = TimerControl.Command.Stop
+    m.dispatchTimer.control = TimerControl.Command.Stop
+    if publishState then publishProgress(QuickConnect.Phase.Idle, "", "")
+end sub

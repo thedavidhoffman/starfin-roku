@@ -81,6 +81,35 @@ for that request rather than rendering placeholder inputs during initialization.
 See [List and Grid Item Initialization](.docs/feature/list-item-initialization.md)
 for the affected controls and test coverage boundaries.
 
+AuthController owns session persistence for password login and Quick Connect.
+Its QuickConnectController child owns the approval attempt, polling tasks and
+timers, and rejection of stale responses. MainScene observes progress through
+AuthController. Only a successful current attempt delivers credentials to the
+parent for session storage.
+
+## Cross-feature events
+
+A component can publish a named fact with `EventBus.Publish(eventName, payload)`.
+Subscribers register during initialization with `EventBus.Subscribe(eventName, callbackName)`.
+For a subscription tied to page visibility, subscribe on activation and call
+`EventBus.Unsubscribe(eventName)` on deactivation. This removes the calling
+component's scoped observers for that event. Other subscribers continue receiving it.
+Each event has its own always-notifying global field, registered before scene creation.
+SceneGraph delivers the payload to the scoped callback. Use direct calls for operations
+that need a specific recipient or reply. MainScene owns navigation and presentation.
+
+The Live TV guide, player, playstate reporter and channel favorite operations publish `Events.Auth.TokenRejected`
+with the SHA-256 fingerprint of the token used by the rejected request. Callers with the rejected token use
+`AuthToken.PublishRejection(token)`, which returns the published fingerprint or an empty string
+if fingerprinting fails. Channel, schedule and recording tasks return the token captured at execution
+in the local authenticated 401 response. The publisher hashes that token so a reused task
+cannot attribute an old response to a newer token. AuthController compares the
+fingerprint with the active token and owns session expiration. MainScene routes
+its `sessionExpired` notification to sign-in. MainScene skips the guide and player
+when registering task observers. Other consumers of shared playback tasks and
+Home's On Now shelf keep their existing routing. A missing or mismatched fingerprint
+leaves the active session in place.
+
 ## Navigation and overlays
 
 `MainScene` routes between major surfaces. Feature pages emit narrow event-like

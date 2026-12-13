@@ -9,11 +9,13 @@ they are already signed in.
 The Jellyfin user that approves the code is the account Starfin authenticates and
 saves. Existing manual sign-in and saved-account behavior remain unchanged.
 
-`AuthController` owns the complete workflow and is the only component that commits
-the resulting session. It initiates Quick Connect, polls at three-second intervals,
-authenticates an approved secret, and routes the returned user and access token
-through the same `AuthStore` path as password login. Cancellation advances a
-generation identifier so late task responses cannot authenticate.
+AuthController starts and cancels attempts through its QuickConnectController
+child. The child initiates Quick Connect, polls every three seconds, and
+exchanges the approved secret for credentials. It publishes progress for the
+login page and sends a successful authentication response to AuthController.
+AuthController commits the session through the same AuthStore path as password
+login. Cancellation advances the child's generation identifier so a late
+response from a canceled attempt cannot replace a password login.
 Two bounded task slots track in-flight work explicitly; if both are occupied,
 only the newest request is retained and dispatched when a slot becomes free.
 

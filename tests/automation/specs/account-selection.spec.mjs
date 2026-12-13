@@ -79,7 +79,7 @@ describe('Starfin startup account selection and switching', function () {
     snapshot = Object.fromEntries(Object.entries(registry.values ?? {}).filter(([name]) => name.toUpperCase().startsWith('STARFIN_')));
     for (const id of ['a', 'b']) Object.assign(fixture.state(id), {
       authStatus: 200, holdAuth: false, holdHome: false, approved: false, homeDismissals: {}, resumeItems: [], resumeStatus: 200, homeDismissalWriteStatus: 200,
-      liveTv: undefined
+      liveTv: undefined, holdQuickConnectAuthentication: false
     });
   });
   afterEach(async () => {
@@ -89,6 +89,8 @@ describe('Starfin startup account selection and switching', function () {
       fixture.release(id, 'auth');
       fixture.release(id, 'home');
       fixture.release(id, 'timers');
+      fixture.release(id, 'guideChannels');
+      fixture.release(id, 'quickConnectAuthentication');
     }
     await set('#authController.quickConnectCancelRequested', true);
     await waitFor(async () => await value('#loadingSpinner.blockInteraction') !== true, 'authentication to settle before restoring registry', 45000);
@@ -279,6 +281,26 @@ describe('Starfin startup account selection and switching', function () {
       return !recording.timer && !timers?.['fixture-upcoming'];
     }, 'the scheduled timer canceled by the selected action');
     assert.deepEqual(timerWrites().map(request => request.method), ['DELETE']);
+  });
+
+  it('returns to sign-in when channel discovery and recording timers both reject the startup session', async () => {
+    fixture.state('a').liveTv = {
+      channel: { Id: 'fixture-channel', Type: 'TvChannel' }, programs: [],
+      channelStatus: 401, timerReadStatus: 401, holdChannelReads: true, holdTimerReads: true
+    };
+    await seed([account()]);
+    await ready();
+    await focusHomeItem(environment, 'libraries', 'fixture-live-tv');
+    await press('Select');
+    await waitFor(() => fixture.pendingCount('a', 'guideChannels') === 1
+      && fixture.pendingCount('a', 'timers') === 1, 'both authenticated guide requests');
+
+    fixture.release('a', 'guideChannels');
+    fixture.release('a', 'timers');
+
+    await visible('#login');
+    assert.equal(await value('#authController.savedSession.token'), '');
+    assert.equal(await value('#authenticatedContent.visible'), false);
   });
 
   it('returns to sign-in when Live TV timer discovery rejects the active token', async () => {
@@ -547,6 +569,38 @@ describe('Starfin startup account selection and switching', function () {
     await press('Select');
     await ready();
     assert.equal(await value('#authController.authenticatedSession.userId'), 'u2');
+  });
+
+  it('keeps the password session when a canceled Quick Connect exchange succeeds late', async () => {
+    await seed([]);
+    await visible('#login');
+    Object.assign(fixture.state('b'), { approved: true, holdQuickConnectAuthentication: true });
+    await set('#login.serverValue', fixture.url('b'));
+    await set('#login.usernameValue', 'u2');
+    await set('#login.passwordValue', 'fixture-password');
+    await environment.odc.callFunc({ base: 'scene', keyPath: '#login', funcName: 'focusLoginButton' });
+    await press('Right');
+    await press('Select');
+    await waitFor(() => fixture.pendingCount('b', 'quickConnectAuthentication') === 1, 'pending credential exchange');
+
+    await press('Back');
+    await waitFor(() => focused('#quickConnectButton'), 'Quick Connect canceled');
+    await press('Left');
+    await press('Select');
+    await ready();
+
+    fixture.release('b', 'quickConnectAuthentication');
+    await waitFor(async () => {
+      for (const task of ['taskA', 'taskB']) {
+        const response = await value(`#authController.#quickConnect.#${task}.response`);
+        if (response?.action === 'authenticate' && response.ok) return true;
+      }
+      return false;
+    }, 'late Quick Connect credentials delivered');
+    assert.equal(await value('#authController.authenticatedSession.userId'), 'u2');
+    const registry = await environment.odc.readRegistry();
+    assert.equal(registry.values.STARFIN_ROKU['active-account-key'], keyFor(fixture.url('b'), 'u2'));
+    assert.equal(registry.values[`STARFIN_ACCOUNT_${keyFor(fixture.url('b'), 'u0')}`], undefined);
   });
 
   it('retains a cold deep link until selection and resolves it against the selected server', async () => {

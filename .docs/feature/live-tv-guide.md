@@ -3,7 +3,8 @@
 The focused program preview shows the synopsis when Jellyfin provides one. The
 guide sends `Genres,Overview` in the `Fields` property of `POST /LiveTv/Programs`
 to request descriptions alongside genre metadata. When a listing has no synopsis,
-the description stays empty.
+the description stays empty. Startup logs report the channel count and when
+the guide displays its first schedule batch.
 
 The rounded channel cards use the channel's Jellyfin primary image as its logo
 when available and fall back to its number and name. Focus stays in the listings.
@@ -15,6 +16,15 @@ selected while browsing. At the earliest guide window, Left keeps the current se
 Use `*` on a program to favorite or unfavorite its channel. In Favorites,
 removing the selected channel selects the next visible channel, or the
 previous one at the end. Removing the only favorite leaves the guide empty.
+
+## Session expiration
+
+Channel discovery, program schedules, recording timers, channel favorite changes, stream negotiation,
+tuned-channel airing lookups and playstate reports publish a rejected token's
+fingerprint. A match with the current session returns the viewer to sign-in once,
+including when multiple startup requests receive a 401. A delayed playstate
+response identifies the token used for that report, even after retuning or
+leaving playback. The player skips stream recovery when negotiation returns a 401.
 
 ## Program options and recordings
 
@@ -42,8 +52,13 @@ and that the airing is still running or upcoming before submitting the request.
 If the timer was replaced, removed, or started recording while the menu
 was open, the guide updates its recording indicators and asks the viewer to
 reopen Options. A new recording on an airing already in progress captures the
-remainder of the broadcast. If Jellyfin reports an expired session, the guide
-keeps the recording task attached so MainScene can return the viewer to sign-in.
+remainder of the broadcast. If Jellyfin rejects the token on a recording request,
+the guide releases the task and publishes `Events.Auth.TokenRejected` with the
+SHA-256 fingerprint of the rejected token. AuthController expires the session only
+when the fingerprint matches the active token. MainScene then returns the viewer
+to sign-in. If either the publisher or AuthController cannot fingerprint its token,
+the session stays active. The active, visible guide reports a failed recording change.
+A failed timer refresh leaves recording actions unavailable until timers are confirmed.
 
 A red dot shows that Jellyfin has a recording timer for that airing. The dot
 starts at the tile's usual text inset and shifts the title and time to the

@@ -56,6 +56,7 @@ export async function startAccountSelectionFixture(rokuHost) {
     } else if (path === '/quickconnect/connect') {
       body = { Authenticated: state.approved };
     } else if (path === '/users/authenticatewithquickconnect') {
+      kind = 'quickConnectAuthentication';
       body = { AccessToken: `${id}-token`, User: user('u0', state.liveTv) };
     } else if (path === '/displaypreferences/usersettings') {
       body = { CustomPrefs: {} };
@@ -68,6 +69,8 @@ export async function startAccountSelectionFixture(rokuHost) {
       body = { Items: [{ Id: `${id}-library`, Name: `Library ${id}`, Type: 'CollectionFolder', CollectionType: 'movies' }] };
       if (state.liveTv) body.Items.push({ Id: 'fixture-live-tv', Name: 'Live TV', Type: 'CollectionFolder', CollectionType: 'livetv' });
     } else if (state.liveTv && path === '/items' && query.get('includeitemtypes') === 'LiveTvChannel') {
+      kind = 'guideChannels';
+      status = state.liveTv.channelStatus ?? 200;
       body = { Items: [state.liveTv.channel] };
     } else if (state.liveTv && path === '/userfavoriteitems/fixture-channel' && req.method === 'POST') {
       body = { IsFavorite: true };
@@ -119,6 +122,8 @@ export async function startAccountSelectionFixture(rokuHost) {
       body = {};
     }
     if ((kind === 'auth' && state.holdAuth) || (kind === 'home' && state.holdHome)
+      || (kind === 'quickConnectAuthentication' && state.holdQuickConnectAuthentication)
+      || (kind === 'guideChannels' && state.liveTv?.holdChannelReads)
       || (kind === 'timers' && state.liveTv?.holdTimerReads)) {
       pending.push({ id, kind, res, status, body });
     } else send(res, status, body);

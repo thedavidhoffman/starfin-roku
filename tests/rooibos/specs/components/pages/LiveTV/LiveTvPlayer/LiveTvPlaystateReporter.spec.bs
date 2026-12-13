@@ -53,6 +53,31 @@ namespace tests
             m.assertEqual(m.secondTask.control, "run")
         end function
 
+        @it("reports the rejected playstate token while dispatching the next queued session")
+        function _()
+            m.top.callFunc("enqueueReport", { status: "stop", token: "old-token" })
+            m.top.callFunc("enqueueReport", { status: "start", token: "new-token" })
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+            event = {
+                task: m.firstTask
+                getData: function()
+                    return { ok: false, authExpired: true, requestId: m.task.request.requestId }
+                end function
+                getRoSGNode: function()
+                    return m.task
+                end function
+            }
+
+            'bs:disable-next-line 1140
+            onReportResponse(event)
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("old-token") })
+            m.assertEqual(m.secondTask.request.token, "new-token")
+        end function
+
         private sub finishReport(request as object, ok = true as boolean)
             event = { response: { requestId: request.requestId, ok: ok }, getData: function()
                 return m.response

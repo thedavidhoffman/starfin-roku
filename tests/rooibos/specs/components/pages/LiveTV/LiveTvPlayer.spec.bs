@@ -318,6 +318,44 @@ namespace tests
             m.assertEqual(m.node.controls.airing.position, 60.0)
         end function
 
+        @it("publishes a playback-info 401 and closes the rejected tune without retrying")
+        function _()
+            m.startChannel(1000, 2000)
+            requestId = m.node.playback.requestId
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+            m.node.tasks.playbackInfo.response = { ok: false, requestId: requestId, authExpired: true }
+
+            'bs:disable-next-line 1140
+            onPlaybackInfoResponse()
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("token") })
+            m.assertEqual(m.node.playback.requestId, requestId)
+            m.assertTrue(m.top.closeRequested)
+        end function
+
+        @it("reports the tuned channel schedule rejection and releases its pending lookup")
+        function _()
+            now = DateTime.NowSeconds()
+            m.startChannel(now - 1800, now - 60)
+            m.acceptStream()
+            m.setPlaying(now)
+            request = m.node.liveAiring.task.request
+            m.node.liveAiring.task.response = { ok: false, authExpired: true, channelIds: request.channelIds, startTime: request.startTime, endTime: request.endTime, token: "airing-token" }
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            'bs:disable-next-line 1140
+            onLiveAiringSchedule()
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "849f828e53edd900df5e0dddaea3cf6405f1b85a6da2253bc967f2a3821cc9c5" })
+            m.assertInvalid(m.node.liveAiring.session.scheduleRequest)
+        end function
+
         private sub startChannel(startTime as integer, endTime as integer, fromGuide = true as boolean)
             m.top.playRequest = {
                 itemId: "channel"

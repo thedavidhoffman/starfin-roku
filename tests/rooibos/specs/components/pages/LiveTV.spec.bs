@@ -88,7 +88,7 @@ namespace tests
             m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
             m.assertEqual(m.top.playSelected.itemId, "channel-1")
             'bs:disable-next-line 1140
-            onGuideRecordingResponse(m.recordingResponse(task, { ok: true, timers: {} }))
+            onGuideRecordingResponse(m.taskResponse(task, { ok: true, timers: {} }))
         end function
 
         @it("does not offer Record after the initial timer read fails")
@@ -97,7 +97,7 @@ namespace tests
             task = m.prepareRecordingResponse("list")
             m.node.recording.timersConfirmed = false
             'bs:disable-next-line 1140
-            onGuideRecordingResponse(m.recordingResponse(task, { ok: false, status: 503 }))
+            onGuideRecordingResponse(m.taskResponse(task, { ok: false, status: 503 }))
             ' Exercise the menu after failure without starting another HTTP task.
             m.node.liveTvState.request = invalid
 
@@ -108,17 +108,43 @@ namespace tests
             m.assertFalse(m.node.recording.timersConfirmed)
         end function
 
-        @it("keeps an expired recording request attached until session teardown")
+        @it("releases the rejected recording task and publishes only its token fingerprint")
         function _()
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
             task = m.prepareRecordingResponse("list")
 
             'bs:disable-next-line 1140
-            onGuideRecordingResponse(m.recordingResponse(task, { ok: false, status: 401, authExpired: true }))
+            onGuideRecordingResponse(m.taskResponse(task, { ok: false, status: 401, authExpired: true, token: "abc" }))
+            listener.callFunc("stopListening", "authTokenRejected")
 
-            m.assertTrue(task.getParent().isSameNode(m.top))
-            'bs:disable-next-line 1140
-            resetGuideRecording()
             m.assertInvalid(task.getParent())
+            m.assertInvalid(m.node.recording.task)
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" })
+        end function
+
+        @it("reports a rejected recording request in the guide when fingerprinting fails")
+        function _()
+            m.node.recording.active = true
+            m.top.visible = true
+            task = m.prepareRecordingResponse("record")
+            m.stubCall(AuthToken.Fingerprint, function(token)
+                return ""
+            end function)
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(task, { ok: false, status: 401, authExpired: true, token: "abc" }))
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertEqual(getGlobalAa().requestFailureMessage, "Unable to update the recording.")
+            m.assertEqual(listener.deliveries, 0)
+            m.assertInvalid(m.node.recording.task)
+            getGlobalAa().Delete("requestFailureMessage")
         end function
 
         @it("does not replace the open program menu when timers are recovered")
@@ -130,7 +156,7 @@ namespace tests
             requestId = m.top.overlayRequested.requestId
 
             'bs:disable-next-line 1140
-            onGuideRecordingResponse(m.recordingResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } }))
+            onGuideRecordingResponse(m.taskResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } }))
 
             m.assertTrue(m.node.recording.timersConfirmed)
             m.assertEqual(grid.recordingTimers.airing.id, "timer-1")
@@ -208,7 +234,7 @@ namespace tests
         function _()
             task = m.prepareRecordingResponse("record")
             m.node.recording.active = false
-            event = m.recordingResponse(task, { ok: true, refreshPending: true, timers: { airing: { id: "" } } })
+            event = m.taskResponse(task, { ok: true, refreshPending: true, timers: { airing: { id: "" } } })
 
             'bs:disable-next-line 1140
             onGuideRecordingResponse(event)
@@ -222,7 +248,7 @@ namespace tests
             task = m.prepareRecordingResponse("list")
             m.node.recording.active = false
             m.node.recording.timersConfirmed = false
-            event = m.recordingResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } })
+            event = m.taskResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } })
 
             'bs:disable-next-line 1140
             onGuideRecordingResponse(event)
@@ -436,9 +462,40 @@ namespace tests
             m.assertEqual(content.getChild(0).HDPosterUrl, "")
         end function
 
-        @it("declares the dynamic task registration field")
+        @it("publishes the original channel-list token fingerprint and ends loading on a 401")
         function _()
-            m.assertTrue(m.top.hasField("taskCreated"))
+            AsyncLifecycle.Begin(m.node.liveTvState.lifecycle, "user")
+            m.node.liveTvState.isLoading = true
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            m.node.channelsTask.response = { action: "liveTvChannels", userId: "user", ok: false, authExpired: true, token: "rejected-channel-token" }
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertFalse(m.node.liveTvState.isLoading)
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "d2aa81489dcfa64d82b29920f36dd7a473567d15c8381315516d32e6082b6137" })
+        end function
+
+        @it("detaches a rejected schedule batch and publishes its fingerprint")
+        function _()
+            task = CreateObject("roSGNode", "LiveTvScheduleTask")
+            m.top.appendChild(task)
+            m.node.scheduleTask = task
+            m.node.liveTvState.schedule.initialDisplayed = true
+            AsyncLifecycle.Begin(m.node.liveTvState.scheduleLifecycle, AsyncLifecycle.BuildKey(["channel", "start", "end"]))
+            response = { action: "liveTvSchedule", channelIds: "channel", startTime: "start", endTime: "end", ok: false, authExpired: true, token: "rejected-schedule-token" }
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            'bs:disable-next-line 1140
+            onScheduleResponse(m.taskResponse(task, response))
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertInvalid(task.getParent())
+            m.assertTrue(m.node.liveTvState.schedule.loadFailed)
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "721392ac1bfaeea38faced7d2f95aa617ab069319e59d047a0c1fcc95aedd879" })
         end function
 
         @it("ignores channels without an id")
@@ -815,7 +872,7 @@ namespace tests
             return task
         end function
 
-        private function recordingResponse(task as object, response as object) as object
+        private function taskResponse(task as object, response as object) as object
             return {
                 task: task
                 response: response

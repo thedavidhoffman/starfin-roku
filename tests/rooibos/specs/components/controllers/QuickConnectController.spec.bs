@@ -1,0 +1,221 @@
+namespace tests
+
+    @SGNode("QuickConnectController")
+    @suite("QuickConnectController component")
+    class QuickConnectControllerTests extends rooibos.BaseTestSuite
+
+        @describe("Quick Connect attempts")
+
+        @it("initializes Quick Connect workflow ownership")
+        function _()
+            m.assertEqual(m.node.tasks.Count(), 2)
+            m.assertNotInvalid(m.node.pollTimer)
+            m.assertFalse(m.node.attempt.active)
+        end function
+
+        @it("starts Quick Connect with a new generation")
+        function _()
+            m.useTaskMocks()
+            m.node.attempt.taskBusy = [true, true]
+            m.top.callFunc("startAttempt", { server: "https://server" })
+
+            m.assertTrue(m.node.attempt.active)
+            m.assertEqual(m.node.attempt.server, "https://server")
+            m.assertEqual(m.top.progress.phase, "starting")
+            m.assertEqual(m.node.attempt.pendingRequest.action, "initiate")
+        end function
+
+        @it("cancels Quick Connect and invalidates late responses")
+        function _()
+            m.node.attempt.active = true
+            originalGeneration = m.node.attempt.generation
+
+            m.top.callFunc("cancelAttempt", true)
+
+            m.assertFalse(m.node.attempt.active)
+            m.assertTrue(m.node.attempt.generation > originalGeneration)
+            m.assertEqual(m.top.progress.phase, "idle")
+        end function
+
+        @it("coalesces the latest request while both Quick Connect tasks are busy")
+        function _()
+            m.useTaskMocks()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 8
+            state.server = "https://server"
+            state.secret = "secret"
+            state.taskBusy = [true, true]
+
+            'bs:disable-next-line 1140
+            runRequest("initiate")
+            'bs:disable-next-line 1140
+            runRequest("poll")
+
+            m.assertEqual(state.pendingRequest.action, "poll")
+            m.assertEqual(state.pendingRequest.generation, 8)
+        end function
+
+        @it("dispatches pending Quick Connect work when a task slot becomes available")
+        function _()
+            m.useTaskMocks()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 8
+            state.taskBusy = [false, true]
+            state.pendingRequest = { action: "initiate", generation: 8, server: "https://server" }
+
+            'bs:disable-next-line 1140
+            dispatchPendingRequest()
+
+            m.assertInvalid(state.pendingRequest)
+            m.assertTrue(state.taskBusy[0])
+            m.assertEqual(m.node.tasks[0].request.action, "initiate")
+        end function
+
+        @it("ignores stale Quick Connect responses")
+        function _()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 9
+            m.top.progress = { phase: "starting" }
+
+            'bs:disable-next-line 1140
+            handleResponse({ ok: false, action: "initiate", generation: 8, errorMessage: "stale" })
+
+            m.assertTrue(state.active)
+            m.assertEqual(m.top.progress.phase, "starting")
+        end function
+
+        @it("stores initiation state and starts the polling timer")
+        function _()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 4
+
+            'bs:disable-next-line 1140
+            handleResponse({ ok: true, action: "initiate", generation: 4, secret: "secret", code: "ABC123" })
+
+            m.assertEqual(state.secret, "secret")
+            m.assertEqual(m.top.progress.phase, "waiting")
+            m.assertEqual(m.top.progress.code, "ABC123")
+            m.assertEqual(m.node.pollTimer.control, "start")
+        end function
+
+        @it("starts authentication after Quick Connect approval")
+        function _()
+            m.useTaskMocks()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 4
+            state.server = "https://server"
+            state.secret = "secret"
+            state.nextTaskIndex = 0
+            state.taskBusy = [false, false]
+
+            'bs:disable-next-line 1140
+            handleResponse({ ok: true, action: "poll", generation: 4, authenticated: true })
+
+            m.assertEqual(m.top.progress.phase, "authenticating")
+            m.assertEqual(m.node.tasks[0].request.action, "authenticate")
+            m.assertEqual(m.node.tasks[0].request.secret, "secret")
+        end function
+
+        @it("defers authentication when the only available task is publishing")
+        function _()
+            m.useTaskMocks()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 4
+            state.server = "https://server"
+            state.secret = "secret"
+            state.taskBusy = [true, true]
+            priorRequest = m.node.tasks[0].request
+
+            'bs:disable-next-line 1140
+            handleResponse({ ok: true, action: "poll", generation: 4, authenticated: true })
+            'bs:disable-next-line 1140
+            releaseTask(m.node.tasks[0])
+
+            m.assertEqual(state.pendingRequest.action, "authenticate")
+            m.assertFalse(state.taskBusy[0])
+            m.assertEqual(m.node.tasks[0].request, priorRequest)
+
+            'bs:disable-next-line 1140
+            dispatchPendingRequest()
+
+            m.assertTrue(state.taskBusy[0])
+            m.assertEqual(m.node.tasks[0].request.action, "authenticate")
+        end function
+
+        @it("retries transient Quick Connect polling failures")
+        function _()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 4
+            state.code = "ABC123"
+
+            'bs:disable-next-line 1140
+            handleResponse({ ok: false, action: "poll", generation: 4, status: 0, errorMessage: "offline" })
+
+            m.assertTrue(state.active)
+            m.assertEqual(m.top.progress.phase, "waiting")
+            m.assertEqual(m.top.progress.code, "ABC123")
+            m.assertEqual(m.node.pollTimer.control, "start")
+        end function
+
+        @it("ends Quick Connect after a terminal failure")
+        function _()
+            state = m.node.attempt
+            state.active = true
+            state.generation = 4
+
+            'bs:disable-next-line 1140
+            handleResponse({ ok: false, action: "authenticate", generation: 4, status: 400, errorMessage: "expired" })
+
+            m.assertFalse(state.active)
+            m.assertEqual(m.top.progress.phase, "failed")
+            m.assertEqual(m.top.progress.message, "expired")
+        end function
+
+        @it("discards a late credential exchange after cancellation")
+        function _()
+            m.useTaskMocks()
+            m.top.callFunc("startAttempt", { server: "https://server" })
+            generation = m.node.attempt.generation
+
+            m.top.callFunc("cancelAttempt", true)
+            'bs:disable-next-line 1140
+            handleResponse({ ok: true, action: "authenticate", generation: generation, payload: { AccessToken: "old" } })
+
+            m.assertInvalid(m.top.authenticationCompleted)
+            m.assertEqual(m.top.progress.phase, "idle")
+        end function
+
+        @it("delivers the successful credential exchange to the session owner")
+        function _()
+            m.useTaskMocks()
+            m.top.callFunc("startAttempt", { server: "https://server" })
+            response = { ok: true, action: "authenticate", generation: m.node.attempt.generation, payload: { AccessToken: "approved" } }
+
+            'bs:disable-next-line 1140
+            handleResponse(response)
+
+            m.assertEqual(m.top.authenticationCompleted, response)
+            m.assertEqual(m.top.progress.phase, "idle")
+        end function
+
+        function useTaskMocks()
+            tasks = []
+            for i = 0 to 1
+                task = CreateObject("roSGNode", "Group")
+                task.addField("request", "assocarray", false)
+                task.addField("control", "string", false)
+                tasks.Push(task)
+            end for
+            m.node.tasks = tasks
+        end function
+
+    end class
+
+end namespace

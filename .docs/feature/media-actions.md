@@ -81,6 +81,9 @@ deadline. Results are matched to the originating task. A late response after a
 deadline has no effect. MainScene checks the session before publishing item
 changes. If the viewer has returned to the same server and account, a completed
 delete still refreshes their data. Pages handle changes for their server and user.
+A rejected Live TV channel favorite publishes the fingerprint of the operation's
+token through the auth event bus. The operation still completes and releases
+the pending favorite. AuthController owns the sign-in decision.
 Watched and favorite changes apply in completion order. Rapid opposite toggles can temporarily show
 a different state until the page reloads.
 
