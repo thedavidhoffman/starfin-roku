@@ -38,17 +38,17 @@ package to confirm the deprecated-API warnings are gone.
 
 ## Feature-owned session expiry
 
-ThemeAudioController and TrailerDialog emit an always-notified
-`authenticationRequired` event containing `{ request, response }` only after
-their current-request lifecycle accepts a Jellyfin authentication failure.
-They stop their work before publishing. MainScene observes the controller and
-receives trailer events through OverlayHost, matches the captured server, user
-ID and nonempty token against the current session, and delegates to the existing
-account-expiry route. Superseded, cancelled, duplicate and previous-session
-responses cannot expire a replacement session.
+ThemeAudioController stops its current request and emits `authenticationRequired`
+with the captured request and response. MainScene checks the server, user ID,
+and token before delegating to account expiry.
+
+TrailerDialog accepts Jellyfin authentication failures only for the current
+catalog or local negotiation request. It stops trailer work before publishing
+the captured token's fingerprint on `Events.Auth.TokenRejected`. AuthController
+compares the fingerprint with the active token before expiring the session.
 
 Trailer catalog failures preserve status, authentication and failure details.
 Authentication failures do not also display the generic trailer retry dialog.
 Access denial, transport failures and YouTube errors retain their existing
 feature behavior; trailer encoding cleanup remains best-effort. Component
-coverage exercises owner cancellation, failure classification and shell routing.
+coverage exercises owner cancellation, failure classification and event delivery.

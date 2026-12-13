@@ -1,3 +1,4 @@
+import "pkg:/source/api/AuthToken.bs"
 import "pkg:/source/playback/PlaybackRequest.bs"
 import "pkg:/source/trailers/Trailers.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
@@ -84,7 +85,11 @@ end function
 sub onCatalogResponse(event as object)
     response = event.getData()
     if not AsyncLifecycle.IsCurrentResponse(m.trailer.lifecycle, response, "requestId") then return
-    if handleTrailerAuthenticationFailure(response) then return
+    if response.authExpired = true then
+        deactivateTrailers()
+        AuthToken.PublishRejection(m.trailer.request.token)
+        return
+    end if
     AsyncLifecycle.Deactivate(m.trailer.lifecycle)
     m.trailer.items = response.items
     if m.trailer.items = invalid then m.trailer.items = []
@@ -170,7 +175,11 @@ end sub
 sub onLocalResponse(event as object)
     response = event.getData()
     if not AsyncLifecycle.IsCurrentResponse(m.trailer.lifecycle, response, "requestId") then return
-    if handleTrailerAuthenticationFailure(response) then return
+    if response.authExpired = true then
+        deactivateTrailers()
+        AuthToken.PublishRejection(m.trailer.request.token)
+        return
+    end if
     AsyncLifecycle.Deactivate(m.trailer.lifecycle)
     if response.ok <> true then
         returnFromTrailer("This local trailer could not be loaded. Select it to try again.")
@@ -321,16 +330,5 @@ function focusContent() as boolean
     else
         m.top.setFocus(true)
     end if
-    return true
-end function
-
-'-------------------------------------------------------------------------------
-' handleTrailerAuthenticationFailure
-'-------------------------------------------------------------------------------
-function handleTrailerAuthenticationFailure(response as object) as boolean
-    if response.authExpired <> true then return false
-    request = m.trailer.request
-    deactivateTrailers()
-    m.top.authenticationRequired = { request: request, response: response }
     return true
 end function

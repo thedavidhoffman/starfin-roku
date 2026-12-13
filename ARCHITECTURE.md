@@ -52,8 +52,7 @@ owners of their own loading and rendering lifecycles.
   Startup and general-purpose helpers live at the root. `api/` holds Jellyfin
   contracts and HTTP helpers, and `store/` holds registry persistence and
   migrations. `home-helpers/` and `video-player-helpers/` hold feature-specific
-  helpers. `playback/` holds shared player contracts and policies, and
-  `trailers/` holds trailer catalog and provider logic. `library-browse/`,
+  helpers. `playback/` holds shared player contracts and policies. `library-browse/`,
   `media-presentation/`, and `settings/` hold shared browsing, card, artwork,
   status badge, and settings helpers. `media-options/` holds stream, chapter,
   and version selection. `media-actions/` holds title action contracts and item
@@ -516,6 +515,11 @@ router. See [.docs/feature/movie-extras.md](.docs/feature/movie-extras.md).
 
 ## Trailer playback
 
+Trailer code lives under `features/trailers/`. All three builds map its
+`components/`, `tasks/`, and `helpers/` directories to `pkg:/components/pages/Video/Trailers/`,
+`pkg:/components/tasks/Video/Trailers/`, and `pkg:/source/trailers/` respectively.
+Rooibos substitutes its TrailerPlayback XML fixture and uses the production playback script.
+
 Movie and TVShow expose trailer availability through VideoToolbar and emit a
 narrow overlay request carrying item and explicit session context. TrailerDialog
 owns the catalog/selection/resolution lifecycle under the top-level OverlayHost;
@@ -756,13 +760,13 @@ continues to retain library exclusions, and MainScene remains a router. See
 
 ### Feature authentication and Settings registration
 
-ThemeAudioController and TrailerDialog own rejection of stale authentication
-responses and stop their workflows before emitting authenticationRequired with
-the captured request and response. MainScene observes the controller directly
-and receives trailer events through OverlayHost's existing event routing. It
-matches server, user ID and token to the current session before delegating to
-account expiry. TrailerCatalogTask retains failure metadata. Cleanup tasks remain
-best-effort and do not initiate authentication UI.
+ThemeAudioController stops its workflow before emitting authenticationRequired
+with the captured request and response. MainScene matches its server, user ID
+and token to the current session before delegating to account expiry.
+TrailerDialog handles authenticated Jellyfin 401s from current catalog and
+local playback requests. It deactivates the trailer session, then publishes the
+captured token's fingerprint through AuthToken.PublishRejection. AuthController
+owns the fingerprint match and session expiry. Trailer cleanup is best-effort.
 
 SettingsContent owns a single ordered category definition containing presentation
 metadata and user/device membership. List metadata and storage are derived from

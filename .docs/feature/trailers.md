@@ -73,22 +73,22 @@ autoplay from an incomplete catalog; closing and reopening retries discovery.
 
 ## Ownership and lifecycle
 
-- `components/pages/Video/Trailers/` contains TrailerDialog, TrailerContent,
+- `features/trailers/components/` contains TrailerDialog, TrailerContent,
   TrailerListItem, TrailerPlayback, and YouTubeTrailerPlayback. The dialog owns the session state,
   correlation generations, selection requests, task lifetime, and local-stream
   cleanup. Content owns scrolling and focus; row components render entries.
   TrailerPlayback exclusively owns its Video node, timeout, and media controls.
   YouTubeTrailerPlayback owns ranked startup attempts and creates a fresh player
   for each attempt so queued Video/timer events cannot affect its successor.
-- `components/tasks/Video/Trailers/` contains catalog, metadata, YouTube resolver,
+- `features/trailers/tasks/` contains catalog, metadata, YouTube resolver,
   and local-transcode cleanup tasks. Local stream negotiation reuses
   VideoPlaybackInfoTask with the trailer item and an explicit zero start position.
-- `source/trailers/Trailers.bs` owns source/state/overlay contracts, URL parsing,
-  normalization, counting, and the overlay payload. `source/trailers/YouTubeTrailer.bs`
+- `features/trailers/helpers/Trailers.bs` owns source/state/overlay contracts, URL parsing,
+  normalization, counting, and the overlay payload. `features/trailers/helpers/YouTubeTrailer.bs`
   owns the external provider's client profiles, case-preserving request JSON,
-  bounded HTTP resolution. `source/trailers/YouTubeTrailerQuality.bs` owns manifest
+  bounded HTTP resolution. `features/trailers/helpers/YouTubeTrailerQuality.bs` owns manifest
   inspection, compatible progressive candidates, ranking, and URL deduplication.
-  `source/trailers/TrailerPlaybackResult.bs` defines completion/cancellation/failure reasons.
+  `features/trailers/helpers/TrailerPlaybackResult.bs` defines completion/cancellation/failure reasons.
 - Detail pages pass explicit item/server/token/user context. MainScene routes
   the overlay and coordinates theme audio and return focus. OverlayHost invokes
   feature cleanup on ordinary close, replacement, and navigation teardown.
@@ -252,9 +252,9 @@ The dialog captures its Jellyfin request context when opened and retains it for
 catalog loading, local negotiation, media authentication and encoding cleanup.
 The catalog task preserves HTTP failure metadata alongside items and requestId.
 A current catalog or local-negotiation authentication failure deactivates the
-dialog's work, then emits `authenticationRequired` with `{ request, response }`.
-The overlay request subscribes through `eventFields`; MainScene validates the
-captured session and uses the existing login recovery route. This path does not
-close normally, restart theme music or show a competing trailer retry message.
+dialog's work, then publishes `Events.Auth.TokenRejected` through
+`AuthToken.PublishRejection` using the captured request token. The event carries
+only its fingerprint. AuthController expires the matching active session and
+MainScene handles the usual sign-in recovery.
 Cancelled/superseded responses are ignored. YouTube and ordinary network errors
 retain their existing behavior, and cleanup remains best-effort.

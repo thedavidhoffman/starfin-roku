@@ -1,10 +1,21 @@
+import "pkg:/source/api/AuthToken.bs"
+
 namespace tests
 
     @SGNode("TrailerDialogTestHarness")
     @suite("Trailer dialog")
     class TrailerdialogTests extends rooibos.BaseTestSuite
 
+        private sub observeTokenRejections()
+            m.rejectionListener = CreateObject("roSGNode", "EventBusTestListener")
+            m.rejectionListener.callFunc("startListening", "authTokenRejected")
+        end sub
+
         protected override function afterEach()
+            if m.rejectionListener <> invalid then
+                m.rejectionListener.callFunc("stopListening", "authTokenRejected")
+                m.rejectionListener = invalid
+            end if
             m.top.callFunc("deactivateTrailers")
         end function
 
@@ -148,11 +159,13 @@ namespace tests
 
         @it("returns single-trailer failure through the overlay close result")
         function _()
+            m.observeTokenRejections()
             entries = m.candidates()
             m.catalog([entries[0]])
             'bs:disable-next-line 1140
-            onYouTubeResponse(m.event({ requestId: m.node.trailer.generation, ok: false }))
+            onYouTubeResponse(m.event({ requestId: m.node.trailer.generation, ok: false, status: 401 }))
 
+            m.assertEqual(m.rejectionListener.deliveries, 0)
             m.assertTrue(m.top.closeRequested)
             m.assertTrue(m.top.errorMessage <> "")
             m.assertFalse(m.top.findNode("dialog").visible)
@@ -272,7 +285,6 @@ namespace tests
 
         private function open()
             m.top.callFunc("deactivateTrailers")
-            m.top.authenticationRequired = invalid
             m.top.closeRequested = false
             m.top.trailerRequest = { item: { Id: "parent" }, server: "https://server", token: "token", userId: "user" }
             getGlobalAa().trailerMessage = ""
@@ -326,13 +338,14 @@ namespace tests
 
         @it("stops trailer catalog before reporting expiry")
         function _()
+            m.observeTokenRejections()
             m.open()
 
             'bs:disable-next-line 1140
             onCatalogResponse(m.event({ requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }))
 
-            m.assertEqual(m.top.authenticationRequired.request.token, "token")
-            m.assertEqual(m.top.authenticationRequired.request.userId, "user")
+            m.assertEqual(m.rejectionListener.deliveries, 1)
+            m.assertEqual(m.rejectionListener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("token") })
             m.assertEqual(m.node.trailer.state, "closed")
             m.assertEqual(m.node.trailer.loadingIndicator.control, "stop")
             m.assertInvalid(m.node.trailer.activePlayer)
@@ -342,6 +355,7 @@ namespace tests
 
         @it("ignores cancelled trailer catalog expiry")
         function _()
+            m.observeTokenRejections()
             m.open()
             failure = { requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }
             m.top.callFunc("deactivateTrailers")
@@ -349,11 +363,12 @@ namespace tests
             'bs:disable-next-line 1140
             onCatalogResponse(m.event(failure))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
         end function
 
         @it("ignores superseded trailer catalog expiry")
         function _()
+            m.observeTokenRejections()
             m.open()
             failure = { requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }
             'bs:disable-next-line 1140
@@ -362,45 +377,47 @@ namespace tests
             'bs:disable-next-line 1140
             onCatalogResponse(m.event(failure))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
         end function
 
         @it("ignores duplicate trailer catalog expiry")
         function _()
+            m.observeTokenRejections()
             m.open()
             failure = { requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }
             'bs:disable-next-line 1140
             onCatalogResponse(m.event(failure))
-            m.top.authenticationRequired = invalid
 
             'bs:disable-next-line 1140
             onCatalogResponse(m.event(failure))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 1)
         end function
 
         @it("keeps ordinary catalog failure on the retry path")
         function _()
+            m.observeTokenRejections()
             m.open()
 
             'bs:disable-next-line 1140
             onCatalogResponse(m.event({ requestId: m.node.trailer.generation, ok: false, status: 403, items: [] }))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
             m.assertEqual(m.node.trailer.state, "choosing")
             m.assertTrue(getGlobalAa().trailerMessage <> "")
         end function
 
         @it("stops trailer negotiation before reporting expiry")
         function _()
+            m.observeTokenRejections()
             m.catalog(m.localCandidates())
             m.node.trailer.content.itemSelected = 0
 
             'bs:disable-next-line 1140
             onLocalResponse(m.event({ requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }))
 
-            m.assertEqual(m.top.authenticationRequired.request.token, "token")
-            m.assertEqual(m.top.authenticationRequired.request.userId, "user")
+            m.assertEqual(m.rejectionListener.deliveries, 1)
+            m.assertEqual(m.rejectionListener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("token") })
             m.assertEqual(m.node.trailer.state, "closed")
             m.assertEqual(m.node.trailer.loadingIndicator.control, "stop")
             m.assertInvalid(m.node.trailer.activePlayer)
@@ -410,6 +427,7 @@ namespace tests
 
         @it("ignores cancelled trailer negotiation expiry")
         function _()
+            m.observeTokenRejections()
             m.catalog(m.localCandidates())
             m.node.trailer.content.itemSelected = 0
             failure = { requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }
@@ -418,11 +436,12 @@ namespace tests
             'bs:disable-next-line 1140
             onLocalResponse(m.event(failure))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
         end function
 
         @it("ignores superseded trailer negotiation expiry")
         function _()
+            m.observeTokenRejections()
             m.catalog(m.localCandidates())
             m.node.trailer.content.itemSelected = 0
             failure = { requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }
@@ -432,47 +451,49 @@ namespace tests
             'bs:disable-next-line 1140
             onLocalResponse(m.event(failure))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
         end function
 
         @it("ignores duplicate trailer negotiation expiry")
         function _()
+            m.observeTokenRejections()
             m.catalog(m.localCandidates())
             m.node.trailer.content.itemSelected = 0
             failure = { requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }
             'bs:disable-next-line 1140
             onLocalResponse(m.event(failure))
-            m.top.authenticationRequired = invalid
 
             'bs:disable-next-line 1140
             onLocalResponse(m.event(failure))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 1)
         end function
 
         @it("keeps ordinary negotiation failure on the retry path")
         function _()
+            m.observeTokenRejections()
             m.catalog(m.localCandidates())
             m.node.trailer.content.itemSelected = 0
 
             'bs:disable-next-line 1140
             onLocalResponse(m.event({ requestId: m.node.trailer.generation, ok: false, status: 403, items: [] }))
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
             m.assertEqual(m.node.trailer.state, "choosing")
             m.assertTrue(getGlobalAa().trailerMessage <> "")
         end function
 
         @it("retains captured session context if the input field changes")
         function _()
+            m.observeTokenRejections()
             m.open()
             m.top.trailerRequest = { server: "https://other", userId: "other", token: "other" }
 
             'bs:disable-next-line 1140
             onCatalogResponse(m.event({ requestId: 1, ok: false, authExpired: true }))
 
-            m.assertEqual(m.top.authenticationRequired.request.server, "https://server")
-            m.assertEqual(m.top.authenticationRequired.request.token, "token")
+            m.assertEqual(m.rejectionListener.deliveries, 1)
+            m.assertEqual(m.rejectionListener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("token") })
         end function
 
     end class

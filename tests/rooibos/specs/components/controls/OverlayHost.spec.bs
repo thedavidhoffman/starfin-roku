@@ -638,20 +638,17 @@ namespace tests
             m.top.callFunc("closeOverlay")
         end function
 
-        @it("forwards trailer authentication through the configured event boundary")
+        @it("delivers a hosted trailer catalog rejection directly to the auth bus")
         function _()
-            m.top.callFunc("closeOverlay", false)
-            request = m.trailerRequest()
-            request.eventFields = ["authenticationRequired"]
-            overlay = m.top.callFunc("openOverlay", request)
+            overlay = m.top.callFunc("openOverlay", m.trailerRequest())
             task = overlay.findNode("TrailerCatalogTask")
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
 
             task.response = { requestId: task.request.requestId, ok: false, authExpired: true, status: 401 }
+            listener.callFunc("stopListening", "authTokenRejected")
 
-            m.assertEqual(m.top.eventRaised.field, "authenticationRequired")
-            m.assertEqual(m.top.eventRaised.request.id, "trailers")
-            m.assertEqual(m.top.eventRaised.value.request.token, "token")
-            m.assertTrue(m.top.eventRaised.value.response.authExpired)
+            m.assertEqual(listener.deliveries, 1)
             m.assertEqual(overlay.findNode("trailerSpinner").control, "stop")
             m.top.callFunc("closeOverlay", false)
         end function
