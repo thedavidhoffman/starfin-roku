@@ -27,7 +27,6 @@ namespace tests
             m.node.pageState.detailsLoad = LatestRequestLifecycle.Create()
             m.node.pageState.detailsTaskPool.nextIndex = 0
             m.top.selectedEpisodeDetails = invalid
-            m.top.overlayRequested = invalid
             m.top.seasonWatchedStateChanged = invalid
             m.top.closeRequested = false
             scene = m.node.top.getScene()
@@ -54,12 +53,12 @@ namespace tests
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, request.seasonId)
             m.node.pageState.episodes = [{ Id: "a" }, { Id: "b" }]
             change = { server: request.server, userId: request.userId, action: "deleted", itemType: "Episode", seasonId: request.seasonId, itemId: "a" }
-            m.global.mediaItemChanged = change
+            EventBus.Publish(Events.Media.ItemChanged, change)
             first = m.node.pageState.detailsLoad.latestRequestId
             m.assertEqual(m.node.pageState.episodes.Count(), 0)
 
             change.itemId = "b"
-            m.global.mediaItemChanged = change
+            EventBus.Publish(Events.Media.ItemChanged, change)
 
             m.assertTrue(m.node.pageState.detailsLoad.latestRequestId > first)
             m.assertEqual(m.node.pageState.detailsLoad.pending.request.requestId, m.node.pageState.detailsLoad.latestRequestId)
@@ -72,7 +71,7 @@ namespace tests
 
             m.top.visible = true
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, m.top.loadRequest.seasonId)
-            m.global.mediaItemChanged = { server: m.top.loadRequest.server, userId: m.top.loadRequest.userId, itemId: "second", action: "deleted" }
+            EventBus.Publish(Events.Media.ItemChanged, { server: m.top.loadRequest.server, userId: m.top.loadRequest.userId, itemId: "second", action: "deleted" })
 
             m.assertFalse(m.node.pageState.episodesLoaded)
             m.assertEqual(m.node.pageState.deletedEpisodeIndex, 1)
@@ -1314,14 +1313,13 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("options", true))
 
-            request = m.top.overlayRequested
-            m.assertEqual(request.id, "mediaActions")
+            request = m.global.mediaActionsOpenRequested
             m.assertEqual(request.sourcePage, "tvSeason")
             m.assertEqual(request.item.Id, "episode-2")
             m.assertTrue(request.watchedOnly)
-            m.assertEqual(request.server, "http://server")
-            m.assertEqual(request.token, "token")
-            m.assertEqual(request.userId, "user")
+            m.assertInvalid(request.server)
+            m.assertInvalid(request.token)
+            m.assertInvalid(request.userId)
         end function
 
         @it("opens watched actions for the focused vertical episode")
@@ -1336,15 +1334,17 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("options", true))
 
-            m.assertEqual(m.top.overlayRequested.item.Id, "episode-1")
+            request = m.global.mediaActionsOpenRequested
+            m.assertEqual(request.item.Id, "episode-1")
         end function
 
         @it("ignores Options release")
         function _()
+            previousIntent = m.global.mediaActionsOpenRequested
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", false))
 
-            m.assertInvalid(m.top.overlayRequested)
+            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
         end function
 
         @it("opens episode watched actions in All Episodes")
@@ -1359,11 +1359,13 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("options", true))
 
-            m.assertEqual(m.top.overlayRequested.item.Id, "episode-1")
+            request = m.global.mediaActionsOpenRequested
+            m.assertEqual(request.item.Id, "episode-1")
         end function
 
         @it("ignores Options outside episode list focus")
         function _()
+            previousIntent = m.global.mediaActionsOpenRequested
             'bs:disable-next-line 1140
             renderEpisodes([m.createEpisode("episode-1")])
             m.node.episodesList.setFocus(false)
@@ -1372,11 +1374,12 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", true))
 
-            m.assertInvalid(m.top.overlayRequested)
+            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
         end function
 
         @it("does not open episode actions for the season summary")
         function _()
+            previousIntent = m.global.mediaActionsOpenRequested
             m.top.settings = { "tv-ep-list-scroll": "vertical", "show-season-summary-card": "on" }
             'bs:disable-next-line 1140
             renderEpisodes([m.createEpisode("episode-1")])
@@ -1386,17 +1389,18 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", true))
 
-            m.assertInvalid(m.top.overlayRequested)
+            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
         end function
 
         @it("does not open episode actions while loading")
         function _()
+            previousIntent = m.global.mediaActionsOpenRequested
             m.node.pageState.episodesLoaded = false
 
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", true))
 
-            m.assertInvalid(m.top.overlayRequested)
+            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
         end function
 
         @it("preserves the current episode selection after another episode is marked watched")

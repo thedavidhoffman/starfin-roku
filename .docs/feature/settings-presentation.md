@@ -105,7 +105,7 @@ the saved/pending selection, including pending edits.
 
 SettingsStore owns normalization and the local snapshot. Account settings include
 burn-in. Device-wide values include startup account selection, account badge visibility, video
-streaming mode, the TMDB API key, and **Show Delete in Title Options**. This last setting
+streaming mode, the TMDB API key, and **Show Delete in Media Actions**. This last setting
 appears below the API key in Device > General and defaults to Off. The old global burn-in value is ignored
 and deleted during normal settings saving, as described in the account subtitle
 document. Accounts without a saved burn-in value use During transcoding.

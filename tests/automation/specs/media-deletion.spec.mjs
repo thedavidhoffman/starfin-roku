@@ -1,33 +1,41 @@
 import assert from 'node:assert/strict';
 import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { startHomeRefreshFixture } from '../support/home-refresh-fixture.mjs';
-import { waitFor } from '../support/lifecycle.mjs';
-import { focusHomeItem, press, set, value } from '../support/remote-keys.mjs';
+import { relaunchStarfin, waitFor } from '../support/lifecycle.mjs';
+import { focusHomeItem, press, value } from '../support/remote-keys.mjs';
 
-describe('Title Options fixture deletion', function () {
+describe('Media Actions fixture deletion', function () {
   this.timeout(180000);
   const movie = { Id: 'delete-fixture-movie', Name: 'Delete fixture movie', Type: 'Movie', ImageTags: {} };
   const survivor = { ...movie, Id: 'surviving-fixture-movie', Name: 'Surviving movie' };
   const setting = 'show-delete-in-title-options';
   const options = '#overlayHost.0';
   const confirmation = '#confirmationOverlayHost.0';
-  let env, fixture, originalSetting, originalHome;
+  let env, fixture, originalGlobals, fixtureSection;
   const focused = path => env.odc.hasFocus({ base: 'scene', keyPath: path });
   const deletes = () => fixture.requests.filter(request => request.method === 'DELETE');
 
   beforeEach(async function () {
     env = await ensureAuthenticated();
     const registry = await env.odc.readRegistry();
-    originalSetting = registry.values.STARFIN_ROKU?.[setting] ?? null;
-    await env.odc.writeRegistry({ values: { STARFIN_ROKU: { [setting]: 'on' } } });
-    await relaunchAuthenticatedStarfin();
-    originalHome = await value(env, '#homePage.loadRequest');
     fixture = await startHomeRefreshFixture(env.selectedDevice.host, movie, [movie, survivor]);
     const prefs = Object.fromEntries(Array.from({ length: 10 }, (_, i) => ['homesection' + i, 'none']));
     fixture.setHomePreferences({ ...prefs, homesection0: 'latestmedia' });
-    await set(env, '#homePage.loadRequest', { ...originalHome, server: fixture.url, token: 'fixture-only-token', homePreferences: { latestItemsExcludes: [] } });
-    await env.odc.callFunc({ base: 'scene', keyPath: '#homePage', funcName: 'activate', funcParams: [true] });
-    await waitFor(async () => await value(env, '#homePage.ready') && await value(env, '#shelvesGroup.0.rowContent.0.raw.Id') === movie.Id, 'fixture Home');
+    const { userId, token } = fixture.account;
+    const accountKey = new URL(fixture.url).host + '/' + userId;
+    const section = 'STARFIN_ACCOUNT_' + accountKey;
+    assert.ok(!Object.hasOwn(registry.values, section), 'fixture requires a fresh account section');
+    fixtureSection = section;
+    const globals = { [setting]: 'on', 'select-account-at-startup': 'off', 'active-account-key': accountKey, server: fixture.url };
+    originalGlobals = Object.fromEntries(Object.keys(globals).map(key => [key, registry.values.STARFIN_ROKU?.[key] ?? null]));
+    await env.odc.writeRegistry({ values: {
+      STARFIN_ROKU: globals,
+      [section]: { server: fixture.url, 'user-id': userId, username: 'Delete fixture', token }
+    } });
+    await relaunchStarfin(env);
+    await waitFor(async () => await value(env, '#authController.authenticatedSession.server') === fixture.url
+      && await value(env, '#homePage.ready') && await value(env, '#shelvesGroup.0.rowContent.0.raw.Id') === movie.Id,
+    'authenticated fixture Home');
     await openConfirmation(movie);
   });
 
@@ -35,7 +43,7 @@ describe('Title Options fixture deletion', function () {
     await focusHomeItem(env, 'latest:fixture-movies', target.Id);
     await press(env, 'Option');
     await waitFor(async () => await value(env, options + '.subtype()') === 'MediaActionsDialog', 'Home title dialog');
-    await waitFor(() => focused(options + '.#content.0.#actionCards.0'), 'title actions');
+    await waitFor(() => focused(options + '.#content.0.#actionCards.0'), 'media actions');
     const actions = await value(env, options + '.options');
     const index = actions.findIndex(action => action.key === 'DeleteItem');
     assert.ok(index >= 0);
@@ -50,8 +58,8 @@ describe('Title Options fixture deletion', function () {
     }
     await waitFor(() => focused(confirmation + '.#content.0.#cancel'), 'confirmation on Cancel');
     // Never confirm unless the actual command is addressed to this fixture and synthetic item.
-    assert.equal(await value(env, '#overlayHost.eventRaised.value.server'), fixture.url);
-    assert.equal(await value(env, '#overlayHost.eventRaised.value.itemId'), target.Id);
+    assert.equal(await value(env, options + '.deleteRequested.server'), fixture.url);
+    assert.equal(await value(env, options + '.deleteRequested.itemId'), target.Id);
     assert.equal(await value(env, confirmation + '.item.Id'), target.Id);
     await press(env, 'Right');
     await waitFor(() => focused(confirmation + '.#content.0.#deleteButton'), 'confirmation on Delete');
@@ -59,12 +67,14 @@ describe('Title Options fixture deletion', function () {
 
   afterEach(async function () {
     try {
-      if (originalHome) await set(env, '#homePage.loadRequest', originalHome);
-      if (originalSetting !== undefined) await env.odc.writeRegistry({ values: { STARFIN_ROKU: { [setting]: originalSetting } } });
+      if (originalGlobals) {
+        await env.odc.writeRegistry({ values: { STARFIN_ROKU: originalGlobals } });
+        await env.odc.deleteRegistrySections({ sections: [fixtureSection] });
+        await relaunchAuthenticatedStarfin();
+      }
     } finally {
       if (fixture) await fixture.close();
-      originalHome = originalSetting = fixture = undefined;
-      await relaunchAuthenticatedStarfin();
+      originalGlobals = fixtureSection = fixture = undefined;
     }
   });
 

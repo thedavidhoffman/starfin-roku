@@ -130,7 +130,7 @@ describe('Starfin TV series library', function () {
       await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#actionCard-0' }), 'season action card focus');
       const dialog = await environment.odc.getValues({ requests: {
         item: { base: 'scene', keyPath: '#overlayHost.0.item' },
-        showDelete: { base: 'scene', keyPath: '#overlayHost.0.showDeleteInTitleOptions' },
+        showDelete: { base: 'scene', keyPath: '#overlayHost.0.showDeleteInMediaActions' },
         options: { base: 'scene', keyPath: '#overlayHost.0.options' }
       }});
       assert.equal(dialog.results.item.value.Id, seasonCards[seasonIndex].raw.Id);

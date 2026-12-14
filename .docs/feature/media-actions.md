@@ -1,4 +1,4 @@
-# Title Actions
+# Media Actions
 
 The feature lives under `features/media-actions/`. Its components present the
 action menu and deletion confirmation. MediaActionsController coordinates the
@@ -10,8 +10,8 @@ package paths.
 
 Press `*` while focused on a title card in Home, Search, the video or music
 library, a series' season grid, or a season's episode list to open the shared
-Title Actions dialog. A centered, rounded 512 × 288 frame sits above the title
-for every menu length. On Home poster rows and in all Movie and TV library layouts, Title Options uses the selected
+Media Actions dialog. A centered, rounded 512 × 288 frame sits above the title
+for every menu length. On Home poster rows and in all Movie and TV library layouts, Media Actions uses the selected
 item's Thumb, then its first Backdrop, then the displayed card artwork. The
 image fits inside the header at its original proportions. The choice uses the
 metadata already on the card. Season cards on the series page carry their displayed
@@ -42,7 +42,7 @@ that truncate at rest and scroll on focus. The first action starts focused.
 Up and Down move through the actions. When a message takes focus, the selected
 row loses its highlight and pauses scrolling. Dismissing the message restores
 focus to that row.
-OK invokes the focused action. Delete opens a confirmation over Title Actions. Other actions close the dialog. Back closes it without taking an
+OK invokes the focused action. Delete opens a confirmation over Media Actions. Other actions close the dialog. Back closes it without taking an
 action and returns focus to the originating view.
 
 Action availability is based on the selected item and where the dialog was
@@ -56,14 +56,18 @@ DialogOptionButton centers the icon vertically and gives wrapped and scrolling
 labels the full row height with a 3-pixel downward offset to visually align the lettering with the icon.
 Delete uses DialogDangerOptionButton with the same resting appearance and a
 solid red highlight with a white icon and label when focused.
-OverlayHost and MainScene retain their existing routing and focus-return roles.
+Each launcher publishes the selected item metadata, artwork, source page, and offered options
+in `Events.Media.OpenActionsDialog`. MediaActionsController receives the event,
+reads the active session from AuthController, and passes the private dialog request
+to the primary OverlayHost. It checks that session again when the user
+chooses an action. OverlayHost restores the control that held focus before opening.
 
 ## Delete from server
 
-**Settings > Device > General > Show Delete in Title Options** defaults to Off for all accounts on the Roku. MainScene includes the current device preference in each Title Options request. Off hides Delete and skips its permission lookup. After enabling it and closing Settings,
+**Settings > Device > General > Show Delete in Media Actions** defaults to Off for all accounts on the Roku. MediaActionsController reads the preference each time it opens the dialog. Off hides Delete and skips its permission lookup. After enabling it and closing Settings,
 Delete appears last when Jellyfin grants the signed-in user `CanDelete` for the
 selected item. Browsing requests omit the permission field. If the title already includes
-`CanDelete`, Title Options opens immediately using that value. Otherwise, with Delete
+`CanDelete`, Media Actions opens immediately using that value. Otherwise, with Delete
 enabled, the dialog waits for the selected item's permission check to finish before opening.
 A grant shows Delete on the first opening. A denial or lookup failure opens the menu with the other actions.
 Back during the wait cancels opening the menu. Longer action lists scroll under the header as focus moves.
@@ -72,7 +76,7 @@ The confirmation heading is **Delete from server?** The question and warning sha
 
 Cancel starts focused. The confirmation's Delete button shows white text on
 the standard dark background at rest and a solid red background on focus. Cancel
-and Back return to Title Actions before submission. Confirming immediately disables
+and Back return to Media Actions before submission. Confirming immediately disables
 the buttons and sends one authenticated `DELETE /Items/{id}`. While progress is
 visible, Back dismisses both dialogs. The controller keeps the request alive, so
 another item can be confirmed while the first deletion is pending. Reopening
@@ -80,15 +84,15 @@ Delete for the same item on the same server and account shows the existing
 operation's progress.
 
 Only the confirmation can submit a delete. After handling navigation and Home hide
-actions, the Title Options close handler forwards only watched and favorite commands.
+actions, the Media Actions close handler forwards only watched and favorite commands.
 It logs and ignores any unexpected command, including `DeleteItem`.
 
 MediaActionsController starts a fresh task for each watched, favorite, or delete
 action and retains it in an array until it responds or reaches its 65-second
 deadline. Results are matched to the originating task. A late response after a
-deadline has no effect. MainScene checks the session before publishing item
+deadline has no effect. MediaActionsController checks the session before publishing item
 changes. If the viewer has returned to the same server and account, a completed
-delete still refreshes their data. Pages handle changes for their server and user.
+delete still refreshes their data. Pages subscribe to `Events.Media.ItemChanged` and handle changes for their server and user.
 A rejected Live TV channel favorite publishes the fingerprint of the operation's
 token through the auth event bus. The operation still completes and releases
 the pending favorite. AuthController owns the sign-in decision.
@@ -97,7 +101,7 @@ a different state until the page reloads.
 
 Successful deletion closes its own confirmation if still open. A timeout or
 lost response reports an uncertain result and refreshes from Jellyfin. Neither
-case retries the delete. Page refreshes wait for an unrelated Title Actions
+case retries the delete. Page refreshes wait for an unrelated Media Actions
 dialog to close so the refresh cannot take its focus. In Search, the refresh
 uses the query that produced the visible results and preserves any keyboard draft.
 A background deletion refresh preserves focus on the Home header or library controls.
@@ -107,5 +111,5 @@ pages use the deleted item's parent ID to refresh again if another deletion
 finishes while the previous list is reloading.
 A failed post-delete video library reload retries on activation before paging.
 Deleting an episode invalidates the matching series page’s cached playback targets.
-If deletion fails, the user sees an acknowledgment over Title Actions. An authorization failure also
+If deletion fails, the user sees an acknowledgment over Media Actions. An authorization failure also
 removes Delete for the rest of that dialog session.

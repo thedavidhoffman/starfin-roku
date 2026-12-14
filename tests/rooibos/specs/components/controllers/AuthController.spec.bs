@@ -38,6 +38,7 @@ namespace tests
             m.assertInvalid(controller.findNode("authApiTask").request)
             m.assertInvalid(controller.loginRequired)
             m.assertInvalid(controller.loginFailed)
+            m.assertInvalid(controller.callFunc("getActiveSession"))
             m.assertInvalid(controller.sessionExpired)
             m.assertInvalid(controller.quickConnectState)
         end function
@@ -192,6 +193,9 @@ namespace tests
 
             'bs:disable-next-line 1140
             storeAuthenticatedSession(response)
+
+            active = m.top.callFunc("getActiveSession")
+            m.assertEqual(active, { server: response.server, token: "fixture", userId: "denied", sessionGeneration: m.top.sessionGeneration })
 
             m.assertEqual(m.top.authenticatedSession.homePreferences.latestItemsExcludes, [])
             m.assertFalse(m.top.authenticatedSession.permissions.canAccessLiveTv)
@@ -381,6 +385,32 @@ namespace tests
             m.assertEqual(task.request, { action: "authorize", server: "https://other", userId: "user", token: "other-token" })
             m.assertEqual(m.node.savedSession, previous)
             m.assertEqual(m.node.authState.pendingSwitch.source, "startup")
+        end function
+
+        @it("keeps the active snapshot when switching accounts fails")
+        function _()
+            session = { server: "https://one", token: "first", userId: "viewer", sessionGeneration: m.top.sessionGeneration }
+            m.node.activeSession = session
+            m.node.authState.pendingSwitch = { accountKey: "two/other", source: "header", account: { accountKey: "two/other" } }
+
+            'bs:disable-next-line 1140
+            handleAuthError({ ok: false, errorMessage: "Unavailable" }, "authorize")
+
+            m.assertEqual(m.top.callFunc("getActiveSession"), session)
+            m.assertEqual(m.top.sessionGeneration, session.sessionGeneration)
+            m.node.activeSession = invalid
+        end function
+
+        @it("invalidates the active snapshot and its generation on logout")
+        function _()
+            generation = m.top.sessionGeneration
+            m.node.activeSession = { server: "https://one", token: "first", userId: "viewer", sessionGeneration: generation }
+            m.node.savedSession = { accountKey: "", token: "" }
+
+            m.top.logoutRequest = {}
+
+            m.assertInvalid(m.top.callFunc("getActiveSession"))
+            m.assertEqual(m.top.sessionGeneration, generation + 1)
         end function
 
         @describe("token rejection events")

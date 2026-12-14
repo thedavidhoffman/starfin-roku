@@ -46,15 +46,43 @@ namespace tests
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, request.itemId)
             m.node.pageState.seasons = [{ Id: "a" }, { Id: "b" }]
             change = { server: request.server, userId: request.userId, action: "deleted", itemType: "Season", seriesId: request.itemId, itemId: "a" }
-            m.global.mediaItemChanged = change
+            EventBus.Publish(Events.Media.ItemChanged, change)
             first = m.node.pageState.detailsLoad.latestRequestId
             m.assertEqual(m.node.pageState.seasons.Count(), 0)
 
             change.itemId = "b"
-            m.global.mediaItemChanged = change
+            EventBus.Publish(Events.Media.ItemChanged, change)
 
             m.assertTrue(m.node.pageState.detailsLoad.latestRequestId > first)
             m.assertEqual(m.node.pageState.detailsLoad.pending.request.requestId, m.node.pageState.detailsLoad.latestRequestId)
+        end function
+
+        @it("starts another refresh when the same reconciliation event is published twice")
+        function _()
+            request = m.createRequest()
+            m.top.loadRequest = request
+            m.top.visible = true
+            AsyncLifecycle.Begin(m.node.pageState.lifecycle, request.itemId)
+            change = { server: request.server, userId: request.userId, action: "reconcile", itemType: "Season", seriesId: request.itemId, itemId: "a" }
+
+            EventBus.Publish(Events.Media.ItemChanged, change)
+            first = m.node.pageState.detailsLoad.latestRequestId
+            EventBus.Publish(Events.Media.ItemChanged, change)
+
+            m.assertTrue(m.node.pageState.detailsLoad.latestRequestId > first)
+        end function
+
+        @it("ignores a season deletion from another user on the same server")
+        function _()
+            request = m.createRequest()
+            m.top.loadRequest = request
+            m.top.visible = true
+            AsyncLifecycle.Begin(m.node.pageState.lifecycle, request.itemId)
+            previous = m.node.pageState.detailsLoad.latestRequestId
+
+            EventBus.Publish(Events.Media.ItemChanged, { server: request.server, userId: "another-user", action: "deleted", itemType: "Season", seriesId: request.itemId, itemId: "a" })
+
+            m.assertEqual(m.node.pageState.detailsLoad.latestRequestId, previous)
         end function
 
         @it("remembers the season grid position across the reload")
@@ -65,7 +93,7 @@ namespace tests
             m.top.visible = true
             m.node.pageState.seasons = [{ Id: "season-1" }]
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, "series-1")
-            m.global.mediaItemChanged = { server: m.top.loadRequest.server, userId: m.top.loadRequest.userId, itemId: "season-1", action: "deleted" }
+            EventBus.Publish(Events.Media.ItemChanged, { server: m.top.loadRequest.server, userId: m.top.loadRequest.userId, itemId: "season-1", action: "deleted" })
 
             m.assertEqual(m.node.pageState.deletedSeasonIndex, index)
         end function
@@ -397,7 +425,7 @@ namespace tests
 
         @describe("season media actions")
 
-        @it("opens actions for the focused season with its session context")
+        @it("captures the focused season privately for Media Actions")
         function _()
             m.node.pageState.seasons = [m.createSeason("season-1", "Season 1")]
             'bs:disable-next-line 1140
@@ -409,19 +437,20 @@ namespace tests
             handled = onKeyEvent("options", true)
 
             m.assertTrue(handled)
-            m.assertEqual(m.top.overlayRequested.id, "mediaActions")
-            m.assertEqual(m.top.overlayRequested.sourcePage, "tvShow")
-            m.assertEqual(m.top.overlayRequested.item.Id, "season-1")
-            m.assertEqual(m.top.overlayRequested.item.Type, "Season")
-            m.assertTrue(m.top.overlayRequested.fitArtwork)
-            m.assertEqual(m.top.overlayRequested.server, "http://server")
-            m.assertEqual(m.top.overlayRequested.token, "token")
-            m.assertEqual(m.top.overlayRequested.userId, "user")
+            request = m.global.mediaActionsOpenRequested
+            m.assertEqual(request.sourcePage, "tvShow")
+            m.assertEqual(request.item.Id, "season-1")
+            m.assertEqual(request.item.Type, "Season")
+            m.assertTrue(request.fitArtwork)
+            m.assertInvalid(request.server)
+            m.assertInvalid(request.token)
+            m.assertInvalid(request.userId)
             m.assertInvalid(m.top.selectedSeason)
         end function
 
         @it("ignores options outside the season grid")
         function _()
+            previousIntent = m.global.mediaActionsOpenRequested
             'bs:disable-next-line 1140
             focusVideoToolbar()
             m.assertFalse(m.top.findNode("seasonsGrid").isInFocusChain())
@@ -431,7 +460,7 @@ namespace tests
             handled = onKeyEvent("options", true)
 
             m.assertFalse(handled)
-            m.assertInvalid(m.top.overlayRequested)
+            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
         end function
 
         @it("applies season watched true to data and the card without moving focus")

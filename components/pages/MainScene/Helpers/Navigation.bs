@@ -1,26 +1,10 @@
-import "pkg:/source/media-actions/MediaDeletion.bs"
 import "pkg:/source/MediaItem.bs"
 import "pkg:/source/media-actions/MediaState.bs"
 import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/tv/LiveTvGuideOptions.bs"
-import "pkg:/source/media-actions/WatchedAction.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/media-options/MediaOptionsSession.bs"
 import "pkg:/source/home-helpers/HomeVideoPlayback.bs"
-import "pkg:/source/task-lifecycle/RequestFailure.bs"
-import "pkg:/source/home-helpers/HomeDismissals.bs"
-
-'-------------------------------------------------------------------------------
-' openPageOverlay
-'-------------------------------------------------------------------------------
-sub openPageOverlay(request as object)
-    if request.id = "mediaActions" then
-        request.eventFields = ["deleteRequested"]
-        request.sessionGeneration = m.sessionGeneration
-        request.showDeleteInTitleOptions = SettingsStore.GetSettingValue(m.settings, SettingsStore.Key.ShowDeleteInTitleOptions) = SettingsStore.Toggle.On
-    end if
-    m.overlayHost.callFunc("openOverlay", request)
-end sub
 
 '-------------------------------------------------------------------------------
 ' navHandleHomeOverlayRequested
@@ -29,7 +13,7 @@ sub navHandleHomeOverlayRequested()
     request = m.homePage.overlayRequested
     if request = invalid then return
 
-    openPageOverlay(request)
+    m.overlayHost.callFunc("openOverlay", request)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -130,7 +114,6 @@ sub navHandleOverlayClosed()
     closed = m.overlayHost.closed
     if closed = invalid then return
 
-    refreshDeferredDeletions()
     request = closed.request
     if request <> invalid and request.id = LiveTvBrowse.Overlay.Browse then
         liveTvHandleBrowseClosed(closed)
@@ -243,12 +226,6 @@ sub navHandleOverlayClosed()
         return
     end if
 
-    if request <> invalid and request.id = "mediaActions" then
-        clearConfirmation()
-        navHandleMediaActionsOverlayClosed(closed)
-        return
-    end if
-
     if request <> invalid and isStreamOptionsOverlayRequest(request) then
         navHandleStreamOptionsOverlayClosed(closed)
         return
@@ -289,11 +266,6 @@ end sub
 sub navHandleOverlayEventRaised()
     raised = m.overlayHost.eventRaised
     if raised = invalid or raised.request = invalid then return
-
-    if raised.request.id = "mediaActions" and raised.field = "deleteRequested" then
-        routeMediaDeleteConfirmation(raised.value, raised.request)
-        return
-    end if
 
     if raised.request.id = "logs" and raised.field = "confirmationRequested" then
         routeLogUploadConfirmation(raised.value)
@@ -342,69 +314,28 @@ sub navHandleOverlayEventRaised()
 end sub
 
 '-------------------------------------------------------------------------------
-' navHandleMediaActionsOverlayClosed
+' onDestinationRequested
 '-------------------------------------------------------------------------------
-sub navHandleMediaActionsOverlayClosed(closed as object)
-    request = closed.request
-    overlay = closed.overlay
-    if request = invalid or overlay = invalid then
-        focusActiveSurface()
-        return
+sub onDestinationRequested(event as object)
+    route = event.getData()
+    if route.destination = MediaItem.Type.Series then
+        navOpenEpisodeSeries(route)
+    else if route.destination = MediaItem.Type.Season then
+        navOpenEpisodeSeason(route)
     end if
-
-    selection = overlay.mediaActionSelected
-    if request.sourcePage = "tvSeason" and m.tvSeasonPage <> invalid and m.tvSeasonPage.visible then
-        m.tvSeasonPage.callFunc("focusEpisodesIfActive")
-    else
-        focusActiveSurface()
-    end if
-    if selection = invalid then return
-
-    if selection.action = HomeDismissals.Action.HideWatching or selection.action = HomeDismissals.Action.HideBoth then
-        if request.sourcePage = "home" then m.homePage.callFunc("handleHomeDismissalSelected", selection, request)
-        return
-    end if
-
-    if selection.action = "GoToSeries" then
-        navOpenEpisodeSeries(selection, request)
-        return
-    end if
-
-    if selection.action = "GoToSeason" then
-        navOpenEpisodeSeason(selection, request)
-        return
-    end if
-
-    isWatchedAction = selection.action = WatchedAction.Command.MarkAsWatched or selection.action = WatchedAction.Command.MarkAsUnwatched
-    isFavoriteAction = selection.action = "AddToFavorites" or selection.action = "RemoveFromFavorites"
-    if not isWatchedAction and not isFavoriteAction then
-        m.log.write("Ignored unexpected Title Options close action=" + Strings.ToString(selection.action) + " itemId=" + Strings.ToString(selection.itemId))
-        return
-    end if
-
-    actionRequest = {
-        action: selection.action
-        sessionGeneration: request.sessionGeneration
-        itemId: selection.itemId
-        server: request.server
-        token: request.token
-        userId: request.userId
-        item: selection.item
-    }
-    m.mediaActionsController.callFunc("executeAction", actionRequest)
 end sub
 
 '-------------------------------------------------------------------------------
 ' navOpenEpisodeSeries
 '-------------------------------------------------------------------------------
-sub navOpenEpisodeSeries(selection as object, request as object)
-    item = selection.item
+sub navOpenEpisodeSeries(route as object)
+    item = route.item
     if item = invalid then return
 
     seriesId = Strings.ToString(item.SeriesId)
     if seriesId = "" then return
 
-    prepareMediaActionNavigation(Strings.ToString(request.sourcePage))
+    prepareDestinationNavigation(Strings.ToString(route.sourcePage))
     tvShowShow({
         itemId: seriesId
         item: buildEpisodeSeriesIdentity(item)
@@ -414,15 +345,15 @@ end sub
 '-------------------------------------------------------------------------------
 ' navOpenEpisodeSeason
 '-------------------------------------------------------------------------------
-sub navOpenEpisodeSeason(selection as object, request as object)
-    item = selection.item
+sub navOpenEpisodeSeason(route as object)
+    item = route.item
     if item = invalid then return
 
     seriesId = Strings.ToString(item.SeriesId)
     seasonId = Strings.ToString(item.SeasonId)
     if seriesId = "" or seasonId = "" then return
 
-    prepareMediaActionNavigation(Strings.ToString(request.sourcePage))
+    prepareDestinationNavigation(Strings.ToString(route.sourcePage))
     tvSeasonShow({
         seriesId: seriesId
         seasonId: seasonId
@@ -451,9 +382,9 @@ function buildEpisodeSeriesIdentity(item as object) as object
 end function
 
 '-------------------------------------------------------------------------------
-' prepareMediaActionNavigation
+' prepareDestinationNavigation
 '-------------------------------------------------------------------------------
-sub prepareMediaActionNavigation(sourcePage as string)
+sub prepareDestinationNavigation(sourcePage as string)
     if sourcePage = "search" then
         searchHidePage()
     else if sourcePage = "videoLibrary" and m.videoLibraryPage <> invalid then
@@ -461,65 +392,6 @@ sub prepareMediaActionNavigation(sourcePage as string)
     else if sourcePage = "home" then
         resetDynamicPages()
     end if
-end sub
-
-'-------------------------------------------------------------------------------
-' onMediaActionCompleted
-'-------------------------------------------------------------------------------
-sub onMediaActionCompleted(event as object)
-    outcome = event.getData()
-    request = outcome.request
-    if m.session = invalid or outcome.authRejectionPublished = true then return
-    if request.action = MediaDeletion.Command.Delete then
-        if request.sessionGeneration = m.sessionGeneration or isActiveMediaActionAccount(request) then handleDeletionOutcome(outcome)
-        return
-    end if
-    isLiveTvChannel = request.item <> invalid and request.item.Type = MediaItem.Type.TvChannel
-    if request.sessionGeneration <> m.sessionGeneration then
-        if not isLiveTvChannel or outcome.response.ok <> true or outcome.change = invalid then return
-        if outcome.change.action <> MediaState.Change.Favorite then return
-        if not isActiveMediaActionAccount(request) then return
-    end if
-    if outcome.response.ok <> true then
-        failure = outcome.response
-        fallback = "Unable to update media state."
-        if isLiveTvChannel then
-            fallback = "Unable to update the channel favorite."
-        end if
-        message = (failure.failureKind <> invalid ? fallback + " " : "") + RequestFailure.GetDisplayMessage(failure, fallback)
-        AppMessage.Show(message)
-        m.log.activity("Media action failed itemId=" + request.itemId + ": " + Strings.ToString(failure.errorMessage, message))
-        return
-    end if
-    change = outcome.change
-    publishMediaItemChange(change, request)
-    activityAction = "Updated"
-    if change.action = "watched" and change.value = true then activityAction = "Marked as watched"
-    if change.action = "watched" and change.value <> true then activityAction = "Marked as unwatched"
-    if change.action = "favorite" and change.value = true then activityAction = "Added to favorites"
-    if change.action = "favorite" and change.value <> true then activityAction = "Removed from favorites"
-    m.log.activity(activityAction + " " + ActivityLog.ItemTitle(request.item, "item"))
-end sub
-
-'-------------------------------------------------------------------------------
-' isActiveMediaActionAccount
-'-------------------------------------------------------------------------------
-function isActiveMediaActionAccount(request as object) as boolean
-    return m.session <> invalid and request.server = m.session.server and request.userId = m.session.userId
-end function
-
-'-------------------------------------------------------------------------------
-' publishMediaItemChange
-'-------------------------------------------------------------------------------
-sub publishMediaItemChange(change as object, request as object)
-    change.server = request.server
-    change.userId = request.userId
-    if request.item <> invalid then
-        change.itemType = request.item.Type
-        change.seriesId = request.item.SeriesId
-        change.seasonId = request.item.SeasonId
-    end if
-    m.global.mediaItemChanged = change
 end sub
 
 '-------------------------------------------------------------------------------
@@ -743,8 +615,7 @@ end sub
 ' navShowLoginRoute
 '-------------------------------------------------------------------------------
 sub navShowLoginRoute()
-    m.sessionGeneration++
-    m.deferredDeletionRefreshes = []
+    m.sessionGeneration = m.authController.sessionGeneration
     m.dvdDiscovery.callFunc("reset")
     clearStatus()
     m.login.visible = true
@@ -856,17 +727,4 @@ end sub
 '-------------------------------------------------------------------------------
 sub syncUnwatchedEpisodeCount(settings as dynamic)
     m.global.showUnwatchedEpisodeCount = SettingsStore.GetSettingValue(settings, SettingsStore.Key.ShowUnwatchedEpisodeCount)
-end sub
-
-'-------------------------------------------------------------------------------
-' refreshDeferredDeletions
-'-------------------------------------------------------------------------------
-sub refreshDeferredDeletions()
-    if m.deferredDeletionRefreshes.Count() > 0 and m.overlayHost.getChildCount() = 0 then
-        deferred = m.deferredDeletionRefreshes
-        m.deferredDeletionRefreshes = []
-        for each update in deferred
-            if m.session <> invalid and (update.request.sessionGeneration = m.sessionGeneration or isActiveMediaActionAccount(update.request)) then publishMediaItemChange(update.change, update.request)
-        end for
-    end if
 end sub

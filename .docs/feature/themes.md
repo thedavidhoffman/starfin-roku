@@ -152,7 +152,7 @@ explicitly requested device tests; compilation does not verify those behaviors.
 The shared Dialog component reads global.theme on initialization and observes
 changes. Theme.DialogPanelUri resolves the active theme and resolution. Updating
 the panel URI preserves content, layout, visibility, and focus; subclasses inherit
-this behavior. All four themes use the thin, subdued outline introduced for Title Actions.
+this behavior. All four themes use the thin, subdued outline introduced for Media Actions.
 Blue uses a navy fill, Black uses #191919, Grey uses #3D3D3D, and Pure Black uses #000000.
 The shared Dialog draws a full-screen black backdrop at 80% opacity behind the
 panel in every theme.

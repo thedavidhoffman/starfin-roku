@@ -18,6 +18,7 @@ sub init()
     m.log.write("init")
 
     initReferences()
+    m.activeSession = invalid
     m.savedSession = AuthStore.Load()
     m.authState = {
         isResumingSession: false
@@ -171,6 +172,7 @@ sub onResetStarfinRequested()
         end if
     end if
 
+    invalidateActiveSession()
     RegistryStore.ClearAll()
     m.savedSession = AuthStore.Load()
     m.authState.isResumingSession = false
@@ -246,10 +248,27 @@ sub onSwitchAccountRequestChanged()
 end sub
 
 '-------------------------------------------------------------------------------
+' getActiveSession
+'-------------------------------------------------------------------------------
+function getActiveSession() as dynamic
+    return m.activeSession
+end function
+
+'-------------------------------------------------------------------------------
+' invalidateActiveSession
+'-------------------------------------------------------------------------------
+sub invalidateActiveSession()
+    if m.activeSession = invalid then return
+    m.activeSession = invalid
+    m.top.sessionGeneration++
+end sub
+
+'-------------------------------------------------------------------------------
 ' clearSavedSession
 '-------------------------------------------------------------------------------
 sub clearSavedSession()
 
+    invalidateActiveSession()
     m.log.write("clearSavedSession")
 
     if m.savedSession.accountKey <> "" then AuthStore.RemoveToken(m.savedSession.accountKey)
@@ -369,6 +388,13 @@ sub storeAuthenticatedSession(response as object)
     saveAuthenticatedSession(m.savedSession)
     m.savedSession.accountKey = AuthStore.BuildAccountKey(m.savedSession.server, m.savedSession.userId)
     m.authState.pendingSwitch = invalid
+    m.top.sessionGeneration++
+    m.activeSession = {
+        server: m.savedSession.server
+        token: m.savedSession.token
+        userId: m.savedSession.userId
+        sessionGeneration: m.top.sessionGeneration
+    }
     m.top.savedSession = m.savedSession
     m.top.authenticatedSession = m.savedSession
 end sub
@@ -466,6 +492,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub publishLoginRequired(message as string, openSavedAccounts = false as boolean)
 
+    invalidateActiveSession()
     m.log.write("publishLoginRequired")
 
     m.top.loginRequired = {

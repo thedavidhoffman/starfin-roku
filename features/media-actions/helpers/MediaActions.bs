@@ -1,0 +1,43 @@
+import "pkg:/source/EventBus.bs"
+
+namespace MediaActions
+    enum Overlay
+        Dialog = "mediaActions"
+    end enum
+
+    enum NavigationAction
+        Series = "GoToSeries"
+        Season = "GoToSeason"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' MediaActions.RequestOpen
+    '---------------------------------------------------------------------------
+    sub RequestOpen(selection as object)
+        item = selection.item
+        metadata = {}
+        for each field in ["Id", "Name", "Type", "SeriesId", "SeasonId", "SeasonName", "SeriesName", "ParentIndexNumber", "IndexNumber", "ProductionYear", "Status", "EndDate", "AlbumArtist", "CanDelete"]
+            if item[field] <> invalid then metadata[field] = item[field]
+        end for
+        if item.UserData <> invalid then
+            metadata.UserData = {}
+            for each field in ["Played", "IsFavorite", "UnplayedItemCount"]
+                if item.UserData[field] <> invalid then metadata.UserData[field] = item.UserData[field]
+            end for
+        end if
+        intent = { item: metadata, sourcePage: selection.sourcePage }
+        for each field in ["fitArtwork", "watchedOnly", "homeDismissalActions"]
+            if selection[field] <> invalid then intent[field] = selection[field]
+        end for
+        ' Card artwork uses public image parameters. Signed URLs stay off the global field.
+        imageParameter = "(tag|maxWidth|maxHeight|width|height|quality|format)=[a-z0-9._%-]+"
+        publicImageUrl = CreateObject("roRegex", "^[^@?#]+([?]" + imageParameter + "(&" + imageParameter + ")*)?$", "i")
+        for each field in ["itemImageUrl", "logoOverlayUrl"]
+            if selection[field] <> invalid then
+                intent[field] = selection[field]
+                if not publicImageUrl.IsMatch(selection[field]) then intent[field] = ""
+            end if
+        end for
+        EventBus.Publish(Events.Media.OpenActionsDialog, intent)
+    end sub
+end namespace

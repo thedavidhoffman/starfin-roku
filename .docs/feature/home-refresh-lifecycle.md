@@ -208,7 +208,7 @@ inset and a 9-pixel gap above a visible progress bar. Without a progress bar
 Placement follows progress visibility when cards are reused. Logos retain their aspect ratio.
 Series artwork, movies, and other rows never receive this overlay. Artwork and
 `logoOverlayUrl` update together when the setting changes, and recycled thumbnail
-cards clear the logo when the next content has no overlay URL. Opening Title Actions
+cards clear the logo when the next content has no overlay URL. Opening Media Actions
 passes both artwork URLs from the focused card to the dialog.
 
 A soft black gradient behind the logo improves contrast on light episode stills.

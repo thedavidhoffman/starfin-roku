@@ -1,10 +1,345 @@
+import "pkg:/source/Char.bs"
+
 namespace tests
 
     @SGNode("MediaActionsController")
     @suite("MediaActionsController component")
     class MediaActionsControllerTests extends rooibos.BaseTestSuite
 
+        private sub setupWorkflow()
+            m.stubCall(SettingsStore.LoadGlobal, "off")
+            m.top.destinationRequested = invalid
+            scene = m.top.getScene()
+            primary = scene.createChild("OverlayHost")
+            confirmation = scene.createChild("OverlayHost")
+            home = scene.createChild("HomePageTestHarness")
+            session = { server: "http://server", token: "token", userId: "user", sessionGeneration: 5 }
+            home.loadRequest = session
+            provider = scene.createChild("MediaActionsSessionFixture")
+            provider.sessionGeneration = 5
+            provider.session = session
+            m.top.callFunc("initializeWorkflow", provider, primary, confirmation, home)
+            m.workflowNodes = [provider, primary, confirmation, home]
+        end sub
+
+        protected override function afterEach()
+            if m.workflowNodes = invalid then return
+            EventBus.Unsubscribe(Events.Media.OpenActionsDialog)
+            m.top.unobserveFieldScoped("actionCompleted")
+            for each child in m.workflowNodes
+                m.top.getScene().removeChild(child)
+            end for
+            m.workflowNodes = invalid
+        end function
+
         @describe("MediaActionsController behavior")
+
+        @it("opens the published item with the active session and restores the launch control")
+        function _()
+            m.setupWorkflow()
+            target = m.top.getScene().createChild("Group")
+            target.focusable = true
+            target.setFocus(true)
+            intent = { item: { Id: "episode", Type: "Episode" }, watchedOnly: true }
+            intent.item.MediaSources = [{ Path: "private" }]
+            intent.item.UserData = { Key: "private", Played: true }
+            intent.itemImageUrl = "https://server/image?api_key=private"
+            MediaActions.RequestOpen(intent)
+
+            dialog = m.node.overlayHost.getChild(0)
+            m.assertEqual(dialog.item.Id, "episode")
+            m.assertTrue(dialog.watchedOnly)
+            m.assertEqual(dialog.session, { server: "http://server", token: "token", userId: "user" })
+            payload = m.global.mediaActionsOpenRequested
+            m.assertInvalid(payload.token)
+            m.assertInvalid(payload.sessionGeneration)
+            m.assertInvalid(payload.item.MediaSources)
+            m.assertEqual(payload.item.UserData, { Played: true })
+            m.assertEqual(payload.itemImageUrl, "")
+            dialog.callFunc("closeDialog")
+            m.assertTrue(target.hasFocus())
+            m.top.getScene().removeChild(target)
+        end function
+
+        @it("ignores a selection after the active session changes")
+        function _()
+            m.setupWorkflow()
+            EventBus.Publish(Events.Media.OpenActionsDialog, { item: { Id: "episode", Type: "Episode", SeriesId: "series" } })
+            dialog = m.node.overlayHost.getChild(0)
+            m.node.authController.session = { server: "http://other", token: "other", userId: "other", sessionGeneration: 6 }
+            dialog.mediaActionSelected = { action: "GoToSeries", item: dialog.item }
+            dialog.callFunc("closeDialog")
+
+            m.assertInvalid(m.top.destinationRequested)
+        end function
+
+        @it("routes an episode's series selection to shell navigation")
+        function _()
+            m.setupWorkflow()
+            episode = { Id: "episode", Type: "Episode", SeriesId: "series" }
+            EventBus.Publish(Events.Media.OpenActionsDialog, { sourcePage: "search", item: episode })
+            dialog = m.node.overlayHost.getChild(0)
+            dialog.callFunc("getContentComponent").actionSelected = "GoToSeries"
+
+            m.assertEqual(m.top.destinationRequested, { destination: "Series", sourcePage: "search", item: episode })
+            m.assertEqual(m.node.overlayHost.getChildCount(), 0)
+        end function
+
+        @it("closes only the delete confirmation when the viewer cancels before submitting")
+        function _()
+            m.setupWorkflow()
+            m.stubCall(SettingsStore.LoadGlobal, "on")
+            EventBus.Publish(Events.Media.OpenActionsDialog, { item: { Id: "movie", Type: "Movie", CanDelete: true } })
+            dialog = m.node.overlayHost.getChild(0)
+            dialog.callFunc("getContentComponent").actionSelected = "DeleteItem"
+            confirmation = m.node.confirmationOverlayHost.getChild(0)
+            m.assertEqual(confirmation.item.Id, "movie")
+
+            confirmation.callFunc("closeDialog")
+
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+            m.assertTrue(m.node.overlayHost.getChild(0).isSameNode(dialog))
+            m.assertEqual(m.node.state.active.Count(), 0)
+            dialog.callFunc("closeDialog")
+        end function
+
+        @it("dismisses both dialogs without deleting when the session ends before confirmation")
+        function _()
+            m.setupWorkflow()
+            m.stubCall(SettingsStore.LoadGlobal, "on")
+            previousSequence = m.node.state.sequence
+            EventBus.Publish(Events.Media.OpenActionsDialog, { item: { Id: "movie", Type: "Movie", CanDelete: true } })
+            dialog = m.node.overlayHost.getChild(0)
+            dialog.callFunc("getContentComponent").actionSelected = "DeleteItem"
+            m.assertEqual(m.node.confirmationOverlayHost.getChild(0).item.Id, "movie")
+
+            m.node.authController.session = invalid
+            m.node.authController.sessionGeneration++
+
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+            m.assertEqual(m.node.overlayHost.getChildCount(), 0)
+            m.assertEqual(m.node.state.sequence, previousSequence)
+        end function
+
+        @it("ignores an open request while signed out")
+        function _()
+            m.setupWorkflow()
+            m.node.authController.session = invalid
+            EventBus.Publish(Events.Media.OpenActionsDialog, { item: { Id: "movie" } })
+
+            m.assertEqual(m.node.overlayHost.getChildCount(), 0)
+        end function
+
+        @it("routes a Home Options hide to the Home preference task")
+        function _()
+            m.setupWorkflow()
+            m.node.homePage.findNode("watchingController").callFunc("setWatchingActive", true)
+            m.node.homePage.visible = true
+            m.node.homePage.taskCreated = invalid
+            overlay = CreateObject("roSGNode", "MediaActionsDialog")
+            action = "HideFromContinueWatching"
+            overlay.mediaActionSelected = { itemId: "movie", action: action }
+            origin = {
+                sourcePage: "home", sessionGeneration: 5, item: { Id: "movie", Type: "Movie" }
+                server: "http://server", userId: "user", token: "token"
+                homeDismissalActions: [action]
+            }
+
+            'bs:disable-next-line 1140
+            handleSelection({ request: origin, overlay: overlay })
+            cutoffTask = m.node.homePage.taskCreated
+            cutoffTask.response = { ok: true, payload: { movie: 1000& } }
+
+            task = m.node.homePage.taskCreated
+            m.assertEqual(task.functionName, "writePreferences")
+            m.assertEqual(ParseJson(task.request.document.CustomPrefs.hiddenContinueWatching).movie, 1000)
+        end function
+
+        @it("logs and blocks a delete sent through the Media Actions close handler")
+        function _()
+            m.setupWorkflow()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MediaActionsController", collector)
+            overlay = CreateObject("roSGNode", "MediaActionsDialog")
+            overlay.mediaActionSelected = { action: "DeleteItem", itemId: "movie-1" }
+
+            'bs:disable-next-line 1140
+            handleSelection({ request: { sourcePage: "home", sessionGeneration: m.node.authController.sessionGeneration }, overlay: overlay })
+
+            m.assertEqual(m.node.state.active.Count(), 0)
+            entries = collector.callFunc("getSnapshot")
+            m.assertEqual(entries.Count(), 1)
+            m.assertTrue(Instr(1, entries[0], "Ignored unexpected Media Actions close action=DeleteItem itemId=movie-1") > 0)
+        end function
+
+        @it("leaves a reported channel favorite rejection to the authentication controller")
+        function _()
+            m.setupWorkflow()
+            getGlobalAa().channelFavoriteMessage = ""
+            m.stubCall(AppMessage.Show, sub(message as string, title = "Message" as string)
+                getGlobalAa().channelFavoriteMessage = message
+            end sub)
+
+            m.top.actionCompleted = {
+                request: { action: "AddToFavorites", itemId: "channel", item: { Type: "TvChannel" }, sessionGeneration: m.node.authController.sessionGeneration }
+                response: { ok: false, authExpired: true }
+                authRejectionPublished: true
+            }
+
+            m.assertEqual(getGlobalAa().channelFavoriteMessage, "")
+            getGlobalAa().Delete("channelFavoriteMessage")
+        end function
+
+        @it("ignores a deletion result from a different account")
+        function _()
+            m.setupWorkflow()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MediaActionsController", collector)
+            m.top.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.authController.sessionGeneration - 1, server: "http://server", userId: "another-user", action: "DeleteItem", itemId: "a", item: { Id: "a", Name: "Old movie" } }
+                response: { ok: true }
+            }
+
+            m.assertEqual(collector.callFunc("getSnapshot").Count(), 0)
+        end function
+
+        @it("reconciles a completed delete after returning to the same account")
+        function _()
+            m.setupWorkflow()
+            owner = m.node.overlayHost.callFunc("openOverlay", {
+                id: "mediaActions", componentName: "MediaActionsDialog", openFunction: "openMediaActions", closeField: "closeRequested"
+                item: { Id: "other", Type: "Movie", Name: "Another movie" }
+            })
+            m.top.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.authController.sessionGeneration - 1, server: "http://server", userId: "user", action: "DeleteItem", itemId: "a" }
+                response: { ok: true }
+            }
+
+            m.assertTrue(m.node.overlayHost.getChild(0).isSameNode(owner))
+            m.assertEqual(m.node.deferredDeletionRefreshes.Count(), 1)
+
+            owner.callFunc("closeDialog")
+
+            m.assertEqual(m.global.mediaItemChanged.itemId, "a")
+            m.assertEqual(m.global.mediaItemChanged.action, "deleted")
+        end function
+
+        @it("leaves a newer confirmation in place when an older deletion completes")
+        function _()
+            m.setupWorkflow()
+            owner = m.node.overlayHost.callFunc("openOverlay", {
+                id: "mediaActions", componentName: "MediaActionsDialog", openFunction: "openMediaActions"
+                item: { Id: "b", Type: "Movie", Name: "Second movie" }
+            })
+            dialog = m.node.confirmationOverlayHost.callFunc("openOverlay", {
+                id: "mediaDeleteConfirmation", componentName: "MediaDeleteConfirmationDialog", openFunction: "openConfirmation"
+                item: owner.item
+            })
+            dialog.operationId = 2
+            dialog.callFunc("getContentComponent").pending = true
+
+            m.top.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.authController.sessionGeneration, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a" } }
+                response: { ok: true }
+            }
+
+            m.assertTrue(m.node.confirmationOverlayHost.getChild(0).isSameNode(dialog))
+            m.assertTrue(dialog.callFunc("getContentComponent").pending)
+            m.assertTrue(m.node.overlayHost.getChild(0).isSameNode(owner))
+            m.assertEqual(m.node.deferredDeletionRefreshes.Count(), 1)
+            m.node.confirmationOverlayHost.callFunc("closeOverlay", false)
+            m.node.overlayHost.callFunc("closeOverlay")
+        end function
+
+        @it("accounts for a confirmed deletion after the confirmation has been removed")
+        function _()
+            m.setupWorkflow()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MediaActionsController", collector)
+            m.top.actionCompleted = {
+                operationId: 1
+                request: { sessionGeneration: m.node.authController.sessionGeneration, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a", Name: "Old movie" } }
+                response: { ok: true }
+            }
+
+            entries = collector.callFunc("getSnapshot")
+            m.assertEqual(entries.Count(), 1)
+            m.assertTrue(Instr(1, entries[0], "Deleted") > 0)
+        end function
+
+        @it("publishes a reconciliation request for an uncertain delete")
+        function _()
+            m.setupWorkflow()
+            m.stubCall(AppMessage.Show, invalid)
+            m.top.actionCompleted = {
+                operationId: 11
+                request: { sessionGeneration: m.node.authController.sessionGeneration, server: "http://server", userId: "user", action: "DeleteItem", itemId: "movie", item: { Name: "Movie" } }
+                response: { ok: false, failureKind: "timeout" }
+            }
+
+            m.assertEqual(m.global.mediaItemChanged.action, "reconcile")
+            m.assertEqual(m.global.mediaItemChanged.itemId, "movie")
+        end function
+
+        @it("invalidates Home after a successful season watched action")
+        function _()
+            m.setupWorkflow()
+            m.node.homePage.findNode("watchingController").callFunc("setWatchingLayout", { enabled: { nextUp: true }, combined: false })
+            m.top.actionCompleted = {
+                request: { sessionGeneration: m.node.authController.sessionGeneration, server: "http://server", userId: "user", sourcePage: "tvShow", item: { Id: "season-1", Type: "Season" } }
+                change: { itemId: "season-1", action: "watched", value: true }
+                response: { ok: true }
+            }
+
+            m.assertTrue(m.node.homePage.callFunc("getRefreshSnapshot").required.DoesExist("nextUp"))
+        end function
+
+        @it("keeps another server's item change out of Home")
+        function _()
+            m.setupWorkflow()
+            m.node.homePage.findNode("watchingController").callFunc("setWatchingLayout", { enabled: { nextUp: true }, combined: false })
+            m.top.actionCompleted = {
+                request: { sessionGeneration: m.node.authController.sessionGeneration, server: "http://other", userId: "user", item: { Type: "Season" } }
+                change: { itemId: "season-1", action: "watched", value: true }
+                response: { ok: true }
+            }
+
+            m.assertFalse(m.node.homePage.callFunc("getRefreshSnapshot").required.DoesExist("nextUp"))
+        end function
+
+        @it("logs a successful favorite action with its item title")
+        function _()
+            m.setupWorkflow()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MediaActionsController", collector)
+            m.top.actionCompleted = {
+                request: { sessionGeneration: m.node.authController.sessionGeneration, sourcePage: "", item: { Id: "movie-1", Name: "Alien" } }
+                change: { action: "favorite", value: true }
+                response: { ok: true }
+            }
+
+            entries = collector.callFunc("getSnapshot")
+            m.assertEqual(entries.Count(), 1)
+            m.assertTrue(Instr(1, entries[0], "Added to favorites " + Char.DoubleQuote + "Alien" + Char.DoubleQuote) > 0)
+        end function
+
+        @it("logs a failed media action with its correlated item id")
+        function _()
+            m.setupWorkflow()
+            collector = CreateObject("roSGNode", "LogService")
+            m.node.log = new Logger("MediaActionsController", collector)
+            m.top.actionCompleted = {
+                request: { sessionGeneration: m.node.authController.sessionGeneration, itemId: "movie-1" }
+                response: { ok: false, errorMessage: "Update failed." }
+            }
+
+            entries = collector.callFunc("getSnapshot")
+            m.assertEqual(entries.Count(), 1)
+            m.assertTrue(Instr(1, entries[0], "Media action failed itemId=movie-1: Update failed.") > 0)
+        end function
 
         @it("maps media actions to state changes")
         function _()

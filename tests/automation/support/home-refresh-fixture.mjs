@@ -2,7 +2,6 @@ import dgram from 'node:dgram';
 import http from 'node:http';
 import { once } from 'node:events';
 
-// Only Home uses this fixture. The authenticated app session keeps its real server.
 export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItems = [movie]) {
   const route = dgram.createSocket('udp4');
   let address;
@@ -14,6 +13,7 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
     route.close();
   }
 
+  const account = { userId: 'delete-fixture-user', token: 'fixture-only-token' };
   let hold = false;
   let homePreferences = {};
   const requests = [];
@@ -35,6 +35,10 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
       : path === '/items' && query.filters === 'IsPlayed' ? 'recentPlayedEpisodes'
       : path === '/livetv/programs/recommended' ? 'liveTvOnNow' : undefined;
     requests.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), section });
+    if (request.method === 'GET' && path === '/users/' + account.userId) {
+      if (!request.headers.authorization?.includes('Token="' + account.token + '"')) return send(response, 401, {});
+      return send(response, 200, { Id: account.userId, Name: 'Delete fixture', Configuration: { LatestItemsExcludes: [] } });
+    }
     if (request.method === 'GET' && path === '/items' && query.fields === 'CanDelete' && query.ids) {
       const item = latestItems.find(entry => entry.Id === query.ids);
       return send(response, 200, { Items: item ? [{ Id: item.Id, CanDelete: true }] : [] });
@@ -68,6 +72,7 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
   await once(server, 'listening');
   return {
     url: `http://${address}:${server.address().port}`,
+    account,
     requests,
     setSectionItems(section, items) { sectionItems[section] = items; },
     setHomePreferences(preferences) { homePreferences = preferences; },

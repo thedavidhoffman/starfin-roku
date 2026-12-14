@@ -41,7 +41,7 @@ owners of their own loading and rendering lifecycles.
   `components/` for feature UI. Keep each SceneGraph component's XML and script
   together. Use `settings/` for Settings editor UI and its session adapters.
   Create a directory when the feature has code that belongs in it.
-- `features/media-actions/`: Title Actions and delete-confirmation UI, the
+- `features/media-actions/`: Media Actions and delete-confirmation UI, the
   MediaActionsController, watched/favorite/deletion tasks, and shared item-change
   helpers. Detail pages and VideoPlayer can use WatchedTask directly.
 - `features/trickplay/`: Jellyfin scrub previews. VideoPlayer owns the seek position and
@@ -99,6 +99,11 @@ timers, and rejection of stale responses. MainScene observes progress through
 AuthController. Only a successful current attempt delivers credentials to the
 parent for session storage.
 
+AuthController owns the active session and advances its generation when authentication
+succeeds or an active session ends. Its `getActiveSession` interface returns the
+current server, token, user ID, and generation. Signed-out callers receive `invalid`.
+MainScene mirrors the generation for its existing page and operation contexts.
+
 ## Cross-feature events
 
 A component can publish a named fact with `EventBus.Publish(eventName, payload)`.
@@ -108,7 +113,9 @@ For a subscription tied to page visibility, subscribe on activation and call
 component's scoped observers for that event. Other subscribers continue receiving it.
 Each event has its own always-notifying global field, registered before scene creation.
 SceneGraph delivers the payload to the scoped callback. Use direct calls for operations
-that need a specific recipient or reply. MainScene owns navigation and presentation.
+that need a specific recipient or reply. MainScene owns shell navigation. MediaActionsController subscribes to
+`Events.Media.OpenActionsDialog`, obtains the active session from AuthController,
+and asks the primary OverlayHost to present the dialog. See [Media Actions](.docs/feature/media-actions.md).
 
 The Live TV guide, player, playstate reporter and channel favorite operations publish `Events.Auth.TokenRejected`
 with the SHA-256 fingerprint of the token used by the rejected request. Callers with the rejected token use
@@ -191,11 +198,12 @@ and subtitle control focus. The account task receives explicit session data.
 - Group related component state under a named state object rather than adding
   several unrelated `m.*` variables.
 
-Title Options submits each watched, favorite, and confirmed delete to
+Media Actions submits each watched, favorite, and confirmed delete to
 MediaActionsController. The controller retains independent tasks until their
-response or deadline. MainScene handles session changes and dialog presentation.
-Pages observe the global `mediaItemChanged` field and update their own content
-for matching server and user IDs. See [Title Actions](.docs/feature/media-actions.md).
+response or deadline. OverlayHost presents the dialog and restores focus. MediaActionsController handles
+selection, deletion confirmation, and result publication. MainScene handles series and season navigation.
+Pages subscribe to `Events.Media.ItemChanged` and update their own content
+for matching server and user IDs. See [Media Actions](.docs/feature/media-actions.md).
 
 ## Theme state and rendering
 

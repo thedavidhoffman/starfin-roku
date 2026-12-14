@@ -1,0 +1,285 @@
+import "pkg:/source/EventBus.bs"
+import "pkg:/source/media-actions/MediaActions.bs"
+import "pkg:/source/media-actions/MediaState.bs"
+import "pkg:/source/home-helpers/HomeDismissals.bs"
+import "pkg:/source/store/SettingsStore.bs"
+import "pkg:/source/diagnostics/ActivityLog.bs"
+import "pkg:/source/diagnostics/Logger.bs"
+import "pkg:/source/ui/AppMessage.bs"
+import "pkg:/source/String.bs"
+
+'-------------------------------------------------------------------------------
+' initializeWorkflow
+'-------------------------------------------------------------------------------
+sub initializeWorkflow(authController as object, overlayHost as object, confirmationHost as object, homePage as object)
+    m.authController = authController
+    m.overlayHost = overlayHost
+    m.confirmationOverlayHost = confirmationHost
+    m.homePage = homePage
+    m.confirmationState = { owner: invalid, dialog: invalid }
+    m.deferredDeletionRefreshes = []
+    m.log = new Logger("MediaActionsController", m.global.logService)
+    overlayHost.callFunc("registerHandler", MediaActions.Overlay.Dialog, m.top)
+    confirmationHost.callFunc("registerHandler", MediaDeletion.Overlay.Confirmation, m.top)
+    authController.observeFieldScoped("sessionGeneration", "onSessionGenerationChanged")
+    overlayHost.observeFieldScoped("idle", "refreshDeferredDeletions")
+    m.top.observeFieldScoped("actionCompleted", "onMediaActionCompleted")
+    EventBus.Subscribe(Events.Media.OpenActionsDialog, "onMediaActionsOpenRequested")
+end sub
+
+'-------------------------------------------------------------------------------
+' onSessionGenerationChanged
+'-------------------------------------------------------------------------------
+sub onSessionGenerationChanged()
+    m.deferredDeletionRefreshes = []
+    clearDeleteConfirmation()
+    dialog = m.overlayHost.getChild(0)
+    if dialog <> invalid and dialog.subtype() = "MediaActionsDialog" then m.overlayHost.callFunc("closeOverlay")
+end sub
+
+'-------------------------------------------------------------------------------
+' onMediaActionsOpenRequested
+'-------------------------------------------------------------------------------
+sub onMediaActionsOpenRequested(event as object)
+    intent = event.getData()
+    if intent = invalid then return
+    session = m.authController.callFunc("getActiveSession")
+    if session = invalid or intent.item = invalid or Strings.Trim(intent.item.Id) = "" then return
+    request = { id: MediaActions.Overlay.Dialog, componentName: "MediaActionsDialog", openFunction: "openMediaActions", closeField: "closeRequested", eventFields: ["deleteRequested"] }
+    for each field in ["sourcePage", "item", "itemImageUrl", "logoOverlayUrl", "homeDismissalActions", "fitArtwork", "watchedOnly"]
+        if intent[field] <> invalid then request[field] = intent[field]
+    end for
+    request.append(session)
+    request.showDeleteInMediaActions = SettingsStore.LoadGlobal(SettingsStore.Key.ShowDeleteInMediaActions) = SettingsStore.Toggle.On
+    m.overlayHost.callFunc("openOverlay", request)
+end sub
+
+'-------------------------------------------------------------------------------
+' overlayClosed
+'-------------------------------------------------------------------------------
+sub overlayClosed(closed as object)
+    if closed.request.id = MediaDeletion.Overlay.Confirmation then
+        owner = m.confirmationState.owner
+        m.confirmationState = { owner: invalid, dialog: invalid }
+        if owner = invalid or m.overlayHost.getChildCount() = 0 or not owner.isSameNode(m.overlayHost.getChild(0)) then return
+        if closed.overlay <> invalid and closed.overlay.operationId > 0 then
+            m.overlayHost.callFunc("closeOverlay")
+        else
+            owner.callFunc("resolveDeletion", invalid)
+        end if
+        return
+    end if
+    clearDeleteConfirmation()
+    if closed.overlay <> invalid then handleSelection(closed)
+end sub
+
+'-------------------------------------------------------------------------------
+' clearDeleteConfirmation
+'-------------------------------------------------------------------------------
+sub clearDeleteConfirmation()
+    dialog = m.confirmationState.dialog
+    m.confirmationState = { owner: invalid, dialog: invalid }
+    if dialog <> invalid and m.confirmationOverlayHost.getChildCount() > 0 and dialog.isSameNode(m.confirmationOverlayHost.getChild(0)) then m.confirmationOverlayHost.callFunc("closeOverlay", false)
+end sub
+
+'-------------------------------------------------------------------------------
+' overlayEventRaised
+'-------------------------------------------------------------------------------
+sub overlayEventRaised(raised as object)
+    if raised.request.id = MediaActions.Overlay.Dialog and raised.field = "deleteRequested" then
+        routeMediaDeleteConfirmation(raised.value, raised.request)
+    else if raised.request.id = MediaDeletion.Overlay.Confirmation and raised.field = "confirmed" then
+        onDeleteConfirmed(raised)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' handleSelection
+'-------------------------------------------------------------------------------
+sub handleSelection(closed as object)
+    request = closed.request
+    overlay = closed.overlay
+    selection = overlay.mediaActionSelected
+    session = m.authController.callFunc("getActiveSession")
+    if session = invalid or selection = invalid or request.sessionGeneration <> session.sessionGeneration then return
+
+    if selection.action = HomeDismissals.Action.HideWatching or selection.action = HomeDismissals.Action.HideBoth then
+        if request.sourcePage = "home" then m.homePage.callFunc("handleHomeDismissalSelected", selection, request)
+        return
+    end if
+
+    if selection.action = MediaActions.NavigationAction.Series or selection.action = MediaActions.NavigationAction.Season then
+        destination = MediaItem.Type.Series
+        if selection.action = MediaActions.NavigationAction.Season then destination = MediaItem.Type.Season
+        m.top.destinationRequested = { destination: destination, item: selection.item, sourcePage: request.sourcePage }
+        return
+    end if
+
+    isWatchedAction = selection.action = WatchedAction.Command.MarkAsWatched or selection.action = WatchedAction.Command.MarkAsUnwatched
+    if not isWatchedAction and not isFavoriteAction(selection.action) then
+        m.log.write("Ignored unexpected Media Actions close action=" + Strings.ToString(selection.action) + " itemId=" + Strings.ToString(selection.itemId))
+        return
+    end if
+
+    actionRequest = {
+        action: selection.action
+        sessionGeneration: request.sessionGeneration
+        itemId: selection.itemId
+        server: request.server
+        token: request.token
+        userId: request.userId
+        item: selection.item
+    }
+    executeAction(actionRequest)
+end sub
+
+'-------------------------------------------------------------------------------
+' routeMediaDeleteConfirmation
+'-------------------------------------------------------------------------------
+sub routeMediaDeleteConfirmation(request as object, origin as object)
+    if origin.sessionGeneration <> m.authController.sessionGeneration or m.overlayHost.getChildCount() = 0 then return
+    owner = m.overlayHost.getChild(0)
+    if owner.subtype() <> "MediaActionsDialog" or owner.item.Id <> request.itemId then return
+    clearDeleteConfirmation()
+    m.confirmationState.owner = owner
+    pendingId = getPendingDeletionId(request)
+    m.confirmationState.dialog = m.confirmationOverlayHost.callFunc("openOverlay", {
+        id: MediaDeletion.Overlay.Confirmation
+        componentName: "MediaDeleteConfirmationDialog"
+        openFunction: "openConfirmation"
+        closeField: "closeRequested"
+        requestId: request.itemId
+        item: owner.item
+        operationId: pendingId
+        eventFields: ["confirmed"]
+        sessionGeneration: origin.sessionGeneration
+        deletionRequest: request
+    })
+end sub
+
+'-------------------------------------------------------------------------------
+' onDeleteConfirmed
+'-------------------------------------------------------------------------------
+sub onDeleteConfirmed(raised as object)
+    dialog = m.confirmationOverlayHost.getChild(0)
+    if dialog = invalid or dialog.operationId > 0 then return
+    request = raised.request.deletionRequest
+    if request.action <> MediaDeletion.Command.Delete or request.itemId <> dialog.item.Id then return
+    session = m.authController.callFunc("getActiveSession")
+    if session = invalid or raised.request.sessionGeneration <> session.sessionGeneration then return
+    request.sessionGeneration = raised.request.sessionGeneration
+    request.item = dialog.item
+    dialog.operationId = executeAction(request)
+end sub
+
+'-------------------------------------------------------------------------------
+' handleDeletionOutcome
+'-------------------------------------------------------------------------------
+sub handleDeletionOutcome(outcome as object)
+    request = outcome.request
+    result = outcome.response
+    uncertain = result.failureKind = RequestFailure.Kind.Timeout or result.failureKind = RequestFailure.Kind.ConnectionFailed or result.failureKind = RequestFailure.Kind.UnexpectedResponse
+    dialog = m.confirmationOverlayHost.getChild(0)
+    matched = dialog <> invalid and dialog.subtype() = "MediaDeleteConfirmationDialog" and dialog.operationId = outcome.operationId
+    notifyViewer = matched or request.sessionGeneration = m.authController.sessionGeneration
+    if matched then
+        owner = m.confirmationState.owner
+        clearDeleteConfirmation()
+        if owner <> invalid and m.overlayHost.getChildCount() > 0 and owner.isSameNode(m.overlayHost.getChild(0)) then
+            if result.ok = true or uncertain then
+                m.overlayHost.callFunc("closeOverlay", false)
+            else
+                owner.callFunc("resolveDeletion", result)
+            end if
+        end if
+    end if
+    if result.ok = true or uncertain then
+        change = { itemId: request.itemId, action: (uncertain ? MediaState.Change.Reconcile : MediaState.Change.Deleted) }
+        if m.overlayHost.getChildCount() > 0 then
+            ' Refreshing the source page can move focus out of an unrelated dialog.
+            m.deferredDeletionRefreshes.Push({ request: request, change: change })
+        else
+            publishMediaItemChange(change, request)
+        end if
+        if result.ok = true then m.log.activity("Deleted " + ActivityLog.ItemTitle(request.item, "item"))
+    end if
+    if uncertain and notifyViewer then
+        AppMessage.Show("Couldn't confirm whether " + ActivityLog.ItemTitle(request.item, "the item") + " was deleted.")
+    else if not matched and not uncertain and result.ok <> true and notifyViewer then
+        AppMessage.Show("Unable to delete " + ActivityLog.ItemTitle(request.item, "item") + ". " + Strings.ToString(result.errorMessage))
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onMediaActionCompleted
+'-------------------------------------------------------------------------------
+sub onMediaActionCompleted(event as object)
+    session = m.authController.callFunc("getActiveSession")
+    outcome = event.getData()
+    request = outcome.request
+    if session = invalid or outcome.authRejectionPublished = true then return
+    if request.action = MediaDeletion.Command.Delete then
+        if request.sessionGeneration = session.sessionGeneration or isActiveMediaActionAccount(request, session) then handleDeletionOutcome(outcome)
+        return
+    end if
+    isLiveTvChannel = request.item <> invalid and request.item.Type = MediaItem.Type.TvChannel
+    if request.sessionGeneration <> session.sessionGeneration then
+        if not isLiveTvChannel or outcome.response.ok <> true or outcome.change = invalid then return
+        if outcome.change.action <> MediaState.Change.Favorite then return
+        if not isActiveMediaActionAccount(request, session) then return
+    end if
+    if outcome.response.ok <> true then
+        failure = outcome.response
+        fallback = "Unable to update media state."
+        if isLiveTvChannel then
+            fallback = "Unable to update the channel favorite."
+        end if
+        message = (failure.failureKind <> invalid ? fallback + " " : "") + RequestFailure.GetDisplayMessage(failure, fallback)
+        AppMessage.Show(message)
+        m.log.activity("Media action failed itemId=" + request.itemId + ": " + Strings.ToString(failure.errorMessage, message))
+        return
+    end if
+    change = outcome.change
+    publishMediaItemChange(change, request)
+    activityAction = "Updated"
+    if change.action = "watched" and change.value = true then activityAction = "Marked as watched"
+    if change.action = "watched" and change.value <> true then activityAction = "Marked as unwatched"
+    if change.action = "favorite" and change.value = true then activityAction = "Added to favorites"
+    if change.action = "favorite" and change.value <> true then activityAction = "Removed from favorites"
+    m.log.activity(activityAction + " " + ActivityLog.ItemTitle(request.item, "item"))
+end sub
+
+'-------------------------------------------------------------------------------
+' isActiveMediaActionAccount
+'-------------------------------------------------------------------------------
+function isActiveMediaActionAccount(request as object, session as object) as boolean
+    return session <> invalid and request.server = session.server and request.userId = session.userId
+end function
+
+'-------------------------------------------------------------------------------
+' publishMediaItemChange
+'-------------------------------------------------------------------------------
+sub publishMediaItemChange(change as object, request as object)
+    change.server = request.server
+    change.userId = request.userId
+    if request.item <> invalid then
+        change.itemType = request.item.Type
+        change.seriesId = request.item.SeriesId
+        change.seasonId = request.item.SeasonId
+    end if
+    EventBus.Publish(Events.Media.ItemChanged, change)
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshDeferredDeletions
+'-------------------------------------------------------------------------------
+sub refreshDeferredDeletions()
+    if m.deferredDeletionRefreshes.Count() = 0 or m.overlayHost.getChildCount() > 0 then return
+    deferred = m.deferredDeletionRefreshes
+    m.deferredDeletionRefreshes = []
+    session = m.authController.callFunc("getActiveSession")
+    if session = invalid then return
+    for each update in deferred
+        if update.request.sessionGeneration = session.sessionGeneration or isActiveMediaActionAccount(update.request, session) then publishMediaItemChange(update.change, update.request)
+    end for
+end sub

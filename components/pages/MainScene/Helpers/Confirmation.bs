@@ -1,5 +1,3 @@
-import "pkg:/source/media-actions/MediaDeletion.bs"
-import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/playback/NextEpisodePromptSeconds.bs"
 import "pkg:/source/settings/SettingsClose.bs"
 
@@ -37,13 +35,7 @@ sub onConfirmationClosed()
     m.confirmationState = { owner: invalid, requestId: -1 }
     if owner = invalid or m.overlayHost.getChildCount() = 0 then return
     if not owner.isSameNode(m.overlayHost.getChild(0)) then return
-    if closed.request.id = MediaDeletion.Overlay.Confirmation then
-        if closed.overlay.operationId > 0 then
-            m.overlayHost.callFunc("closeOverlay")
-        else
-            owner.callFunc("resolveDeletion", invalid)
-        end if
-    else if closed.request.id = "settingsSaveFailure" then
+    if closed.request.id = "settingsSaveFailure" then
         owner.callFunc("resolveSubtitleSaveFailure", { requestId: requestId, decision: closed.overlay.decision })
     else if closed.request.id = NextEpisodePromptSeconds.Overlay.Picker then
         owner.callFunc("resolveNextEpisodePrompt", { requestId: requestId, selectedValue: closed.overlay.selectedValue })
@@ -74,85 +66,4 @@ sub routeNextEpisodePromptPicker(request as object)
     clearConfirmation()
     m.confirmationState = { owner: owner, requestId: request.requestId }
     m.confirmationOverlayHost.callFunc("openOverlay", { id: NextEpisodePromptSeconds.Overlay.Picker, componentName: "NextEpisodePromptDialog", openFunction: "openPicker", closeField: "closeRequested", requestId: request.requestId, value: request.value })
-end sub
-
-'-------------------------------------------------------------------------------
-' routeMediaDeleteConfirmation
-'-------------------------------------------------------------------------------
-sub routeMediaDeleteConfirmation(request as object, origin as object)
-    if m.overlayHost.getChildCount() = 0 then return
-    owner = m.overlayHost.getChild(0)
-    if owner.subtype() <> "MediaActionsDialog" or owner.item.Id <> request.itemId then return
-    clearConfirmation()
-    m.confirmationState = { owner: owner, requestId: request.itemId }
-    pendingId = m.mediaActionsController.callFunc("getPendingDeletionId", request)
-    m.confirmationOverlayHost.callFunc("openOverlay", {
-        id: MediaDeletion.Overlay.Confirmation
-        componentName: "MediaDeleteConfirmationDialog"
-        openFunction: "openConfirmation"
-        closeField: "closeRequested"
-        requestId: request.itemId
-        item: owner.item
-        operationId: pendingId
-        eventFields: ["confirmed"]
-        sessionGeneration: origin.sessionGeneration
-        deletionRequest: request
-    })
-end sub
-
-'-------------------------------------------------------------------------------
-' onDeleteConfirmed
-'-------------------------------------------------------------------------------
-sub onDeleteConfirmed()
-    raised = m.confirmationOverlayHost.eventRaised
-    if raised.field <> "confirmed" or raised.request.id <> MediaDeletion.Overlay.Confirmation then return
-    dialog = m.confirmationOverlayHost.getChild(0)
-    if dialog = invalid or dialog.operationId > 0 then return
-    request = raised.request.deletionRequest
-    if request.action <> MediaDeletion.Command.Delete or request.itemId <> dialog.item.Id then return
-    if m.session = invalid or raised.request.sessionGeneration <> m.sessionGeneration then return
-    request.sessionGeneration = raised.request.sessionGeneration
-    request.item = dialog.item
-    dialog.operationId = m.mediaActionsController.callFunc("executeAction", request)
-end sub
-
-'-------------------------------------------------------------------------------
-' handleDeletionOutcome
-'-------------------------------------------------------------------------------
-sub handleDeletionOutcome(outcome as object)
-    request = outcome.request
-    result = outcome.response
-    uncertain = result.failureKind = RequestFailure.Kind.Timeout or result.failureKind = RequestFailure.Kind.ConnectionFailed or result.failureKind = RequestFailure.Kind.UnexpectedResponse
-    dialog = m.confirmationOverlayHost.getChild(0)
-    matched = dialog <> invalid and dialog.subtype() = "MediaDeleteConfirmationDialog" and dialog.operationId = outcome.operationId
-    notifyViewer = matched or request.sessionGeneration = m.sessionGeneration
-    if matched then
-        returnFocus = dialog.isInFocusChain()
-        owner = m.confirmationState.owner
-        clearConfirmation()
-        if owner <> invalid and m.overlayHost.getChildCount() > 0 and owner.isSameNode(m.overlayHost.getChild(0)) then
-            if result.ok = true or uncertain then
-                m.overlayHost.callFunc("closeOverlay", false)
-                if returnFocus then focusActiveSurface()
-                refreshDeferredDeletions()
-            else
-                owner.callFunc("resolveDeletion", result)
-            end if
-        end if
-    end if
-    if result.ok = true or uncertain then
-        change = { itemId: request.itemId, action: (uncertain ? MediaState.Change.Reconcile : MediaState.Change.Deleted) }
-        if m.overlayHost.getChildCount() > 0 then
-            ' Refreshing the source page can move focus out of an unrelated dialog.
-            m.deferredDeletionRefreshes.Push({ request: request, change: change })
-        else
-            publishMediaItemChange(change, request)
-        end if
-        if result.ok = true then m.log.activity("Deleted " + ActivityLog.ItemTitle(request.item, "item"))
-    end if
-    if uncertain and notifyViewer then
-        AppMessage.Show("Couldn't confirm whether " + ActivityLog.ItemTitle(request.item, "the item") + " was deleted.")
-    else if not matched and not uncertain and result.ok <> true and notifyViewer then
-        AppMessage.Show("Unable to delete " + ActivityLog.ItemTitle(request.item, "item") + ". " + Strings.ToString(result.errorMessage))
-    end if
 end sub

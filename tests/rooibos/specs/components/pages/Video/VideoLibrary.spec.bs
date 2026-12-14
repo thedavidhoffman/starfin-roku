@@ -47,7 +47,7 @@ namespace tests
             m.top.visible = true
             m.node.pageState.allItems = [{ Id: "one" }, { Id: "two" }]
 
-            m.global.mediaItemChanged = { server: "http://server", userId: "user", itemId: "one", action: "deleted" }
+            EventBus.Publish(Events.Media.ItemChanged, { server: "http://server", userId: "user", itemId: "one", action: "deleted" })
 
             m.assertTrue(m.node.pageState.watchRefresh.active)
             m.assertEqual(m.node.pageState.watchRefresh.targetCount, 2)
@@ -61,7 +61,7 @@ namespace tests
         @it("prefers the movie thumb to its backdrop and focused poster")
         function _()
             item = { Id: "movie", Type: "Movie", ImageTags: { Thumb: "thumb" }, BackdropImageTags: ["back"] }
-            request = m.openLibraryTitleOptions("movies", item)
+            request = m.openLibraryMediaActions("movies", item)
 
             m.assertEqual(request.itemImageUrl, "http://server/Items/movie/Images/Thumb?tag=thumb&maxWidth=512&maxHeight=288&quality=90")
             m.assertTrue(request.fitArtwork)
@@ -70,20 +70,20 @@ namespace tests
         @it("uses the first series backdrop when there is no thumb")
         function _()
             item = { Id: "series", Type: "Series", ImageTags: {}, BackdropImageTags: ["first", "second"] }
-            request = m.openLibraryTitleOptions("tvshows", item)
+            request = m.openLibraryMediaActions("tvshows", item)
 
             m.assertEqual(request.itemImageUrl, "http://server/Items/series/Images/Backdrop?tag=first&maxWidth=512&maxHeight=288&quality=90")
         end function
 
         @it("fits the displayed poster when the library item has no landscape artwork")
         function _()
-            request = m.openLibraryTitleOptions("tvshows", { Id: "poster-only-series", Type: "Series", ImageTags: {} })
+            request = m.openLibraryMediaActions("tvshows", { Id: "poster-only-series", Type: "Series", ImageTags: {} })
 
             m.assertEqual(request.itemImageUrl, "http://server/displayed.jpg")
             m.assertTrue(request.fitArtwork)
         end function
 
-        private function openLibraryTitleOptions(collectionType as string, item as object) as object
+        private function openLibraryMediaActions(collectionType as string, item as object) as object
             m.node.pageState.request = { collectionType: collectionType, server: "http://server", userId: "user", token: "token" }
             'bs:disable-next-line 1140
             content = buildVideoLibraryContent([item])
@@ -96,7 +96,7 @@ namespace tests
             return m.top.overlayRequested
         end function
 
-        @it("passes the focused video and its artwork to Title Actions")
+        @it("passes the focused video and its artwork to Media Actions")
         function _()
             m.node.pageState.request = { server: "http://server", userId: "user", token: "token" }
             item = { Id: "movie-1", Type: "Movie", Name: "Movie", ImageTags: {} }
@@ -111,8 +111,9 @@ namespace tests
             handled = openMediaActions()
 
             m.assertTrue(handled)
-            m.assertEqual(m.top.overlayRequested.item.Id, "movie-1")
-            m.assertEqual(m.top.overlayRequested.itemImageUrl, artworkUri)
+            request = m.global.mediaActionsOpenRequested
+            m.assertEqual(request.item.Id, "movie-1")
+            m.assertEqual(request.itemImageUrl, artworkUri)
         end function
 
         @it("emits music videos for direct playback")

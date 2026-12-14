@@ -1,3 +1,4 @@
+import "pkg:/source/media-actions/MediaActions.bs"
 import "pkg:/source/media-actions/MediaDeletion.bs"
 import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/tv/LiveTvGuideOptions.bs"
@@ -13,8 +14,47 @@ import "pkg:/components/pages/DvdPlayer/Helpers/Contracts.bs"
 ' init
 '-------------------------------------------------------------------------------
 sub init()
+    m.handlers = {}
     m.activeOverlay = invalid
     m.activeRequest = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' registerHandler
+'-------------------------------------------------------------------------------
+sub registerHandler(kind as string, handler as object)
+    m.handlers[kind] = handler
+end sub
+
+'-------------------------------------------------------------------------------
+' captureReturnFocus
+'-------------------------------------------------------------------------------
+function captureReturnFocus() as dynamic
+    current = m.top.getScene()
+    while current <> invalid and current.isInFocusChain()
+        if current.hasFocus() then return current
+        child = current.focusedChild
+        if child = invalid or child.isSameNode(current) then exit while
+        current = child
+    end while
+    return invalid
+end function
+
+'-------------------------------------------------------------------------------
+' restoreReturnFocus
+'-------------------------------------------------------------------------------
+sub restoreReturnFocus(target as dynamic)
+    current = target
+    while current <> invalid
+        if current.hasField("visible") and current.visible = false then exit while
+        if current.isSameNode(m.top.getScene()) then
+            target.setFocus(true)
+            if target.hasFocus() then return
+            exit while
+        end if
+        current = current.getParent()
+    end while
+    m.top.focusRecoveryRequested = true
 end sub
 
 '-------------------------------------------------------------------------------
@@ -23,14 +63,13 @@ end sub
 function openOverlay(request as dynamic) as dynamic
     if request = invalid then return invalid
 
-    closeOverlay()
-
     componentName = request.componentName
     if componentName = invalid or componentName = "" then return invalid
 
     overlay = CreateObject("roSGNode", componentName)
     if overlay = invalid then return invalid
 
+    closeOverlay(true, true)
     applyOverlayRequestFields(overlay, request)
 
     for each closeField in getCloseFields(request)
@@ -40,6 +79,7 @@ function openOverlay(request as dynamic) as dynamic
         if eventField <> invalid and eventField <> "" then overlay.observeFieldScoped(eventField, "onOverlayEventRaised")
     end for
 
+    if request.id <> invalid and m.handlers[request.id] <> invalid then m.returnFocus = captureReturnFocus()
     m.top.appendChild(overlay)
     m.activeOverlay = overlay
     m.activeRequest = request
@@ -184,11 +224,11 @@ sub applyOverlayRequestFields(overlay as object, request as object)
         return
     end if
 
-    if requestId = "mediaActions" then
+    if requestId = MediaActions.Overlay.Dialog then
         if request.server <> invalid and request.token <> invalid and request.userId <> invalid then
             overlay.session = { server: request.server, token: request.token, userId: request.userId }
         end if
-        overlay.showDeleteInTitleOptions = request.showDeleteInTitleOptions = true
+        overlay.showDeleteInMediaActions = request.showDeleteInMediaActions = true
         overlay.watchedOnly = request.watchedOnly = true
         overlay.item = request.item
         overlay.itemImageUrl = Strings.ToString(request.itemImageUrl)
@@ -228,9 +268,25 @@ end function
 '-------------------------------------------------------------------------------
 ' closeOverlay
 '-------------------------------------------------------------------------------
-sub closeOverlay(notifyCancellation = true as boolean)
+sub closeOverlay(notifyCancellation = true as boolean, replacing = false as boolean)
     if m.activeOverlay = invalid then return
 
+    cancelledRequest = m.activeRequest
+    handler = invalid
+    if cancelledRequest.id <> invalid then handler = m.handlers[cancelledRequest.id]
+    removeActiveOverlay(handler)
+    if handler <> invalid then
+        handler.callFunc("overlayClosed", { request: cancelledRequest, overlay: invalid, cancelled: true })
+    else if notifyCancellation and cancelledRequest <> invalid and (cancelledRequest.id = MediaOptionsSession.Overlay.Options or cancelledRequest.id = "settings" or cancelledRequest.id = "logs" or cancelledRequest.id = DvdMenu.Overlay.Filters or cancelledRequest.id = LiveTvBrowse.Overlay.Browse or cancelledRequest.id = LiveTvBrowse.Overlay.PlaybackExit or cancelledRequest.id = LiveTvGuideOptions.Overlay.ProgramActions) then
+        m.top.closed = { request: cancelledRequest, overlay: invalid, cancelled: true }
+    end if
+    if not replacing and m.activeOverlay = invalid then m.top.idle = true
+end sub
+
+'-------------------------------------------------------------------------------
+' removeActiveOverlay
+'-------------------------------------------------------------------------------
+sub removeActiveOverlay(handler as dynamic)
     for each field in getCloseFields(m.activeRequest)
         if field <> invalid and field <> "" then m.activeOverlay.unobserveFieldScoped(field)
     end for
@@ -245,14 +301,14 @@ sub closeOverlay(notifyCancellation = true as boolean)
     if m.activeRequest <> invalid and m.activeRequest.id = MediaOptionsSession.Overlay.Options then m.activeOverlay.callFunc("deactivateVersionSession")
     if m.activeRequest <> invalid and m.activeRequest.id = Trailers.Overlay.Picker then m.activeOverlay.callFunc("deactivateTrailers")
     if m.activeRequest <> invalid and m.activeRequest.id = DvdMenu.Overlay.Filters then m.activeOverlay.callFunc("cleanup")
-    if m.activeRequest.id = "mediaActions" then m.activeOverlay.callFunc("stopPermissionLookup")
-    cancelledRequest = m.activeRequest
+    if m.activeRequest.id = MediaActions.Overlay.Dialog then m.activeOverlay.callFunc("stopPermissionLookup")
+    hadFocus = m.activeOverlay.isInFocusChain()
+    target = m.returnFocus
+    m.returnFocus = invalid
     m.top.removeChild(m.activeOverlay)
     m.activeOverlay = invalid
     m.activeRequest = invalid
-    if notifyCancellation and cancelledRequest <> invalid and (cancelledRequest.id = "mediaActions" or cancelledRequest.id = MediaOptionsSession.Overlay.Options or cancelledRequest.id = "settings" or cancelledRequest.id = "logs" or cancelledRequest.id = DvdMenu.Overlay.Filters or cancelledRequest.id = LiveTvBrowse.Overlay.Browse or cancelledRequest.id = LiveTvBrowse.Overlay.PlaybackExit or cancelledRequest.id = LiveTvGuideOptions.Overlay.ProgramActions) then
-        m.top.closed = { request: cancelledRequest, overlay: invalid, cancelled: true }
-    end if
+    if handler <> invalid and hadFocus then restoreReturnFocus(target)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -264,6 +320,13 @@ sub onOverlayClosed(event as object)
     if not event.getRoSGNode().isSameNode(m.activeOverlay) then return
     closedOverlay = m.activeOverlay
     closedRequest = m.activeRequest
+    if closedRequest.id <> invalid and m.handlers[closedRequest.id] <> invalid then
+        handler = m.handlers[closedRequest.id]
+        removeActiveOverlay(handler)
+        handler.callFunc("overlayClosed", { request: closedRequest, overlay: closedOverlay })
+        if m.activeOverlay = invalid then m.top.idle = true
+        return
+    end if
     if closedRequest.id = LiveTvBrowse.Overlay.Browse then
         browseSelection = closedOverlay.browseSelection
         closeOverlay(false)
@@ -291,9 +354,14 @@ sub onOverlayEventRaised(event as object)
 
     if not event.getRoSGNode().isSameNode(m.activeOverlay) then return
     field = event.getField()
-    m.top.eventRaised = {
+    raised = {
         field: field
         value: m.activeOverlay[field]
         request: m.activeRequest
     }
+    if m.activeRequest.id <> invalid and m.handlers[m.activeRequest.id] <> invalid then
+        m.handlers[m.activeRequest.id].callFunc("overlayEventRaised", raised)
+    else
+        m.top.eventRaised = raised
+    end if
 end sub

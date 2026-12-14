@@ -36,6 +36,14 @@ behavior. Device verification for this change should cover HTTPS sign-in/API
 requests and trickplay downloads, followed by Roku static analysis of the new
 package to confirm the deprecated-API warnings are gone.
 
+## Active session context
+
+AuthController exposes `getActiveSession()` after successful authentication. The
+snapshot contains the server, token, user ID, and generation. Account switches
+replace it on success. Logout, reset, and active-session expiration invalidate it.
+A failed attempt to switch users preserves the previous active session. Media Actions reads the snapshot when opening the dialog and uses its generation
+to guard subsequent selections and asynchronous results.
+
 ## Feature-owned session expiry
 
 ThemeAudioController stops its current request and emits `authenticationRequired`
