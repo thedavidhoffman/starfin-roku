@@ -24,6 +24,10 @@ Every icon-bearing label begins 58 pixels from the item button's left edge.
 Dropdown items without icons use the 18-pixel left inset. The icons share the
 header glyph height.
 
+Selecting System Info or App Log closes the menu and publishes the corresponding
+open event. The primary OverlayHost opens the selected dialog. Settings continues
+to use the Header overlay request.
+
 The Account dropdown uses opposing horizontal arrows for Switch and an arrow
 leaving a doorway for Logout. Both use the same 30-pixel icon column and the
 same 22-pixel glyph height as the System dropdown. Its menu width stays at 260

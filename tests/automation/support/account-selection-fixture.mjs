@@ -58,6 +58,8 @@ export async function startAccountSelectionFixture(rokuHost) {
     } else if (path === '/users/authenticatewithquickconnect') {
       kind = 'quickConnectAuthentication';
       body = { AccessToken: `${id}-token`, User: user('u0', state.liveTv) };
+    } else if (path === '/system/configuration' && req.method === 'GET') {
+      body = { AllowClientLogUpload: true };
     } else if (path === '/displaypreferences/usersettings') {
       body = { CustomPrefs: {} };
     } else if (path === '/displaypreferences/00000000-0000-0000-0000-000000000000'

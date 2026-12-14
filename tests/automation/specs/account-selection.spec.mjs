@@ -114,6 +114,35 @@ describe('Starfin startup account selection and switching', function () {
     assert.equal(await value('#authController.authenticatedSession.server'), fixture.url('a'));
   });
 
+  it('opens the upload confirmation from App Log in the System menu', async () => {
+    await seed([account()]);
+    await ready();
+    const { odc, ecp } = environment;
+    const log = '#overlayHost.0';
+    const confirmation = '#confirmationOverlayHost.0';
+    await odc.callFunc({ base: 'scene', keyPath: '#header', funcName: 'focusSystemMenuButton' });
+    await press(ecp.Key.Ok);
+    await waitFor(() => focused('#systemDropdownMenu.#dropdownItem0'), 'System menu focused');
+    await press(ecp.Key.Down);
+    await press(ecp.Key.Down);
+    await waitFor(() => focused('#systemDropdownMenu.#dropdownItem2'), 'App Log focused');
+    await press(ecp.Key.Ok);
+    await waitFor(async () => await value(log + '.subtype()') === 'LogDialog', 'Application Log opened');
+    await waitFor(async () => fixture.requests.some(req => req.server === 'a' && req.path === '/system/configuration')
+      && await value(log + '.#availabilityTask.request') == null, 'log upload availability check completed');
+
+    await press(ecp.Key.Right);
+    await waitFor(() => focused(log + '.#content.0.#sendLog'), 'Send Log focused');
+    await press(ecp.Key.Ok);
+    await waitFor(async () => await value(confirmation + '.subtype()') === 'LogUploadConfirmationDialog'
+      && await focused(confirmation + '.#content.0.#cancel'), 'upload confirmation focused on Cancel');
+    assert.equal(await value(log + '.subtype()'), 'LogDialog');
+
+    await press(ecp.Key.Back);
+    await waitFor(() => focused(log + '.#content.0.#sendLog'), 'focus returned to Send Log');
+    assert.equal(fixture.requests.some(req => req.path === '/clientlog/document'), false);
+  });
+
   async function openUpcomingLiveTvAiring({ scheduled = false, ...recordingState } = {}) {
     const now = Date.now();
     const minute = 60_000;

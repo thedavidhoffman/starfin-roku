@@ -5,6 +5,9 @@ global application registry settings, and saved-account settings. The content
 component collects these sections; the shared `SectionedInformation` control
 renders and scrolls them.
 
+Selecting System Info in the System menu publishes `Events.Diagnostics.OpenSystemInformation`.
+The primary OverlayHost opens the dialog.
+
 ## App registry usage
 
 The final row in **Roku Device Information**, immediately after **connection info**,

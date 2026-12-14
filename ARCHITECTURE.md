@@ -104,6 +104,11 @@ succeeds or an active session ends. Its `getActiveSession` interface returns the
 current server, token, user ID, and generation. Signed-out callers receive `invalid`.
 MainScene mirrors the generation for its existing page and operation contexts.
 
+When a component needs a one-time startup function to receive dependencies from
+MainScene and register handlers, name that interface function `initFromMainScene(...)`.
+The component stores its dependencies before registering handlers or subscriptions
+that use them. Roku's `init()` handles component-local setup.
+
 ## Cross-feature events
 
 A component can publish a named fact with `EventBus.Publish(eventName, payload)`.
@@ -111,6 +116,10 @@ Subscribers register during initialization with `EventBus.Subscribe(eventName, c
 For a subscription tied to page visibility, subscribe on activation and call
 `EventBus.Unsubscribe(eventName)` on deactivation. This removes the calling
 component's scoped observers for that event. Other subscribers continue receiving it.
+Signals without a payload use `EventBus.Publish(eventName)` and an always-notifying boolean field.
+Header publishes diagnostic open signals after closing the System menu. MainScene wires the primary
+OverlayHost to AuthController at startup. That host subscribes to both signals and reads the current
+session when opening Application Log.
 Each event has its own always-notifying global field, registered before scene creation.
 SceneGraph delivers the payload to the scoped callback. Use direct calls for operations
 that need a specific recipient or reply. MainScene owns shell navigation. MediaActionsController subscribes to
