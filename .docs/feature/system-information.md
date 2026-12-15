@@ -8,6 +8,9 @@ renders and scrolls them.
 Selecting System Info in the System menu publishes `Events.Diagnostics.OpenSystemInformation`.
 The primary OverlayHost opens the dialog.
 
+The **connection info** row shows the connection type and available local IP
+addresses. It displays `(not set)` when both are unavailable.
+
 ## App registry usage
 
 The final row in **Roku Device Information**, immediately after **connection info**,

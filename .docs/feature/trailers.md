@@ -10,6 +10,9 @@ one uses the singular label, and larger counts use the plural. The count combine
 local trailer count and case-sensitive deduplicated YouTube links.
 The completed catalog remains authoritative for deciding whether a picker is needed.
 
+YouTube trailer requests use Roku's CA bundle to verify the HTTPS server.
+These requests do not require a Roku client certificate or device attestation.
+
 ## User flow
 
 Opening Trailers fetches `/Items/{Id}/LocalTrailers` with the captured account
