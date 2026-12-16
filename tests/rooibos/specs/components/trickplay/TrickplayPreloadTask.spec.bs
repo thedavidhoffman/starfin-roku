@@ -50,20 +50,14 @@ namespace tests
 
         @describe("authenticated download")
 
+        @async(10000)
         @it("rejects a sheet shorter than the declared unencoded length")
         function _()
-            localUri = "tmp:/trickplay-length-" + CreateObject("roDeviceInfo").GetRandomUUID() + ".jpg"
-            m.assertTrue(WriteAsciiFile(localUri + ".part", "part"))
-
-            'bs:disable-next-line 1140
-            published = publishDownloadedSheet(localUri + ".part", localUri, { "Content-Length": "8" })
-            fileSystem = CreateObject("roFileSystem")
-            finalExists = fileSystem.Exists(localUri)
-            if finalExists then fileSystem.Delete(localUri)
-            fileSystem.Delete(localUri + ".part")
-
-            m.assertFalse(published)
-            m.assertFalse(finalExists)
+            m.lengthTask = CreateObject("roSGNode", "TrickplayShortSheetTestTask")
+            m.lengthTask.functionName = "checkShortSheet"
+            GetGlobalAA().shortSheetSuite = m
+            m.lengthTask.observeFieldScoped("response", "tests_OnShortSheetChecked")
+            m.lengthTask.control = "run"
         end function
 
         @async(20000)
@@ -129,23 +123,13 @@ namespace tests
             GetGlobalAA().trickplayDownloadSuite = m
             m.downloadState.task.observeFieldScoped("response", "tests_OnTrickplayDownloadState")
             if m.downloadState.held then
-                timer = m.top.createChild("Timer")
-                m.downloadState.partialFileTimer = timer
-                timer.duration = 0.05
-                timer.repeat = true
-                timer.observeFieldScoped("fire", "tests_OnTrickplayPartialFileTimer")
-                timer.control = "start"
+                probe = CreateObject("roSGNode", "HttpClientRequestTestTask")
+                m.downloadState.heldProbe = probe
+                probe.request = { scenario: "waitForHeldSheet", fixture: fixture }
+                probe.observeFieldScoped("response", "tests_OnTrickplayHeldSheetStarted")
+                probe.control = "run"
             end if
             m.downloadState.task.control = "run"
-        end sub
-
-        sub releaseAfterPartialWrite()
-            if m.downloadState = invalid or m.downloadState.cleanupTask <> invalid then return
-            fileSystem = CreateObject("roFileSystem")
-            partialFile = fileSystem.Stat(m.downloadState.localUri + ".part")
-            if partialFile = invalid or partialFile.size = invalid or partialFile.size <= 0 then return
-            m.downloadState.partialFileTimer.control = "stop"
-            m.startDownloadCleanup()
         end sub
 
         private function readCapture() as string
@@ -171,8 +155,7 @@ namespace tests
                     return
                 end if
                 if m.downloadState.rejectDownload = true then
-                    fs = CreateObject("roFileSystem")
-                    if m.downloadState.readyUri <> "" or fs.Exists(m.downloadState.localUri) or fs.Exists(m.downloadState.localUri + ".part") then
+                    if m.downloadState.readyUri <> "" or tests.TrickplaySheetExists(m.downloadState.localUri) or tests.TrickplaySheetExists(m.downloadState.localUri + ".part") then
                         m.failDownload("Failed download published or retained a sheet.")
                         return
                     end if
@@ -244,10 +227,9 @@ namespace tests
             try
                 if m.downloadState.cleanupTask.state = "run" or m.downloadState.cleanupTask.state = "init" then return
                 if m.downloadState.held = true then
-                    fileSystem = CreateObject("roFileSystem")
                     response = m.downloadState.cleanupTask.response
                     if response <> invalid and response.uri <> invalid then m.downloadState.failure = "Cancelled transfer published a sheet."
-                    if fileSystem.Exists(m.downloadState.localUri) or fileSystem.Exists(m.downloadState.localUri + ".part") then
+                    if tests.TrickplaySheetExists(m.downloadState.localUri) or tests.TrickplaySheetExists(m.downloadState.localUri + ".part") then
                         m.downloadState.failure = "Cancelled transfer left a cache file."
                     end if
                 end if
@@ -273,11 +255,14 @@ namespace tests
         end sub
 
         protected override function afterEach()
+            if m.lengthTask <> invalid then
+                m.lengthTask.unobserveFieldScoped("response")
+                m.lengthTask = invalid
+                GetGlobalAA().Delete("shortSheetSuite")
+            end if
             if m.downloadState <> invalid then
-                if m.downloadState.partialFileTimer <> invalid then
-                    m.downloadState.partialFileTimer.control = "stop"
-                    m.downloadState.partialFileTimer.unobserveFieldScoped("fire")
-                    m.top.removeChild(m.downloadState.partialFileTimer)
+                if m.downloadState.heldProbe <> invalid then
+                    m.downloadState.heldProbe.unobserveFieldScoped("response")
                 end if
                 m.downloadState.task.unobserveFieldScoped("response")
                 m.downloadState.task.releaseRequested = true
@@ -425,14 +410,32 @@ namespace tests
 
     end class
 
+    function TrickplaySheetExists(uri as string) as boolean
+        return MatchFiles("tmp:/", Mid(uri, Len("tmp:/") + 1)).Count() > 0
+    end function
+
+    sub OnShortSheetChecked(event as object)
+        suite = GetGlobalAA().shortSheetSuite
+        result = event.GetData()
+        suite.assertTrue(result.created)
+        suite.assertFalse(result.published)
+        suite.assertFalse(result.finalExists)
+        suite.done()
+    end sub
+
     sub OnTrickplayDownloadState(event as object)
         suite = GetGlobalAA().trickplayDownloadSuite
         if suite <> invalid then suite.checkDownload(event.GetData())
     end sub
 
-    sub OnTrickplayPartialFileTimer()
+    sub OnTrickplayHeldSheetStarted(event as object)
         suite = GetGlobalAA().trickplayDownloadSuite
-        if suite <> invalid then suite.releaseAfterPartialWrite()
+        if suite = invalid then return
+        if event.GetData().ok then
+            suite.startDownloadCleanup()
+        else
+            suite.failDownload("Fixture did not start the held sheet transfer.")
+        end if
     end sub
 
     sub OnReplacementSheet(event as object)

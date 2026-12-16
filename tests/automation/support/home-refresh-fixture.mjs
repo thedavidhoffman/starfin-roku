@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { once } from 'node:events';
 
-export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItems = [movie], { artwork, posterCount = 0 } = {}) {
+export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItems = [movie], { artwork, posterCount = 0, tv } = {}) {
   const route = dgram.createSocket('udp4');
   let address;
   try {
@@ -17,6 +17,9 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
   const account = { userId: 'delete-fixture-user', token: 'fixture-only-token' };
   const remoteImages = artwork && '/items/' + movie.Id.toLowerCase() + '/remoteimages';
   const previewImage = artwork && readFileSync(new URL('../../../images/media-actions/manage-artwork.png', import.meta.url));
+  let delayMoveInventory = false;
+  let holdMove = false;
+  let moveInventoryReads = 0;
   let hold = false;
   let homePreferences = {};
   const requests = [];
@@ -52,10 +55,17 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
         const target = artwork.findIndex(asset => asset.ImageType === 'Backdrop' && asset.ImageIndex === Number(query.newindex));
         if (target < 0) return send(response, 404, {});
         [artwork[source], artwork[target]] = [artwork[target], artwork[source]];
+        if (delayMoveInventory) moveInventoryReads = 2;
       } else if (request.method === 'DELETE' && !operation) {
         artwork.splice(source, 1);
       } else return send(response, 400, {});
       artwork.filter(asset => asset.ImageType === 'Backdrop').forEach((asset, i) => { asset.ImageIndex = i; });
+      movie.BackdropImageTags = artwork.filter(asset => asset.ImageType === 'Backdrop').map(asset => asset.ImageTag);
+      if (holdMove && operation === 'index') {
+        holdMove = false;
+        pending.set('backdropMove', response);
+        return;
+      }
       response.writeHead(204);
       return response.end();
     }
@@ -75,7 +85,8 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
       const candidates = Array.from({ length: posterCount }, (_, i) => ({
         Url: base + '/poster-fixture/' + i + '?source=original&lang=en',
         ThumbnailUrl: base + '/poster-fixture/' + i + '?source=preview',
-        Width: ({ Thumb: 1920, Logo: 1200 }[query.type] ?? 1000) + i, Height: ({ Thumb: 1080, Logo: 300 }[query.type] ?? 1500) + i
+        Width: ({ Thumb: 1920, Backdrop: 1920, Logo: 1200 }[query.type] ?? (movie.Type === 'Episode' ? 1920 : 1000)) + i,
+        Height: ({ Thumb: 1080, Backdrop: 1080, Logo: 300 }[query.type] ?? (movie.Type === 'Episode' ? 1080 : 1500)) + i
       }));
       if (request.method === 'GET' && path === remoteImages) {
         const start = Number(query.startindex);
@@ -107,7 +118,31 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
       return response.end(previewImage);
     }
     if (artwork && request.method === 'GET' && path === '/items/' + movie.Id.toLowerCase() + '/images') {
+      if (moveInventoryReads === 2) {
+        moveInventoryReads--;
+        return send(response, 503, {});
+      }
+      if (moveInventoryReads === 1) {
+        moveInventoryReads--;
+        pending.set('backdropInventory', response);
+        return;
+      }
       return send(response, 200, artwork);
+    }
+    if (tv && request.method === 'GET') {
+      const items = [tv.series, ...tv.seasons, tv.episode];
+      const item = items.find(entry => path === '/items/' + entry.Id);
+      if (item) return send(response, 200, item);
+      if (path === '/shows/' + tv.series.Id + '/seasons') return send(response, 200, { Items: tv.seasons });
+      if (path === '/shows/' + tv.series.Id + '/episodes') {
+        const episodes = !query.seasonid || query.seasonid === tv.episode.SeasonId ? [tv.episode] : [];
+        return send(response, 200, { Items: episodes, TotalRecordCount: episodes.length });
+      }
+      if (path === '/items' && query.parentid === tv.series.Id) return send(response, 200, { Items: [] });
+      if (path.startsWith('/items/' + tv.series.Id + '/images/')) {
+        response.writeHead(200, { 'Content-Type': 'image/png' });
+        return response.end(previewImage);
+      }
     }
     if (request.method === 'GET' && path === '/items' && query.fields === 'CanDelete' && query.ids) {
       const item = latestItems.find(entry => entry.Id === query.ids);
@@ -128,7 +163,9 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
     if (path === '/displaypreferences/usersettings') {
       send(response, 200, { CustomPrefs: homePreferences });
     } else if (path === '/userviews') {
-      send(response, 200, { Items: [{ Id: 'fixture-movies', Name: 'Movies', Type: 'CollectionFolder', CollectionType: 'movies' }] });
+      const library = tv ? { Id: 'fixture-tv', Name: 'TV Shows', CollectionType: 'tvshows' }
+        : { Id: 'fixture-movies', Name: 'Movies', CollectionType: 'movies' };
+      send(response, 200, { Items: [{ ...library, Type: 'CollectionFolder' }] });
     } else if (path === '/items/latest') {
       latestRequestCount++;
       send(response, 200, latestItems);
@@ -148,6 +185,21 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
     setHomePreferences(preferences) { homePreferences = preferences; },
     setLatestItems(items) { latestItems = items; },
     get latestRequestCount() { return latestRequestCount; },
+    delayInventoryAfterMove() { delayMoveInventory = true; },
+    holdNextBackdropMove() { holdMove = true; },
+    finishBackdropMove() {
+      const response = pending.get('backdropMove');
+      if (!response) throw new Error('No pending backdrop move');
+      pending.delete('backdropMove');
+      response.writeHead(204);
+      response.end();
+    },
+    releaseBackdropInventory() {
+      const response = pending.get('backdropInventory');
+      if (!response) throw new Error('No pending backdrop inventory retry');
+      pending.delete('backdropInventory');
+      send(response, 200, artwork);
+    },
     holdRefresh() { hold = true; },
     hasPending(section) { return pending.has(section); },
     release(section, status) {

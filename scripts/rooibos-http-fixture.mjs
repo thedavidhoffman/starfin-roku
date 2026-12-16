@@ -22,7 +22,27 @@ export async function startHttpFixture(rokuHost) {
   const exceptionPath = `/http-exception-${randomUUID()}`;
   const postPath = `/http-post-${randomUUID()}`;
   const requests = [];
+  const heldSheetStarted = Promise.withResolvers();
+  const heldSheetStartedPath = `/held-sheet-started-${itemId}`;
   const server = http.createServer((request, response) => {
+    if (request.url === heldSheetStartedPath) {
+      heldSheetStarted.promise.then(() => response.writeHead(204).end());
+      return;
+    }
+    const artworkUrl = new URL(request.url, 'http://fixture');
+    if (artworkUrl.pathname === `/Items/${itemId}/RemoteImages/Download` && request.method === 'POST') {
+      const accepted = request.headers.authorization?.includes(`Token="${token}"`)
+        && artworkUrl.searchParams.get('type') === 'Primary'
+        && artworkUrl.searchParams.get('imageUrl') === 'https://provider.invalid/poster?size=full&lang=en';
+      requests.push({ method: request.method, path: artworkUrl.pathname, accepted });
+      response.writeHead(accepted ? 204 : 403, { 'Content-Type': 'application/json' });
+      response.end(accepted ? undefined : JSON.stringify({ message: 'Forbidden' }));
+      return;
+    }
+    if (artworkUrl.pathname === `/Items/${itemId}/Images` && request.method === 'GET') {
+      response.writeHead(503).end();
+      return;
+    }
     if (request.url === postPath && request.method === 'POST') {
       const chunks = [];
       request.on('data', chunk => chunks.push(chunk));
@@ -63,9 +83,9 @@ export async function startHttpFixture(rokuHost) {
       return;
     }
     if (accepted && sheetKind === 'held') {
-      // Leave the transfer open until the client cancels after observing bytes on disk.
+      // Leave the transfer open until the client cancels after the fixture has sent the first bytes.
       response.writeHead(200, { 'Content-Length': 262144 });
-      response.write(Buffer.alloc(131072, 1));
+      response.write(Buffer.alloc(131072, 1), () => heldSheetStarted.resolve());
       return;
     }
     response.writeHead(accepted ? 200 : 401, { 'Content-Type': 'application/json' });
@@ -75,7 +95,7 @@ export async function startHttpFixture(rokuHost) {
   server.listen(0, address);
   await once(server, 'listening');
   return {
-    config: { server: `http://${address}:${server.address().port}`, token, itemId, tilePath, exceptionPath, postPath, sheetItems },
+    config: { server: `http://${address}:${server.address().port}`, token, itemId, tilePath, exceptionPath, postPath, sheetItems, heldSheetStartedPath },
     requests,
     server,
     async close() {

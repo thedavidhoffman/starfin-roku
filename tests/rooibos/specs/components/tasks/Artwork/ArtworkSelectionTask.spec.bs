@@ -139,32 +139,55 @@ namespace tests
 
         @describe("applying the primary image")
 
+        @async(15000)
         @it("keeps the accepted save successful when its inventory read fails")
         function _()
-            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "movie", command: "applyArtwork", imageUrl: "https://provider/poster" }
-            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
-                return { ok: method = "POST" }
-            end function)
-
-            'bs:disable-next-line 1140
-            executeRequest()
-
-            m.assertTrue(m.top.response.ok)
-            m.assertFalse(m.top.response.inventory.ok)
+            m.startSave(true)
         end function
 
+        @async(15000)
         @it("surfaces a denied save")
         function _()
-            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "movie", command: "applyArtwork", imageUrl: "https://provider/poster" }
-            m.stubCall(HttpClient.Request, { ok: false, errorMessage: "Forbidden" })
-
-            'bs:disable-next-line 1140
-            executeRequest()
-
-            m.assertFalse(m.top.response.ok)
-            m.assertEqual(m.top.response.errorMessage, "Forbidden")
+            m.startSave(false)
         end function
 
+        private sub startSave(authorized as boolean)
+            fixture = ParseJson(ReadAsciiFile("pkg:/test-fixtures/http-fixture.json"))
+            m.expectAccepted = authorized
+            m.saveTask = CreateObject("roSGNode", "ArtworkSelectionTask")
+            m.saveTask.request = {
+                server: fixture.server
+                token: authorized ? fixture.token : "denied"
+                itemId: fixture.itemId
+                command: "applyArtwork"
+                imageUrl: "https://provider.invalid/poster?size=full&lang=en"
+            }
+            GetGlobalAA().artworkSaveSuite = m
+            m.saveTask.observeFieldScoped("response", "tests_OnArtworkFixtureSave")
+            m.saveTask.control = "run"
+        end sub
+
+        private sub checkSave(response as object)
+            m.saveTask.unobserveFieldScoped("response")
+            GetGlobalAA().Delete("artworkSaveSuite")
+            try
+                m.assertEqual(response.ok, m.expectAccepted)
+                if m.expectAccepted then
+                    m.assertFalse(response.inventory.ok)
+                else
+                    m.assertEqual(response.errorMessage, "Forbidden")
+                end if
+            catch error
+                m.fail(error.message)
+            end try
+            m.done()
+        end sub
+
     end class
+
+    sub OnArtworkFixtureSave(event as object)
+        suite = GetGlobalAA().artworkSaveSuite
+        if suite <> invalid then suite.checkSave(event.getData())
+    end sub
 
 end namespace
