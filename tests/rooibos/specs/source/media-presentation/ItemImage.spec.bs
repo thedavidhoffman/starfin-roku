@@ -93,6 +93,41 @@ namespace tests
             m.assertTrue(Instr(1, result, "/Images/Primary?") > 0)
         end function
 
+        @it("retains the full backdrop order after a move")
+        function _()
+            item = { Id: "movie", BackdropImageTags: ["first", "second", "third"] }
+            change = { itemId: "movie", imageType: "Backdrop", imageTag: "second", backdropImageTags: ["second", "first", "third"] }
+
+            ItemImage.ApplyArtworkChange(item, change)
+
+            m.assertEqual(item.BackdropImageTags, ["second", "first", "third"])
+        end function
+
+        @it("retains the known backdrop order until the refreshed inventory arrives")
+        function _()
+            item = { Id: "movie", BackdropImageTags: ["first", "second"] }
+            change = { itemId: "movie", imageType: "Backdrop", imageTag: "" }
+
+            m.assertFalse(ItemImage.ApplyArtworkChange(item, change))
+            m.assertEqual(item.BackdropImageTags, ["first", "second"])
+        end function
+
+        @it("ignores artwork edits from another user on the same server")
+        function _()
+            request = { server: "http://server", userId: "current" }
+            change = { server: "http://server", userId: "other", itemId: "movie" }
+
+            m.assertFalse(ItemImage.MatchesSession(change, request))
+        end function
+
+        @it("falls back to the poster after removing a movie thumbnail from its item data")
+        function _()
+            item = { Id: "movie", ImageTags: { Primary: "poster", Thumb: "old" } }
+            ItemImage.ApplyArtworkChange(item, { itemId: "movie", imageType: "Thumb", removed: true })
+
+            m.assertEqual(ItemImage.GetThumbnailUrl("http://server", item, 441, 249), ItemImage.GetUrl("http://server", item, "Primary", 441, 249))
+        end function
+
     end class
 
 end namespace

@@ -1,0 +1,269 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/artwork/ArtworkSelection.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/ui/AppMessage.bs"
+import "pkg:/source/ui/Remote.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/MediaItem.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.focusable = true
+    m.controls = {
+        grid: m.top.findNode("grid")
+        status: m.top.findNode("status")
+        retry: m.top.findNode("retry")
+    }
+    m.controls.retry.observeFieldScoped("buttonSelected", "loadPage")
+    m.controls.retry.observeFieldScoped("focusedChild", "onRetryFocus")
+end sub
+
+'-------------------------------------------------------------------------------
+' openPicker
+'-------------------------------------------------------------------------------
+sub openPicker(request as object)
+    m.session = { request: request, pageTask: invalid, saveTask: invalid, active: true }
+    request.imageType = Strings.ToString(request.imageType, JellyfinImage.Type.Primary)
+    episodeStill = request.imageType = JellyfinImage.Type.Primary and request.itemType = MediaItem.Type.Episode
+    if request.imageType = JellyfinImage.Type.Primary and not episodeStill then
+        m.layout = { label: "poster", columns: 5, width: 288, height: 432, rowStep: 504, fullRows: 1, rows: 2 }
+    else
+        m.layout = { label: "thumbnail", columns: 4, width: 366, height: 206, rowStep: 278, fullRows: 3, rows: 4 }
+        if request.imageType = JellyfinImage.Type.Backdrop then m.layout.label = "backdrop"
+        if request.imageType = JellyfinImage.Type.Logo then m.layout.label = "title logo"
+        if episodeStill then m.layout.label = "episode still"
+    end if
+    m.grid = { choices: [], cards: {}, selected: 0, first: 0, nextIndex: 0, more: true, pageFailed: false }
+    m.top.setFocus(true)
+    loadPage()
+end sub
+
+'-------------------------------------------------------------------------------
+' onRetryFocus
+'-------------------------------------------------------------------------------
+sub onRetryFocus()
+    m.controls.retry.hasFocusVisual = m.controls.retry.hasFocus()
+end sub
+
+'-------------------------------------------------------------------------------
+' focusPicker
+'-------------------------------------------------------------------------------
+sub focusPicker()
+    if m.grid.choices.Count() > 0 then
+        m.grid.cards[m.grid.selected.ToStr()].callFunc("focusChoice")
+    else if m.controls.retry.visible then
+        m.controls.retry.setFocus(true)
+    else
+        m.top.setFocus(true)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' loadPage
+'-------------------------------------------------------------------------------
+sub loadPage()
+    if not m.session.active or m.session.pageTask <> invalid or not m.grid.more then return
+    if m.controls.retry.hasFocus() then m.top.setFocus(true)
+    m.grid.pageFailed = false
+    task = CreateObject("roSGNode", "ArtworkSelectionTask")
+    m.session.pageTask = task
+    task.observeFieldScoped("response", "onPageLoaded")
+    task.request = { command: ArtworkSelection.Command.Browse, server: m.session.request.server, token: m.session.request.token, imageType: m.session.request.imageType, itemId: m.session.request.itemId, startIndex: m.grid.nextIndex }
+    updateStatus()
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onPageLoaded
+'-------------------------------------------------------------------------------
+sub onPageLoaded(event as object)
+    if m.session.pageTask = invalid or not event.getRoSGNode().isSameNode(m.session.pageTask) then return
+    m.session.pageTask.unobserveFieldScoped("response")
+    m.session.pageTask = invalid
+    result = event.getData()
+    if result.ok then
+        m.grid.choices.Append(result.choices)
+        m.grid.nextIndex = result.nextIndex
+        m.grid.more = result.hasMore
+        renderWindow()
+    else
+        m.grid.pageFailed = true
+    end if
+    updateStatus()
+    if m.top.hasFocus() then focusPicker()
+    if result.ok then prefetchChoices()
+end sub
+
+'-------------------------------------------------------------------------------
+' renderWindow
+'-------------------------------------------------------------------------------
+sub renderWindow()
+    selectedRowStart = m.grid.selected - (m.grid.selected mod m.layout.columns)
+    first = m.grid.first
+    if selectedRowStart < first then first = selectedRowStart
+    lastFullRowStart = first + (m.layout.fullRows - 1) * m.layout.columns
+    if selectedRowStart > lastFullRowStart then first += selectedRowStart - lastFullRowStart
+    m.grid.first = first
+    last = first + m.layout.rows * m.layout.columns - 1
+    if last >= m.grid.choices.Count() then last = m.grid.choices.Count() - 1
+
+    ' Include the partially visible row below the fully visible rows.
+    for each cardKey in m.grid.cards.Keys()
+        choiceIndex = Number.ToInteger(cardKey, -1)
+        if choiceIndex < first or choiceIndex > last then
+            m.controls.grid.removeChild(m.grid.cards[cardKey])
+            m.grid.cards.Delete(cardKey)
+        end if
+    end for
+    for choiceIndex = first to last
+        cardKey = choiceIndex.ToStr()
+        card = m.grid.cards[cardKey]
+        if card = invalid then
+            card = m.controls.grid.createChild("ArtworkChoice")
+            card.id = "choice-" + cardKey
+            m.grid.cards[cardKey] = card
+            choice = m.grid.choices[choiceIndex]
+            previewUrl = Strings.Trim(choice.ThumbnailUrl)
+            if previewUrl = "" then previewUrl = choice.Url
+            card.callFunc("showChoice", choice, previewUrl, m.layout.width, m.layout.height)
+        end if
+        cellY = ((choiceIndex - first) \ m.layout.columns) * m.layout.rowStep
+        card.translation = [(choiceIndex mod m.layout.columns) * (m.layout.width + 24), cellY]
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' prefetchChoices
+'-------------------------------------------------------------------------------
+sub prefetchChoices()
+    remaining = m.grid.choices.Count() - m.grid.selected - 1
+    if m.grid.more and not m.grid.pageFailed and remaining <= ArtworkSelection.PrefetchRemaining then loadPage()
+end sub
+
+'-------------------------------------------------------------------------------
+' updateStatus
+'-------------------------------------------------------------------------------
+sub updateStatus()
+    m.controls.retry.visible = m.grid.pageFailed and m.session.saveTask = invalid
+    if m.session.saveTask <> invalid then
+        m.controls.status.text = "Saving " + m.layout.label + "…"
+    else if m.grid.pageFailed then
+        m.controls.status.text = "Unable to load " + m.layout.label + "s."
+    else if m.session.pageTask <> invalid then
+        m.controls.status.text = "Loading " + m.layout.label + "s…"
+    else if m.grid.choices.Count() = 0 then
+        m.controls.status.text = "No alternative " + m.layout.label + "s available."
+    else
+        m.controls.status.text = ""
+    end if
+
+    statusY = m.grid.choices.Count() = 0 ? -36 : 774
+    m.controls.status.translation = [0, statusY]
+    m.controls.retry.translation = [1356, statusY]
+    ' The grid starts at y=134 in the 1000px panel and leaves 1px above its 2px bottom border.
+    viewportHeight = m.controls.status.text = "" ? 863 : 804
+    m.controls.grid.clippingRect = [0, 0, 1536, viewportHeight]
+end sub
+
+'-------------------------------------------------------------------------------
+' applyArtwork
+'-------------------------------------------------------------------------------
+sub applyArtwork()
+    if m.session.saveTask <> invalid or m.grid.choices.Count() = 0 then return
+    choice = m.grid.choices[m.grid.selected]
+    task = CreateObject("roSGNode", "ArtworkSelectionTask")
+    m.session.saveTask = task
+    task.observeFieldScoped("response", "onArtworkSaved")
+    task.request = { command: ArtworkSelection.Command.Apply, server: m.session.request.server, token: m.session.request.token, imageType: m.session.request.imageType, itemId: m.session.request.itemId, imageUrl: choice.Url }
+    updateStatus()
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onArtworkSaved
+'-------------------------------------------------------------------------------
+sub onArtworkSaved(event as object)
+    if m.session.saveTask = invalid or not event.getRoSGNode().isSameNode(m.session.saveTask) then return
+    m.session.saveTask.unobserveFieldScoped("response")
+    m.session.saveTask = invalid
+    result = event.getData()
+    if result.ok then
+        ArtworkSelection.PublishChange(m.session.request, result.inventory, false)
+        m.top.savedInventory = result.inventory
+        m.top.closed = true
+    else
+        updateStatus()
+        AppMessage.Show("Unable to save " + m.layout.label + ". " + Strings.ToString(result.errorMessage), "Manage Artwork")
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if not m.session.active or m.session.saveTask <> invalid then return true
+    if key = Remote.Key.Back then
+        m.top.closed = false
+    else if m.controls.retry.hasFocus() then
+        if key = Remote.Key.Up or key = Remote.Key.Down then focusPicker()
+    else if key = Remote.Key.OK or key = Remote.Key.Select then
+        applyArtwork()
+    else if key = Remote.Key.Left or key = Remote.Key.Right or key = Remote.Key.Up or key = Remote.Key.Down then
+        moveSelection(key)
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' moveSelection
+'-------------------------------------------------------------------------------
+sub moveSelection(key as string)
+    index = m.grid.selected
+    last = m.grid.choices.Count() - 1
+    if last < 0 then return
+    column = index mod m.layout.columns
+    if key = Remote.Key.Left then
+        if column = 0 then return
+        index--
+    else if key = Remote.Key.Right then
+        if column = m.layout.columns - 1 or index = last then return
+        index++
+    else if key = Remote.Key.Up then
+        if index < m.layout.columns then
+            if m.controls.retry.visible then m.controls.retry.setFocus(true)
+            return
+        end if
+        index -= m.layout.columns
+    else
+        if index - column + m.layout.columns > last then
+            if m.controls.retry.visible then m.controls.retry.setFocus(true)
+            return
+        end if
+        index += m.layout.columns
+        if index > last then index = last
+    end if
+    m.grid.selected = index
+    if key = Remote.Key.Up or key = Remote.Key.Down then renderWindow()
+    focusPicker()
+    prefetchChoices()
+end sub
+
+'-------------------------------------------------------------------------------
+' deactivate
+'-------------------------------------------------------------------------------
+sub deactivate()
+    if m.session = invalid then return
+    m.session.active = false
+    for each task in [m.session.pageTask, m.session.saveTask]
+        if task <> invalid then
+            task.unobserveFieldScoped("response")
+            task.control = TaskControl.Command.Stop
+        end if
+    end for
+    m.session.pageTask = invalid
+    m.session.saveTask = invalid
+end sub

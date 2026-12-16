@@ -1,5 +1,4 @@
 import "pkg:/source/EventBus.bs"
-import "pkg:/source/media-actions/MediaActions.bs"
 import "pkg:/source/media-actions/MediaDeletion.bs"
 import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/tv/LiveTvGuideOptions.bs"
@@ -147,6 +146,7 @@ end sub
 ' applyOverlayRequestFields
 '-------------------------------------------------------------------------------
 sub applyOverlayRequestFields(overlay as object, request as object)
+    if request.dialogFields <> invalid then overlay.setFields(request.dialogFields)
     requestId = Strings.ToString(request.id)
     if requestId = LiveTvBrowse.Overlay.Browse then
         overlay.activeFilter = Strings.ToString(request.activeFilter)
@@ -266,20 +266,6 @@ sub applyOverlayRequestFields(overlay as object, request as object)
         return
     end if
 
-    if requestId = MediaActions.Overlay.Dialog then
-        if request.server <> invalid and request.token <> invalid and request.userId <> invalid then
-            overlay.session = { server: request.server, token: request.token, userId: request.userId }
-        end if
-        overlay.showDeleteInMediaActions = request.showDeleteInMediaActions = true
-        overlay.watchedOnly = request.watchedOnly = true
-        overlay.item = request.item
-        overlay.itemImageUrl = Strings.ToString(request.itemImageUrl)
-        overlay.logoOverlayUrl = Strings.ToString(request.logoOverlayUrl)
-        overlay.fitArtwork = request.fitArtwork = true
-        if request.homeDismissalActions <> invalid then overlay.homeDismissalActions = request.homeDismissalActions
-        return
-    end if
-
     if requestId <> "letterGrid" then return
 
     if request.selectedLetter <> invalid then overlay.activeLetter = Strings.ToString(request.selectedLetter, "ALL")
@@ -329,6 +315,7 @@ end sub
 ' removeActiveOverlay
 '-------------------------------------------------------------------------------
 sub removeActiveOverlay(handler as dynamic)
+    hadFocus = m.activeOverlay.isInFocusChain()
     for each field in getCloseFields(m.activeRequest)
         if field <> invalid and field <> "" then m.activeOverlay.unobserveFieldScoped(field)
     end for
@@ -343,8 +330,7 @@ sub removeActiveOverlay(handler as dynamic)
     if m.activeRequest <> invalid and m.activeRequest.id = MediaOptionsSession.Overlay.Options then m.activeOverlay.callFunc("deactivateVersionSession")
     if m.activeRequest <> invalid and m.activeRequest.id = Trailers.Overlay.Picker then m.activeOverlay.callFunc("deactivateTrailers")
     if m.activeRequest <> invalid and m.activeRequest.id = DvdMenu.Overlay.Filters then m.activeOverlay.callFunc("cleanup")
-    if m.activeRequest.id = MediaActions.Overlay.Dialog then m.activeOverlay.callFunc("stopPermissionLookup")
-    hadFocus = m.activeOverlay.isInFocusChain()
+    if Strings.Trim(m.activeRequest.teardownFunction) <> "" then m.activeOverlay.callFunc(m.activeRequest.teardownFunction)
     target = m.returnFocus
     m.returnFocus = invalid
     m.top.removeChild(m.activeOverlay)

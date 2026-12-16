@@ -1,0 +1,115 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/appearance/Theme.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    profile = ResolutionProfile.GetName()
+    m.card.focusRing.uri = "pkg:/images/artwork/choice-focus-" + profile + ".9.png"
+    m.card.frame.uri = "pkg:/images/artwork/poster-edge-" + profile + ".9.png"
+    m.card.corners.uri = "pkg:/images/artwork/poster-corners-" + profile + ".9.png"
+    m.global.observeFieldScoped("theme", "updatePanelColor")
+    updatePanelColor()
+    m.card.preview.observeFieldScoped("focusedChild", "updateFocusBorder")
+    updateFocusBorder()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.card = {
+        preview: m.top.findNode("preview")
+        focusRing: m.top.findNode("focusRing")
+        frame: m.top.findNode("frame")
+        dimensions: m.top.findNode("dimensions")
+        corners: m.top.findNode("corners")
+        trim: m.top.findNode("trim")
+        image: m.top.findNode("assetImage")
+        matte: m.top.findNode("matte")
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' updatePanelColor
+'-------------------------------------------------------------------------------
+sub updatePanelColor()
+    m.card.corners.blendColor = Theme.DialogPanelColor(m.global.theme)
+end sub
+
+'-------------------------------------------------------------------------------
+' updateFocusBorder
+'-------------------------------------------------------------------------------
+sub updateFocusBorder()
+    m.card.focusRing.visible = m.card.preview.hasFocus()
+end sub
+
+'-------------------------------------------------------------------------------
+' showChoice
+'-------------------------------------------------------------------------------
+sub showChoice(asset as object, previewUrl as string, cellWidth = 288 as integer, cellHeight = 432 as integer)
+    m.card.width = cellWidth
+    m.card.height = cellHeight
+    m.card.dimensions.width = cellWidth
+    width = Number.ToInteger(asset.Width, 0)
+    height = Number.ToInteger(asset.Height, 0)
+    if width > 0 and height > 0 then
+        m.card.dimensions.text = width.ToStr() + " × " + height.ToStr() + " px"
+        layoutPreview(width, height)
+    else
+        m.card.dimensions.text = ""
+        layoutPreview(cellWidth, cellHeight)
+        m.card.image.observeFieldScoped("loadStatus", "onBitmapLoaded")
+    end if
+    m.card.image.uri = previewUrl
+end sub
+
+'-------------------------------------------------------------------------------
+' onBitmapLoaded
+'-------------------------------------------------------------------------------
+sub onBitmapLoaded()
+    image = m.card.image
+    if image.loadStatus <> "ready" or image.bitmapWidth <= 0 or image.bitmapHeight <= 0 then return
+    image.unobserveFieldScoped("loadStatus")
+    layoutPreview(image.bitmapWidth, image.bitmapHeight)
+end sub
+
+'-------------------------------------------------------------------------------
+' layoutPreview
+'-------------------------------------------------------------------------------
+sub layoutPreview(sourceWidth as float, sourceHeight as float)
+    ' Fit the image inside the three-pixel border in the grid's own coordinates.
+    fit = (m.card.width - 6) / sourceWidth
+    if sourceHeight * fit > m.card.height - 6 then fit = (m.card.height - 6) / sourceHeight
+    width = Number.ToInteger(sourceWidth * fit + 0.5)
+    height = Number.ToInteger(sourceHeight * fit + 0.5)
+    if width < 1 then width = 1
+    if height < 1 then height = 1
+    frameWidth = width + 6
+    frameHeight = height + 6
+    m.card.image.width = width
+    m.card.image.height = height
+    m.card.matte.width = width
+    m.card.matte.height = height
+
+    ' Preserve the fixed nine-patch corners even for images narrower than the texture.
+    trimScale = 1.0
+    if frameWidth < 41 then trimScale = frameWidth / 41.0
+    if frameHeight < 41 * trimScale then trimScale = frameHeight / 41.0
+    m.card.trim.scale = [trimScale, trimScale]
+    for each layer in [m.card.frame, m.card.focusRing, m.card.corners]
+        layer.width = frameWidth / trimScale
+        layer.height = frameHeight / trimScale
+    end for
+    m.card.preview.translation = [Number.ToInteger((m.card.width - frameWidth) / 2), 0]
+    m.card.dimensions.translation = [0, frameHeight + 10]
+end sub
+
+'-------------------------------------------------------------------------------
+' focusChoice
+'-------------------------------------------------------------------------------
+sub focusChoice()
+    m.card.preview.setFocus(true)
+end sub

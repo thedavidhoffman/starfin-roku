@@ -1,0 +1,377 @@
+import "pkg:/source/ui/AppMessage.bs"
+
+namespace tests
+
+    @SGNode("ArtworkContent")
+    @suite("Artwork overview content")
+    class ArtworkContentTests extends rooibos.BaseTestSuite
+
+        @describe("artwork inventory")
+
+        @it("starts on the primary artwork even if it arrives last")
+        function _()
+            m.render([{ ImageType: "Logo" }, { ImageType: "Primary" }])
+
+            tile = m.top.findNode("viewport").getChild(0).getChild(0)
+            m.assertEqual(tile.caption, "Poster")
+            m.assertTrue(tile.hasFocus())
+        end function
+
+        @it("renders indexed images of the selected item in server order")
+        function _()
+            m.render([{ ImageType: "Backdrop", ImageIndex: 0 }, { ImageType: "Backdrop", ImageIndex: 1, ImageTag: "second" }])
+
+            column = m.top.findNode("viewport").getChild(2)
+            m.assertEqual(column.getChildCount(), 3)
+            m.assertEqual(column.getChild(2).text, "Add Backdrop")
+            m.assertEqual(column.getChild(2).buttonWidth, column.getChild(0).findNode("frame").width)
+            tile = column.getChild(1)
+            m.assertEqual(tile.caption, "Backdrop 2")
+            m.assertEqual(tile.findNode("assetImage").uri, "http://example.invalid/Items/movie/Images/Backdrop/1?tag=second&maxWidth=480&maxHeight=1080&quality=90")
+        end function
+
+        @it("gives all three artwork columns equal widths and equal gutters")
+        function _()
+            m.render([{ ImageType: "Primary", Width: 600, Height: 900 }, { ImageType: "Logo", Width: 1200, Height: 100 }, { ImageType: "Backdrop", Width: 1920, Height: 1080 }])
+
+            viewport = m.top.findNode("viewport")
+            for index = 0 to 2
+                column = viewport.getChild(index)
+                m.assertEqual(column.translation[0], index * 524)
+                m.assertEqual(column.getChild(0).findNode("frame").width, 488)
+            end for
+        end function
+
+        @it("leaves a 36-pixel gap below the padded logo before the thumbnail label")
+        function _()
+            m.render([{ ImageType: "Logo", Width: 1200, Height: 300 }, { ImageType: "Thumb", Width: 1920, Height: 1080 }])
+
+            column = m.top.findNode("viewport").getChild(1)
+            m.assertEqual(column.getChild(1).translation[1], 219 + 36)
+        end function
+
+        @it("leaves a 36-pixel gap between backdrop tiles")
+        function _()
+            m.render([{ ImageType: "Backdrop", Width: 1920, Height: 1080 }, { ImageType: "Backdrop", Width: 1920, Height: 1080 }])
+
+            column = m.top.findNode("viewport").getChild(2)
+            m.assertEqual(column.getChild(1).translation[1], 324 + 36)
+            m.assertEqual(column.getChild(1).findNode("assetLabel").color, &hFFFFFFFF)
+        end function
+
+        @it("shows the standard focusable poster for a movie with no artwork")
+        function _()
+            m.render([])
+
+            tile = m.top.findNode("viewport").getChild(0).getChild(0)
+            m.assertEqual(tile.caption, "Poster")
+            m.assertTrue(tile.hasFocus())
+            m.assertEqual(tile.findNode("assetImage").uri, "pkg:/images/media-card/poster-placeholder-252x378.png")
+            m.assertFalse(m.top.findNode("status").visible)
+        end function
+
+        @it("opens the picker from a missing poster")
+        @params("Movie")
+        @params("Series")
+        function _(itemType as string)
+            m.top.setFocus(true)
+            request = { itemType: itemType, itemId: "fixture", server: "http://example.invalid", token: "fixture" }
+            m.top.callFunc("renderArtwork", { ok: true, images: [] }, request)
+
+            'bs:disable-next-line 1140
+            m.assertTrue(onKeyEvent("OK", true))
+
+            m.assertTrue(m.top.findNode("artworkPicker") <> invalid)
+            m.top.callFunc("deactivate")
+        end function
+
+        @it("shows an error for a failed inventory request")
+        function _()
+            m.top.callFunc("renderArtwork", { ok: false }, {})
+
+            m.assertEqual(m.top.findNode("status").text, "Unable to load artwork.")
+        end function
+
+        @describe("remote navigation")
+
+        @it("opens the landscape picker from Add Backdrop with no installed backdrops")
+        @params("Movie")
+        @params("Series")
+        function _(itemType as string)
+            m.top.setFocus(true)
+            m.top.callFunc("renderArtwork", { ok: true, images: [] }, { itemType: itemType, itemId: "fixture", server: "http://example.invalid" })
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            button = m.top.findNode("addBackdrop")
+            m.assertTrue(button.hasFocus())
+            button.buttonSelected = true
+            picker = m.top.findNode("artworkPicker")
+            m.assertTrue(picker <> invalid)
+            picker.closed = false
+            m.assertTrue(button.hasFocus())
+        end function
+
+        @it("offers only valid backdrop moves and returns focus on Back")
+        function _()
+            m.render([{ ImageType: "Backdrop", ImageIndex: 0 }, { ImageType: "Backdrop", ImageIndex: 1 }])
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+
+            m.assertTrue(m.top.findNode("viewport").visible)
+            model = m.top.optionsRequested
+            m.assertEqual(model.title, "Backdrop 1")
+            m.assertInvalid(model.previous)
+            m.assertEqual(model.following.ImageIndex, 1)
+            m.top.callFunc("finishArtworkOptions", invalid)
+            m.assertTrue(m.top.findNode("viewport").getChild(2).getChild(0).hasFocus())
+        end function
+
+        @it("announces a committed backdrop edit before the inventory retry finishes")
+        @params("moveArtwork")
+        @params("removeArtwork")
+        function _(command as string)
+            m.render([{ ImageType: "Backdrop", ImageIndex: 0 }, { ImageType: "Backdrop", ImageIndex: 1 }])
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+
+            m.top.callFunc("finishArtworkOptions", { mutation: { command: command, newIndex: 1 }, response: { ok: true, inventory: { ok: false } } })
+
+            m.assertEqual(m.global.mediaArtworkChanged.itemId, "movie")
+            m.assertEqual(m.global.mediaArtworkChanged.imageType, "Backdrop")
+            m.assertInvalid(m.global.mediaArtworkChanged.backdropImageTags)
+        end function
+
+        @it("moves horizontally between asset types")
+        function _()
+            m.render([{ ImageType: "Primary" }, { ImageType: "Banner" }])
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+
+            tile = m.top.findNode("viewport").getChild(1).getChild(0)
+            m.assertTrue(tile.hasFocus())
+            m.assertEqual(tile.caption, "Title logo")
+            m.assertTrue(tile.findNode("focusRing").visible)
+            previous = m.top.findNode("viewport").getChild(0).getChild(0)
+            m.assertFalse(previous.findNode("focusRing").visible)
+        end function
+
+        @it("extends the viewport when a third backdrop is added")
+        @params("Movie")
+        @params("Series")
+        function _(itemType as string)
+            assets = [{ ImageType: "Backdrop", ImageIndex: 0 }, { ImageType: "Backdrop", ImageIndex: 1 }]
+            m.renderForItem(itemType, assets)
+            viewport = m.top.findNode("viewport")
+            m.assertEqual(viewport.clippingRect.height, 774)
+
+            assets.Push({ ImageType: "Backdrop", ImageIndex: 2 })
+            m.renderForItem(itemType, assets)
+
+            m.assertEqual(viewport.clippingRect.height, 827)
+        end function
+
+        @it("restores the original viewport when the third backdrop is removed")
+        function _()
+            assets = [{ ImageType: "Backdrop", ImageIndex: 0 }, { ImageType: "Backdrop", ImageIndex: 1 }, { ImageType: "Backdrop", ImageIndex: 2 }]
+            m.render(assets)
+
+            assets.Pop()
+            m.render(assets)
+
+            m.assertEqual(m.top.findNode("viewport").clippingRect.height, 774)
+        end function
+
+        @it("anchors the last backdrop above the focused Add Backdrop button")
+        function _()
+            m.render([{ ImageType: "Backdrop", ImageIndex: 0 }, { ImageType: "Backdrop", ImageIndex: 1 }, { ImageType: "Backdrop", ImageIndex: 2 }])
+            for each key in ["right", "right", "down", "down", "down"]
+                'bs:disable-next-line 1140
+                onKeyEvent(key, true)
+            end for
+
+            column = m.top.findNode("viewport").getChild(2)
+            button = m.top.findNode("addBackdrop")
+            m.assertTrue(button.hasFocus())
+            m.assertEqual(column.translation[1] + column.getChild(2).translation[1], 0)
+            m.assertTrue(column.translation[1] + button.translation[1] + button.buttonHeight < 827)
+        end function
+
+        @it("aligns preceding cards at the top while moving down and back up")
+        function _()
+            assets = []
+            for index = 0 to 3
+                assets.Push({ ImageType: "Backdrop", ImageIndex: index, Width: 1920, Height: 1080 })
+            end for
+            m.render(assets)
+            column = m.top.findNode("viewport").getChild(2)
+            for each key in ["right", "right"]
+                'bs:disable-next-line 1140
+                onKeyEvent(key, true)
+            end for
+            for each row in [1, 2, 3, 2, 1]
+                key = row > m.node.gallery.row ? "down" : "up"
+                'bs:disable-next-line 1140
+                onKeyEvent(key, true)
+                m.assertTrue(column.getChild(row).hasFocus())
+                m.assertEqual(column.translation[1] + column.getChild(row - 1).translation[1], 0)
+            end for
+        end function
+
+        @it("can scroll to the bottom of a full-width tall poster")
+        function _()
+            m.render([{ ImageType: "Primary", Width: 480, Height: 1200 }])
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            column = m.top.findNode("viewport").getChild(0)
+            m.assertTrue(column.translation[1] < 0)
+            m.assertTrue(column.getChild(0).hasFocus())
+        end function
+
+        @it("opens the picker from the missing landscape image and restores focus on Back")
+        @params("Movie", "Logo", 0)
+        @params("Series", "Logo", 0)
+        @params("Movie", "Thumb", 1)
+        @params("Series", "Thumb", 1)
+        function _(itemType as string, imageType as string, row as integer)
+            m.top.setFocus(true)
+            request = { itemType: itemType, itemId: "fixture", server: "http://example.invalid", token: "fixture" }
+            m.top.callFunc("renderArtwork", { ok: true, images: [] }, request)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            if row = 1 then
+                'bs:disable-next-line 1140
+                onKeyEvent("down", true)
+            end if
+            tile = m.top.findNode("viewport").getChild(1).getChild(row)
+            m.assertEqual(tile.imageType, imageType)
+            m.assertEqual(tile.findNode("assetImage").uri, "pkg:/images/media-card/thumbnail-placeholder-441x249.png")
+            'bs:disable-next-line 1140
+            m.assertFalse(onKeyEvent("options", true))
+            'bs:disable-next-line 1140
+            m.assertTrue(onKeyEvent("OK", true))
+            picker = m.top.findNode("artworkPicker")
+            picker.closed = false
+
+            m.assertTrue(tile.hasFocus())
+        end function
+
+        @it("leaves Options unassigned on the missing poster")
+        function _()
+            m.render([{ ImageType: "Thumb" }])
+
+            'bs:disable-next-line 1140
+            m.assertFalse(onKeyEvent("options", true))
+        end function
+
+        @it("retains the focused artwork and publishes no change on a failed removal")
+        @params("Movie", "Primary", 0, 0)
+        @params("Movie", "Thumb", 1, 1)
+        @params("Movie", "Logo", 1, 0)
+        @params("Season", "Primary", 0, 0)
+        @params("Episode", "Primary", 0, 0)
+        function _(itemType as string, imageType as string, column as integer, row as integer)
+            m.renderForItem(itemType, [{ ImageType: imageType, ImageTag: "old" }])
+            if column = 1 then
+                'bs:disable-next-line 1140
+                onKeyEvent("right", true)
+            end if
+            if row = 1 then
+                'bs:disable-next-line 1140
+                onKeyEvent("down", true)
+            end if
+            m.stubCall(AppMessage.Show, invalid)
+            before = m.global.mediaArtworkChanged
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+            m.assertTrue(m.top.findNode("viewport").visible)
+            m.assertEqual(m.top.optionsRequested.imageType, imageType)
+            result = { mutation: { command: "removeArtwork" }, response: { ok: false, errorMessage: "Forbidden" } }
+            m.top.callFunc("finishArtworkOptions", result)
+
+            tile = m.top.findNode("viewport").getChild(column).getChild(row)
+            m.assertTrue(tile.hasFocus())
+            m.assertTrue(Instr(1, tile.findNode("assetImage").uri, "tag=old") > 0)
+            m.assertEqual(m.global.mediaArtworkChanged, before)
+        end function
+
+        @it("returns from the picker to the focused placeholder on Back")
+        @params("Season", "Season poster", "pkg:/images/media-card/poster-placeholder-252x378.png")
+        @params("Episode", "Episode still", "pkg:/images/media-card/thumbnail-placeholder-441x249.png")
+        function _(itemType as string, caption as string, uri as string)
+            m.renderForItem(itemType, [])
+            tile = m.top.findNode("viewport").getChild(0).getChild(0)
+            m.assertEqual(tile.caption, caption)
+            m.assertEqual(tile.findNode("assetImage").uri, uri)
+            'bs:disable-next-line 1140
+            m.assertFalse(onKeyEvent("options", true))
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            picker = m.top.findNode("artworkPicker")
+            m.assertEqual(m.top.compactHeight, 0)
+
+            picker.closed = false
+
+            m.assertTrue(tile.hasFocus())
+            m.assertEqual(m.top.compactHeight, tile.tileHeight)
+        end function
+
+        @it("focuses the updated primary artwork after a picker save")
+        @params("Season")
+        @params("Episode")
+        function _(itemType as string)
+            m.renderForItem(itemType, [])
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            picker = m.top.findNode("artworkPicker")
+            picker.savedInventory = { ok: true, images: [{ ImageType: "Primary", ImageTag: "replacement" }] }
+            picker.closed = true
+
+            tile = m.top.findNode("viewport").getChild(0).getChild(0)
+            m.assertTrue(tile.hasFocus())
+            m.assertTrue(Instr(1, tile.findNode("assetImage").uri, "tag=replacement") > 0)
+            m.assertEqual(m.top.compactHeight, tile.tileHeight)
+        end function
+
+        @it("removes the installed primary image and focuses its placeholder")
+        @params("Season", "season poster")
+        @params("Episode", "episode still")
+        function _(itemType as string, label as string)
+            m.renderForItem(itemType, [{ ImageType: "Primary", ImageTag: "installed" }])
+            'bs:disable-next-line 1140
+            onKeyEvent("options", true)
+            m.assertEqual(m.top.optionsRequested.label, label)
+
+            m.top.callFunc("finishArtworkOptions", { mutation: { command: "removeArtwork" }, response: { ok: true } })
+
+            tile = m.top.findNode("viewport").getChild(0).getChild(0)
+            m.assertTrue(tile.hasFocus())
+            m.assertTrue(Instr(1, tile.findNode("assetImage").uri, "placeholder") > 0)
+            m.assertTrue(m.global.mediaArtworkChanged.removed)
+        end function
+
+        private sub renderForItem(itemType as string, assets as object)
+            m.top.setFocus(true)
+            m.top.callFunc("renderArtwork", { ok: true, images: assets }, { server: "http://example.invalid", itemId: "selected", itemTitle: "Selected", itemType: itemType })
+        end sub
+
+        private sub render(assets as object)
+            m.top.setFocus(true)
+            m.top.callFunc("renderArtwork", { ok: true, images: assets }, { server: "http://example.invalid", itemId: "movie", itemTitle: "Movie", itemType: "Movie" })
+        end sub
+
+    end class
+
+end namespace

@@ -1,0 +1,89 @@
+import "pkg:/source/artwork/ArtworkSelection.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+
+'-------------------------------------------------------------------------------
+' openOptions
+'-------------------------------------------------------------------------------
+sub openOptions()
+    m.dialogLayout.contentTop = 136
+    m.top.title = m.top.model.title
+    m.top.contentMargin = 40
+    m.top.dialogWidth = 640
+    m.top.closeOnContentSelected = false
+    m.top.contentComponentName = "ArtworkOptionsContent"
+    m.options = m.top.callFunc("getContentComponent")
+    m.options.observeFieldScoped("actionSelected", "onActionSelected")
+    height = m.options.callFunc("configureOptions", m.top.model, m.top.dialogWidth - 2 * m.top.contentMargin)
+    m.top.callFunc("fitContentHeight", height)
+    m.top.callFunc("openDialog")
+    focusContent()
+end sub
+
+'-------------------------------------------------------------------------------
+' focusContent
+'-------------------------------------------------------------------------------
+function focusContent() as boolean
+    if m.options = invalid then return false
+    m.options.callFunc("focusOptions")
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' onActionSelected
+'-------------------------------------------------------------------------------
+sub onActionSelected(event as object)
+    if m.mutationTask <> invalid then return
+    action = event.getData()
+    model = m.top.model
+    if action = ArtworkSelection.Option.Cancel then
+        m.top.callFunc("closeDialog")
+        return
+    else if action = ArtworkSelection.Option.Remove then
+        prompt = "Remove the " + LCase(model.title) + " for " + m.top.artworkRequest.itemTitle + "?"
+        height = m.options.callFunc("confirmRemoval", prompt)
+        m.top.callFunc("fitContentHeight", height)
+        return
+    end if
+
+    session = m.top.artworkRequest
+    mutation = { server: session.server, token: session.token, itemId: session.itemId, imageType: model.imageType, imageIndex: model.imageIndex, imageTag: model.imageTag }
+    if action = ArtworkSelection.Option.Confirm then
+        mutation.command = ArtworkSelection.Command.Remove
+        progress = "Removing " + model.label + "..."
+    else
+        adjacent = invalid
+        if action = ArtworkSelection.Option.MoveUp then adjacent = model.previous
+        if action = ArtworkSelection.Option.MoveDown then adjacent = model.following
+        if adjacent = invalid then return
+        mutation.command = ArtworkSelection.Command.Move
+        mutation.newIndex = adjacent.ImageIndex
+        mutation.targetTag = adjacent.ImageTag
+        progress = "Moving backdrop..."
+    end if
+    m.mutationTask = CreateObject("roSGNode", "ArtworkSelectionTask")
+    m.mutationTask.observeFieldScoped("response", "onMutationFinished")
+    m.mutationTask.request = mutation
+    height = m.options.callFunc("showProgress", progress)
+    m.top.callFunc("fitContentHeight", height)
+    m.mutationTask.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onMutationFinished
+'-------------------------------------------------------------------------------
+sub onMutationFinished(event as object)
+    if m.mutationTask = invalid or not event.getRoSGNode().isSameNode(m.mutationTask) then return
+    mutation = m.mutationTask.request
+    m.top.result = { restoreFocus: m.top.hasFocus() or m.top.isInFocusChain(), response: event.getData(), mutation: { command: mutation.command, newIndex: mutation.newIndex } }
+    m.top.callFunc("closeDialog")
+end sub
+
+'-------------------------------------------------------------------------------
+' stopMutation
+'-------------------------------------------------------------------------------
+sub stopMutation()
+    if m.mutationTask = invalid then return
+    m.mutationTask.unobserveFieldScoped("response")
+    m.mutationTask.control = TaskControl.Command.Stop
+    m.mutationTask = invalid
+end sub

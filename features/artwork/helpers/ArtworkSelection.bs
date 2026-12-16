@@ -1,0 +1,56 @@
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/EventBus.bs"
+
+namespace ArtworkSelection
+
+    const PosterPlaceholder = "pkg:/images/media-card/poster-placeholder-252x378.png"
+    const ThumbnailPlaceholder = "pkg:/images/media-card/thumbnail-placeholder-441x249.png"
+    const PageSize = 20
+    const PrefetchRemaining = 4
+
+    enum Option
+        MoveUp = "moveUp"
+        MoveDown = "moveDown"
+        Remove = "removeOption"
+        Confirm = "confirmRemoval"
+        Cancel = "cancelRemoval"
+    end enum
+
+    enum Command
+        Browse = "browseArtwork"
+        Apply = "applyArtwork"
+        Move = "moveArtwork"
+        Remove = "removeArtwork"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' ArtworkSelection.PublishChange
+    '---------------------------------------------------------------------------
+    sub PublishChange(request as object, inventory as dynamic, removed as boolean)
+        change = {
+            imageType: request.imageType
+            itemId: request.itemId, itemType: request.itemType
+            seriesId: request.seriesId, seasonId: request.seasonId
+            server: request.server, userId: request.userId, sessionGeneration: request.sessionGeneration
+            imageTag: "", removed: removed
+        }
+        if inventory <> invalid and inventory.ok then
+            tags = []
+            for each image in inventory.images
+                if GetInterface(image, "ifAssociativeArray") <> invalid and image.ImageType = request.imageType then
+                    tags.Push(Strings.ToString(image.ImageTag))
+                end if
+            end for
+            if tags.Count() > 0 then change.imageTag = tags[0]
+            if request.imageType = JellyfinImage.Type.Backdrop then
+                change.backdropImageTags = tags
+                change.removed = tags.Count() = 0
+            end if
+        end if
+        if request.imageType <> JellyfinImage.Type.Backdrop and not removed and change.imageTag = "" then
+            change.imageTag = CreateObject("roDeviceInfo").GetRandomUUID()
+        end if
+        EventBus.Publish(Events.Media.ArtworkChanged, change)
+    end sub
+end namespace

@@ -37,6 +37,15 @@ namespace ItemImage
     end function
 
     '---------------------------------------------------------------------------
+    ' ItemImage.GetSeasonPosterUrl
+    '---------------------------------------------------------------------------
+    function GetSeasonPosterUrl(server as string, season as object, seriesPosterUrl as string, width as integer, height as integer) as string
+        posterUrl = GetUrl(server, season, JellyfinImage.Type.Primary, width, height)
+        if posterUrl <> "" then return posterUrl
+        return seriesPosterUrl
+    end function
+
+    '---------------------------------------------------------------------------
     ' ItemImage.GetLandscapeUrl
     '---------------------------------------------------------------------------
     function GetLandscapeUrl(server as dynamic, item as dynamic, width as integer, height as integer) as string
@@ -52,6 +61,57 @@ namespace ItemImage
         imageUrl = GetLandscapeUrl(server, item, width, height)
         if imageUrl <> "" then return imageUrl
         return ItemImage.GetUrl(server, item, JellyfinImage.Type.Primary, width, height)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' ItemImage.MatchesSession
+    '---------------------------------------------------------------------------
+    function MatchesSession(change as dynamic, request as dynamic) as boolean
+        if change = invalid or request = invalid then return false
+        if Strings.Trim(change.itemId) = "" or change.server <> request.server or change.userId <> request.userId then return false
+        return request.sessionGeneration = invalid or request.sessionGeneration = change.sessionGeneration
+    end function
+
+    '---------------------------------------------------------------------------
+    ' ItemImage.ApplyArtworkChange
+    '---------------------------------------------------------------------------
+    function ApplyArtworkChange(item as dynamic, change as object) as boolean
+        if GetInterface(item, "ifAssociativeArray") = invalid then return false
+        tag = Strings.ToString(change.imageTag)
+        if change.removed = true then tag = ""
+        imageType = change.imageType
+        if imageType = JellyfinImage.Type.Backdrop then
+            tags = change.backdropImageTags
+            if tags = invalid then return false
+        end if
+        if item.Id = change.itemId then
+            if imageType = JellyfinImage.Type.Backdrop then
+                item.BackdropImageTags = tags
+            else
+                if item.ImageTags = invalid then item.ImageTags = {}
+                if tag = "" then
+                    item.ImageTags.Delete(imageType)
+                else
+                    item.ImageTags[imageType] = tag
+                end if
+            end if
+            return true
+        end if
+
+        if imageType = JellyfinImage.Type.Primary and item.SeriesId = change.itemId then
+            item.SeriesPrimaryImageTag = tag
+        else if imageType = JellyfinImage.Type.Thumb and (item.ParentThumbItemId = change.itemId or item.ParentThumbImageItemId = change.itemId or item.SeriesId = change.itemId) then
+            if item.SeriesId = change.itemId then item.SeriesThumbImageTag = tag
+            if item.ParentThumbItemId = change.itemId or item.ParentThumbImageItemId = change.itemId then item.ParentThumbImageTag = tag
+        else if imageType = JellyfinImage.Type.Logo and (item.ParentLogoItemId = change.itemId or item.SeriesId = change.itemId) then
+            item.ParentLogoItemId = change.itemId
+            item.ParentLogoImageTag = tag
+        else if imageType = JellyfinImage.Type.Backdrop and item.ParentBackdropItemId = change.itemId then
+            item.ParentBackdropImageTags = tags
+        else
+            return false
+        end if
+        return true
     end function
 
 end namespace

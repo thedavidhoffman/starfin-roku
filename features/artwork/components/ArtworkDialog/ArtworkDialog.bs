@@ -1,0 +1,137 @@
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/MediaItem.bs"
+
+'-------------------------------------------------------------------------------
+' openArtwork
+'-------------------------------------------------------------------------------
+sub openArtwork()
+    stopArtworkLoad()
+    m.top.title = Strings.ToString(m.top.artworkRequest.itemTitle)
+    seriesTitle = Strings.Trim(m.top.artworkRequest.seriesTitle)
+    if seriesTitle <> "" then m.top.title = seriesTitle
+    itemType = m.top.artworkRequest.itemType
+    singleTile = itemType = MediaItem.Type.Season or itemType = MediaItem.Type.Episode
+    sizeArtworkPanel(singleTile ? 48 : 0)
+    m.top.closeOnContentSelected = false
+    m.top.contentComponentName = "ArtworkContent"
+    content = m.top.callFunc("getContentComponent")
+    content.observeFieldScoped("optionsRequested", "onOptionsRequested")
+    m.optionsHost = m.top.findNode("artworkOptionsHost")
+    m.optionsHost.observeFieldScoped("closed", "onOptionsClosed")
+    content.observeFieldScoped("compactHeight", "onCompactHeightChanged")
+    content.observeFieldScoped("refreshRequested", "loadInventory")
+    m.top.callFunc("openDialog")
+    focusContent()
+    loadInventory()
+end sub
+
+'-------------------------------------------------------------------------------
+' onCompactHeightChanged
+'-------------------------------------------------------------------------------
+sub onCompactHeightChanged(event as object)
+    sizeArtworkPanel(event.getData())
+end sub
+
+'-------------------------------------------------------------------------------
+' sizeArtworkPanel
+'-------------------------------------------------------------------------------
+sub sizeArtworkPanel(compactHeight as float)
+    if compactHeight > 0 then
+        m.dialogLayout.contentTop = 136
+        m.top.dialogWidth = 488 + 2 * m.top.contentMargin
+        m.top.callFunc("fitContentHeight", compactHeight)
+    else
+        m.dialogLayout.contentTop = 170
+        m.top.dialogWidth = 1656
+        m.top.dialogHeight = 1000
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onOptionsRequested
+'-------------------------------------------------------------------------------
+sub onOptionsRequested(event as object)
+    m.optionsHost.callFunc("openOverlay", {
+        id: "artworkOptions", componentName: "ArtworkOptionsDialog", openFunction: "openOptions"
+        closeField: "closeRequested", teardownFunction: "stopMutation"
+        dialogFields: { model: event.getData(), artworkRequest: m.top.artworkRequest }
+    })
+end sub
+
+'-------------------------------------------------------------------------------
+' onOptionsClosed
+'-------------------------------------------------------------------------------
+sub onOptionsClosed(event as object)
+    overlay = event.getData().overlay
+    if overlay = invalid then return
+    content = m.top.callFunc("getContentComponent")
+    content.callFunc("finishArtworkOptions", overlay.result)
+end sub
+
+'-------------------------------------------------------------------------------
+' loadInventory
+'-------------------------------------------------------------------------------
+sub loadInventory()
+    m.artworkTask = CreateObject("roSGNode", "ArtworkTask")
+    m.artworkTask.observeFieldScoped("response", "onArtworkLoaded")
+    m.artworkTask.request = m.top.artworkRequest
+    m.artworkTask.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' focusContent
+'-------------------------------------------------------------------------------
+function focusContent() as boolean
+    if m.optionsHost <> invalid and m.optionsHost.getChildCount() > 0 then return m.optionsHost.getChild(0).callFunc("focusContent")
+    content = m.top.callFunc("getContentComponent")
+    if content = invalid then return false
+    content.callFunc("focusArtwork")
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' onArtworkLoaded
+'-------------------------------------------------------------------------------
+sub onArtworkLoaded(event as object)
+    if m.artworkTask = invalid or not event.getRoSGNode().isSameNode(m.artworkTask) then return
+    releaseInventoryTask()
+    showInventory(event.getData())
+end sub
+
+'-------------------------------------------------------------------------------
+' showInventory
+'-------------------------------------------------------------------------------
+sub showInventory(inventory as object)
+    content = m.top.callFunc("getContentComponent")
+    content.callFunc("renderArtwork", inventory, m.top.artworkRequest)
+    if m.top.hasFocus() then content.callFunc("focusArtwork")
+end sub
+
+'-------------------------------------------------------------------------------
+' stopArtworkLoad
+'-------------------------------------------------------------------------------
+sub stopArtworkLoad()
+    if m.optionsHost <> invalid then
+        m.optionsHost.unobserveFieldScoped("closed")
+        m.optionsHost.callFunc("closeOverlay", false)
+    end if
+    content = m.top.callFunc("getContentComponent")
+    if content <> invalid then
+        content.unobserveFieldScoped("optionsRequested")
+        content.unobserveFieldScoped("compactHeight")
+        content.unobserveFieldScoped("refreshRequested")
+        content.callFunc("deactivate")
+    end if
+    releaseInventoryTask()
+end sub
+
+'-------------------------------------------------------------------------------
+' releaseInventoryTask
+'-------------------------------------------------------------------------------
+sub releaseInventoryTask()
+    if m.artworkTask = invalid then return
+    m.artworkTask.unobserveFieldScoped("response")
+    m.artworkTask.control = TaskControl.Command.Stop
+    m.artworkTask = invalid
+end sub

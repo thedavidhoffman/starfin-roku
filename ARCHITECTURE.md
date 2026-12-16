@@ -44,6 +44,7 @@ owners of their own loading and rendering lifecycles.
 - `features/media-actions/`: Media Actions and delete-confirmation UI, the
   MediaActionsController, watched/favorite/deletion tasks, and shared item-change
   helpers. Detail pages and VideoPlayer can use WatchedTask directly.
+- `features/artwork/` owns the artwork inventory, overview navigation, and the poster picker. The picker owns candidate paging and poster saves. The dialog refreshes the inventory after a successful save.
 - `features/trickplay/`: Jellyfin scrub previews. VideoPlayer owns the seek position and
   playback lifecycle. Its TrickplayController owns the active preload run and ready
   sheet URIs. Each run has a dedicated task that downloads and cleans up its files.
@@ -124,7 +125,13 @@ Each event has its own always-notifying global field, registered before scene cr
 SceneGraph delivers the payload to the scoped callback. Use direct calls for operations
 that need a specific recipient or reply. MainScene owns shell navigation. MediaActionsController subscribes to
 `Events.Media.OpenActionsDialog`, obtains the active session from AuthController,
-and asks the primary OverlayHost to present the dialog. See [Media Actions](.docs/feature/media-actions.md).
+and supplies the primary OverlayHost with the Media Actions dialog fields and teardown function. It also subscribes to
+`Events.Media.OpenArtworkDialog` and supplies the confirmation host with private
+`dialogFields` and a `teardownFunction` for the artwork dialog. The host applies
+those fields before opening and invokes teardown before removal. ArtworkDialog hosts the nested ArtworkOptionsDialog above its gallery. The options dialog owns its move or removal request, and the gallery applies the result when the dialog closes. The media event fields
+are `openMediaActions`, `openMediaArtwork`, `mediaArtworkChanged`, and `mediaItemChanged`.
+Artwork editors publish changes with the item ID, image type, tags, and account context. If a committed backdrop edit lacks a fresh inventory, MediaActionsController owns one recovery read for that item and session so dismissing the editor does not interrupt the update.
+Pages update their retained item data or reload it. Cards render from their owner's content. See [Media Actions](.docs/feature/media-actions.md) and [Artwork](.docs/feature/artwork.md).
 
 The Live TV guide, player, playstate reporter and channel favorite operations publish `Events.Auth.TokenRejected`
 with the SHA-256 fingerprint of the token used by the rejected request. Callers with the rejected token use

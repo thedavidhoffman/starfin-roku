@@ -1,0 +1,108 @@
+namespace tests
+
+    @SGNode("ArtworkDialog")
+    @suite("Artwork dialog")
+    class ArtworkDialogTests extends rooibos.BaseTestSuite
+
+        @describe("inventory lifecycle")
+
+        @it("shows the requested item's title while its inventory loads")
+        function _()
+            m.openOverview()
+
+            m.assertEqual(m.top.title, "Movie")
+            m.assertEqual(m.node.artworkTask.request.itemId, "movie")
+            m.assertFalse(m.top.closeOnContentSelected)
+            m.top.callFunc("stopArtworkLoad")
+        end function
+
+        @it("uses the series title for a season with a known parent")
+        function _()
+            m.top.artworkRequest = { server: "http://example.invalid", token: "fixture", itemId: "season", itemTitle: "Season 1", seriesTitle: "North Signal", itemType: "Season" }
+            m.top.callFunc("openArtwork")
+
+            m.assertEqual(m.top.title, "North Signal")
+            m.top.callFunc("stopArtworkLoad")
+        end function
+
+        @it("hands remote focus to the first tile when an open dialog receives artwork")
+        function _()
+            m.openOverview()
+            content = m.top.callFunc("getContentComponent")
+            m.assertTrue(content.hasFocus())
+            event = { source: m.node.artworkTask, getRoSGNode: function()
+                return m.source
+            end function, getData: function()
+                return { ok: true, images: [{ ImageType: "Primary" }, { ImageType: "Logo" }] }
+            end function }
+
+            'bs:disable-next-line 1140
+            onArtworkLoaded(event)
+
+            m.assertTrue(content.findNode("viewport").getChild(0).getChild(0).hasFocus())
+        end function
+
+        @it("ignores an inventory response from a stopped task")
+        function _()
+            m.openOverview()
+            event = { source: m.node.artworkTask, getRoSGNode: function()
+                return m.source
+            end function, getData: function()
+                return { ok: true, images: [{ ImageType: "Primary" }] }
+            end function }
+            m.top.callFunc("stopArtworkLoad")
+
+            'bs:disable-next-line 1140
+            onArtworkLoaded(event)
+
+            content = m.top.callFunc("getContentComponent")
+            m.assertEqual(content.findNode("viewport").getChildCount(), 0)
+        end function
+
+        @it("hosts artwork options above the overview and returns focus to the tile on cancel")
+        function _()
+            m.openOverview()
+            content = m.top.callFunc("getContentComponent")
+            content.callFunc("renderArtwork", { ok: true, images: [{ ImageType: "Primary" }] }, m.top.artworkRequest)
+            content.optionsRequested = { title: "Poster", label: "poster", imageType: "Primary" }
+
+            host = m.top.findNode("artworkOptionsHost")
+            dialog = host.getChild(0)
+            m.assertEqual(dialog.subtype(), "ArtworkOptionsDialog")
+            m.assertEqual(dialog.title, "Poster")
+            m.assertTrue(content.findNode("viewport").visible)
+            options = dialog.callFunc("getContentComponent")
+            m.assertTrue(options.findNode("removeOption").hasFocus())
+            options.actionSelected = "removeOption"
+            m.assertTrue(options.findNode("cancelRemoval").hasFocus())
+            options.actionSelected = "cancelRemoval"
+
+            m.assertEqual(host.getChildCount(), 0)
+            m.assertTrue(content.findNode("viewport").getChild(0).getChild(0).hasFocus())
+            m.top.callFunc("stopArtworkLoad")
+        end function
+
+        @it("fits the dialog to the single primary tile including its caption")
+        @params("Season", 720, 970)
+        @params("Episode", 270, 520)
+        function _(itemType as string, height as integer, panelHeight as integer)
+            m.top.artworkRequest = { server: "http://example.invalid", token: "fixture", itemId: "selected", itemType: itemType, itemTitle: "Selected" }
+            m.top.callFunc("openArtwork")
+            content = m.top.callFunc("getContentComponent")
+            content.callFunc("renderArtwork", { ok: true, images: [{ ImageType: "Primary", Width: 480, Height: height }, { ImageType: "Backdrop" }] }, m.top.artworkRequest)
+
+            m.assertEqual(content.findNode("viewport").getChildCount(), 1)
+            m.assertEqual(content.findNode("viewport").getChild(0).getChildCount(), 1)
+            m.assertEqual(m.top.dialogWidth, 608)
+            m.assertEqual(m.top.dialogHeight, panelHeight)
+            m.top.callFunc("stopArtworkLoad")
+        end function
+
+        private sub openOverview()
+            m.top.artworkRequest = { server: "http://example.invalid", token: "fixture", itemId: "movie", itemType: "Movie", itemTitle: "Movie" }
+            m.top.callFunc("openArtwork")
+        end sub
+
+    end class
+
+end namespace

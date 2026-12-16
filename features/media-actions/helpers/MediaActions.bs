@@ -1,11 +1,15 @@
 import "pkg:/source/EventBus.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/String.bs"
 
 namespace MediaActions
     enum Overlay
         Dialog = "mediaActions"
+        Artwork = "manageArtwork"
     end enum
 
     enum NavigationAction
+        Artwork = "ManageArtwork"
         Series = "GoToSeries"
         Season = "GoToSeason"
     end enum
@@ -19,6 +23,13 @@ namespace MediaActions
         for each field in ["Id", "Name", "Type", "SeriesId", "SeasonId", "SeasonName", "SeriesName", "ParentIndexNumber", "IndexNumber", "ProductionYear", "Status", "EndDate", "AlbumArtist", "CanDelete"]
             if item[field] <> invalid then metadata[field] = item[field]
         end for
+        if item.ImageTags <> invalid then
+            metadata.ImageTags = {}
+            for each imageType in [JellyfinImage.Type.Primary, JellyfinImage.Type.Thumb]
+                if item.ImageTags[imageType] <> invalid then metadata.ImageTags[imageType] = item.ImageTags[imageType]
+            end for
+        end if
+        if item.BackdropImageTags <> invalid then metadata.BackdropImageTags = item.BackdropImageTags
         if item.UserData <> invalid then
             metadata.UserData = {}
             for each field in ["Played", "IsFavorite", "UnplayedItemCount"]
@@ -26,13 +37,13 @@ namespace MediaActions
             end for
         end if
         intent = { item: metadata, sourcePage: selection.sourcePage }
-        for each field in ["fitArtwork", "watchedOnly", "homeDismissalActions"]
+        for each field in ["fitArtwork", "preferLandscapeArtwork", "watchedOnly", "homeDismissalActions"]
             if selection[field] <> invalid then intent[field] = selection[field]
         end for
         ' Card artwork uses public image parameters. Signed URLs stay off the global field.
         imageParameter = "(tag|maxWidth|maxHeight|width|height|quality|format)=[a-z0-9._%-]+"
         publicImageUrl = CreateObject("roRegex", "^[^@?#]+([?]" + imageParameter + "(&" + imageParameter + ")*)?$", "i")
-        for each field in ["itemImageUrl", "logoOverlayUrl"]
+        for each field in ["itemImageUrl", "logoOverlayUrl", "seasonPosterFallbackUrl"]
             if selection[field] <> invalid then
                 intent[field] = selection[field]
                 if not publicImageUrl.IsMatch(selection[field]) then intent[field] = ""

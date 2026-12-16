@@ -1,0 +1,118 @@
+import "pkg:/source/artwork/ArtworkSelection.bs"
+import "pkg:/source/artwork/ArtworkInventory.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/Url.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    try
+        itemEndpoint = request.server + "/Items/" + Encode.Url(request.itemId)
+        endpoint = itemEndpoint + "/RemoteImages"
+        imageType = Strings.ToString(request.imageType, JellyfinImage.Type.Primary)
+        if imageType <> JellyfinImage.Type.Primary and imageType <> JellyfinImage.Type.Thumb and imageType <> JellyfinImage.Type.Backdrop and imageType <> JellyfinImage.Type.Logo then
+            m.top.response = { ok: false, errorMessage: "Unsupported artwork type." }
+            return
+        end if
+        headers = JellyfinAuth.BuildTokenHeaders(request.token)
+        if imageType = JellyfinImage.Type.Backdrop and (request.command = ArtworkSelection.Command.Remove or request.command = ArtworkSelection.Command.Move) then
+            m.top.response = editBackdrop(request, itemEndpoint, headers)
+            return
+        else if request.command = ArtworkSelection.Command.Remove then
+            result = HttpClient.Request(itemEndpoint + "/Images/" + imageType, "DELETE", invalid, invalid, headers, false)
+            m.top.response = { ok: result.ok, errorMessage: result.errorMessage }
+            return
+        else if request.command = ArtworkSelection.Command.Browse then
+            m.top.response = fetchChoices(endpoint, headers, request.startIndex, imageType)
+            return
+        else if request.command = ArtworkSelection.Command.Apply and Strings.Trim(request.imageUrl) <> "" then
+            ' The provider URL is one query value, including its own query string.
+            escapedUrl = CreateObject("roUrlTransfer").Escape(request.imageUrl)
+            endpoint += "/Download?type=" + imageType + "&imageUrl=" + escapedUrl
+            result = HttpClient.Request(endpoint, "POST", invalid, invalid, headers, false)
+            response = { ok: result.ok, errorMessage: result.errorMessage }
+            if result.ok then response.inventory = ArtworkInventory.Fetch(request)
+            m.top.response = response
+            return
+        end if
+    catch error
+        m.top.response = { ok: false, errorMessage: "Unable to complete the artwork request." }
+        return
+    end try
+    m.top.response = { ok: false, errorMessage: "Invalid artwork request." }
+end sub
+
+'-------------------------------------------------------------------------------
+' editBackdrop
+'-------------------------------------------------------------------------------
+function editBackdrop(request as object, itemEndpoint as string, headers as object) as object
+    imageType = JellyfinImage.Type.Backdrop
+    index = Number.ToInteger(request.imageIndex, -1)
+    if index < 0 then
+        return { ok: false, errorMessage: "Missing backdrop index." }
+    end if
+    inventory = ArtworkInventory.Fetch(request)
+    if not inventory.ok then
+        return { ok: false, errorMessage: "Unable to check the current backdrop order." }
+    end if
+    tags = {}
+    for each asset in inventory.images
+        if asset.ImageType = imageType and asset.ImageIndex <> invalid then tags[asset.ImageIndex.ToStr()] = asset.ImageTag
+    end for
+    matches = tags.DoesExist(index.ToStr()) and tags[index.ToStr()] = request.imageTag
+    if request.command = ArtworkSelection.Command.Move then
+        adjacent = Number.ToInteger(request.newIndex, -1).ToStr()
+        matches = matches and tags.DoesExist(adjacent) and tags[adjacent] = request.targetTag
+    end if
+    if not matches then
+        return { ok: false, errorMessage: "The backdrop order changed. Select the backdrop again.", inventory: inventory }
+    end if
+    imageEndpoint = itemEndpoint + "/Images/" + imageType + "/" + index.ToStr()
+    if request.command = ArtworkSelection.Command.Move then
+        target = Number.ToInteger(request.newIndex, -1)
+        if target < 0 or Abs(target - index) <> 1 then
+            return { ok: false, errorMessage: "Invalid backdrop position." }
+        end if
+        result = HttpClient.Request(imageEndpoint + "/Index?newIndex=" + target.ToStr(), "POST", invalid, invalid, headers, false)
+    else
+        result = HttpClient.Request(imageEndpoint, "DELETE", invalid, invalid, headers, false)
+    end if
+    response = { ok: result.ok, errorMessage: result.errorMessage }
+    if result.ok then response.inventory = ArtworkInventory.Fetch(request)
+    return response
+end function
+
+'-------------------------------------------------------------------------------
+' fetchChoices
+'-------------------------------------------------------------------------------
+function fetchChoices(endpoint as string, headers as object, startIndex as integer, imageType as string) as object
+    query = Url.BuildQueryString({ type: imageType, startIndex: startIndex, limit: ArtworkSelection.PageSize })
+    result = HttpClient.Request(endpoint + query, "GET", invalid, invalid, headers)
+    if not result.ok then return { ok: false, errorMessage: result.errorMessage }
+    if GetInterface(result.data, "ifAssociativeArray") = invalid or GetInterface(result.data.Images, "ifArray") = invalid then
+        return { ok: false, errorMessage: "Invalid artwork list." }
+    end if
+    images = result.data.Images
+    nextIndex = startIndex + images.Count()
+    total = Number.ToInteger(result.data.TotalRecordCount, -1)
+    more = images.Count() = ArtworkSelection.PageSize
+    if total >= 0 then more = images.Count() > 0 and nextIndex < total
+
+    choices = []
+    for each candidate in images
+        if GetInterface(candidate, "ifAssociativeArray") <> invalid and Strings.Trim(candidate.Url) <> "" then choices.Push(candidate)
+    end for
+    return { ok: true, choices: choices, nextIndex: nextIndex, hasMore: more }
+end function

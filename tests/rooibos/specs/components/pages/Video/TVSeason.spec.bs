@@ -371,6 +371,26 @@ namespace tests
             m.assertEqual(m.top.findNode("seasonLabel").text, "Season 1")
         end function
 
+        @it("rebuilds a missing episode still from an artwork change")
+        function _()
+            request = m.createRequest()
+            episode = m.createEpisode("missing-still")
+            episode.ImageTags = {}
+            m.node.pageState.episodes = [episode]
+
+            EventBus.Publish(Events.Media.ArtworkChanged, { server: request.server, userId: request.userId, itemId: episode.Id, imageType: "Primary", imageTag: "added" })
+
+            m.assertEqual(episode.ImageTags.Primary, "added")
+            'bs:disable-next-line 1140
+            index = getItemContentIndex(episode.Id, "Episode")
+            m.assertTrue(index >= 0)
+            'bs:disable-next-line 1140
+            card = getActiveEpisodeList().content
+            'bs:disable-next-line 1140
+            if not isVerticalEpisodeList() then card = card.getChild(0)
+            m.assertTrue(Instr(1, card.getChild(index).HDPosterUrl, "tag=added") > 0)
+        end function
+
         @it("renders previous and next season availability")
         function _()
             m.node.pageState.previousSeason = m.createSeason("season-0", "Season 0")
@@ -1313,7 +1333,7 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("options", true))
 
-            request = m.global.mediaActionsOpenRequested
+            request = m.global.openMediaActions
             m.assertEqual(request.sourcePage, "tvSeason")
             m.assertEqual(request.item.Id, "episode-2")
             m.assertTrue(request.watchedOnly)
@@ -1334,17 +1354,17 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("options", true))
 
-            request = m.global.mediaActionsOpenRequested
+            request = m.global.openMediaActions
             m.assertEqual(request.item.Id, "episode-1")
         end function
 
         @it("ignores Options release")
         function _()
-            previousIntent = m.global.mediaActionsOpenRequested
+            previousIntent = m.global.openMediaActions
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", false))
 
-            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
+            m.assertEqual(m.global.openMediaActions, previousIntent)
         end function
 
         @it("opens episode watched actions in All Episodes")
@@ -1359,13 +1379,13 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertTrue(onKeyEvent("options", true))
 
-            request = m.global.mediaActionsOpenRequested
+            request = m.global.openMediaActions
             m.assertEqual(request.item.Id, "episode-1")
         end function
 
         @it("ignores Options outside episode list focus")
         function _()
-            previousIntent = m.global.mediaActionsOpenRequested
+            previousIntent = m.global.openMediaActions
             'bs:disable-next-line 1140
             renderEpisodes([m.createEpisode("episode-1")])
             m.node.episodesList.setFocus(false)
@@ -1374,12 +1394,12 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", true))
 
-            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
+            m.assertEqual(m.global.openMediaActions, previousIntent)
         end function
 
         @it("does not open episode actions for the season summary")
         function _()
-            previousIntent = m.global.mediaActionsOpenRequested
+            previousIntent = m.global.openMediaActions
             m.top.settings = { "tv-ep-list-scroll": "vertical", "show-season-summary-card": "on" }
             'bs:disable-next-line 1140
             renderEpisodes([m.createEpisode("episode-1")])
@@ -1389,18 +1409,18 @@ namespace tests
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", true))
 
-            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
+            m.assertEqual(m.global.openMediaActions, previousIntent)
         end function
 
         @it("does not open episode actions while loading")
         function _()
-            previousIntent = m.global.mediaActionsOpenRequested
+            previousIntent = m.global.openMediaActions
             m.node.pageState.episodesLoaded = false
 
             'bs:disable-next-line 1140
             m.assertFalse(onKeyEvent("options", true))
 
-            m.assertEqual(m.global.mediaActionsOpenRequested, previousIntent)
+            m.assertEqual(m.global.openMediaActions, previousIntent)
         end function
 
         @it("preserves the current episode selection after another episode is marked watched")

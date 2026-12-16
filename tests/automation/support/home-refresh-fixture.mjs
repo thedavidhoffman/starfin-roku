@@ -1,8 +1,9 @@
 import dgram from 'node:dgram';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { once } from 'node:events';
 
-export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItems = [movie]) {
+export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItems = [movie], { artwork, posterCount = 0 } = {}) {
   const route = dgram.createSocket('udp4');
   let address;
   try {
@@ -14,6 +15,8 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
   }
 
   const account = { userId: 'delete-fixture-user', token: 'fixture-only-token' };
+  const remoteImages = artwork && '/items/' + movie.Id.toLowerCase() + '/remoteimages';
+  const previewImage = artwork && readFileSync(new URL('../../../images/media-actions/manage-artwork.png', import.meta.url));
   let hold = false;
   let homePreferences = {};
   const requests = [];
@@ -37,7 +40,74 @@ export async function startHomeRefreshFixture(rokuHost, movie, initialLatestItem
     requests.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), section });
     if (request.method === 'GET' && path === '/users/' + account.userId) {
       if (!request.headers.authorization?.includes('Token="' + account.token + '"')) return send(response, 401, {});
-      return send(response, 200, { Id: account.userId, Name: 'Delete fixture', Configuration: { LatestItemsExcludes: [] } });
+      return send(response, 200, { Id: account.userId, Name: 'Delete fixture', Policy: { IsAdministrator: Boolean(artwork) }, Configuration: { LatestItemsExcludes: [] } });
+    }
+    const backdropPath = '/items/' + movie.Id.toLowerCase() + '/images/backdrop/';
+    if (artwork && path.startsWith(backdropPath) && ['POST', 'DELETE'].includes(request.method)) {
+      if (!request.headers.authorization?.includes('Token="' + account.token + '"')) return send(response, 401, {});
+      const [index, operation] = path.slice(backdropPath.length).split('/');
+      const source = artwork.findIndex(asset => asset.ImageType === 'Backdrop' && asset.ImageIndex === Number(index));
+      if (source < 0) return send(response, 404, {});
+      if (operation === 'index' && request.method === 'POST') {
+        const target = artwork.findIndex(asset => asset.ImageType === 'Backdrop' && asset.ImageIndex === Number(query.newindex));
+        if (target < 0) return send(response, 404, {});
+        [artwork[source], artwork[target]] = [artwork[target], artwork[source]];
+      } else if (request.method === 'DELETE' && !operation) {
+        artwork.splice(source, 1);
+      } else return send(response, 400, {});
+      artwork.filter(asset => asset.ImageType === 'Backdrop').forEach((asset, i) => { asset.ImageIndex = i; });
+      response.writeHead(204);
+      return response.end();
+    }
+    const imageType = { thumb: 'Thumb', logo: 'Logo' }[path.split('/').at(-1)] ?? 'Primary';
+    if (artwork && request.method === 'DELETE' && path === '/items/' + movie.Id.toLowerCase() + '/images/' + imageType.toLowerCase()) {
+      if (!request.headers.authorization?.includes('Token="' + account.token + '"')) return send(response, 401, {});
+      const primary = artwork.findIndex(asset => asset.ImageType === imageType);
+      if (primary < 0) return send(response, 404, {});
+      artwork.splice(primary, 1);
+      delete movie.ImageTags[imageType];
+      response.writeHead(204);
+      return response.end();
+    }
+    if (artwork && (path === remoteImages || path === remoteImages + '/download')) {
+      if (!['Primary', 'Thumb', 'Backdrop', 'Logo'].includes(query.type)) return send(response, 400, {});
+      const base = 'http://' + request.headers.host;
+      const candidates = Array.from({ length: posterCount }, (_, i) => ({
+        Url: base + '/poster-fixture/' + i + '?source=original&lang=en',
+        ThumbnailUrl: base + '/poster-fixture/' + i + '?source=preview',
+        Width: ({ Thumb: 1920, Logo: 1200 }[query.type] ?? 1000) + i, Height: ({ Thumb: 1080, Logo: 300 }[query.type] ?? 1500) + i
+      }));
+      if (request.method === 'GET' && path === remoteImages) {
+        const start = Number(query.startindex);
+        return send(response, 200, { Images: candidates.slice(start, start + Number(query.limit)), TotalRecordCount: candidates.length });
+      }
+      if (request.method === 'POST' && path === remoteImages + '/download') {
+        const selected = candidates.find(candidate => candidate.Url === query.imageurl);
+        if (!selected) return send(response, 400, {});
+        if (query.type === 'Backdrop') {
+          const index = artwork.filter(asset => asset.ImageType === 'Backdrop').length;
+          artwork.push({ ImageType: 'Backdrop', ImageIndex: index, ImageTag: 'added-backdrop', Width: selected.Width, Height: selected.Height });
+          response.writeHead(204);
+          return response.end();
+        }
+        const tag = { Thumb: 'updated-thumbnail', Logo: 'updated-logo', Primary: 'updated-poster' }[query.type];
+        let asset = artwork.find(entry => entry.ImageType === query.type);
+        if (!asset) {
+          asset = { ImageType: query.type };
+          artwork.push(asset);
+        }
+        Object.assign(asset, { Width: selected.Width, Height: selected.Height, ImageTag: tag });
+        movie.ImageTags[query.type] = tag;
+        response.writeHead(204);
+        return response.end();
+      }
+    }
+    if (artwork && request.method === 'GET' && (path.startsWith('/poster-fixture/') || path.startsWith('/items/' + movie.Id.toLowerCase() + '/images/'))) {
+      response.writeHead(200, { 'Content-Type': 'image/png' });
+      return response.end(previewImage);
+    }
+    if (artwork && request.method === 'GET' && path === '/items/' + movie.Id.toLowerCase() + '/images') {
+      return send(response, 200, artwork);
     }
     if (request.method === 'GET' && path === '/items' && query.fields === 'CanDelete' && query.ids) {
       const item = latestItems.find(entry => entry.Id === query.ids);

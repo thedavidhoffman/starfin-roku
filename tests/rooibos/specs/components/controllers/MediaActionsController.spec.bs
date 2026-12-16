@@ -6,14 +6,14 @@ namespace tests
     @suite("MediaActionsController component")
     class MediaActionsControllerTests extends rooibos.BaseTestSuite
 
-        private sub setupWorkflow()
+        private sub setupWorkflow(isAdministrator = false as boolean)
             m.stubCall(SettingsStore.LoadGlobal, "off")
             m.top.destinationRequested = invalid
             scene = m.top.getScene()
             primary = scene.createChild("OverlayHost")
             confirmation = scene.createChild("OverlayHost")
             home = scene.createChild("HomePageTestHarness")
-            session = { server: "http://server", token: "token", userId: "user", sessionGeneration: 5 }
+            session = { server: "http://server", token: "token", userId: "user", sessionGeneration: 5, isAdministrator: isAdministrator }
             home.loadRequest = session
             provider = scene.createChild("MediaActionsSessionFixture")
             provider.sessionGeneration = 5
@@ -25,6 +25,8 @@ namespace tests
         protected override function afterEach()
             if m.workflowNodes = invalid then return
             EventBus.Unsubscribe(Events.Media.OpenActionsDialog)
+            EventBus.Unsubscribe(Events.Media.ArtworkChanged)
+            EventBus.Unsubscribe(Events.Media.OpenArtworkDialog)
             m.top.unobserveFieldScoped("actionCompleted")
             for each child in m.workflowNodes
                 m.top.getScene().removeChild(child)
@@ -33,6 +35,16 @@ namespace tests
         end function
 
         @describe("MediaActionsController behavior")
+
+        @it("ignores an artwork request for a previously displayed item")
+        function _()
+            m.setupWorkflow(true)
+            MediaActions.RequestOpen({ item: { Id: "current", Type: "Movie" } })
+
+            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "previous", sessionGeneration: 5 })
+
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+        end function
 
         @it("opens the published item with the active session and restores the launch control")
         function _()
@@ -50,7 +62,7 @@ namespace tests
             m.assertEqual(dialog.item.Id, "episode")
             m.assertTrue(dialog.watchedOnly)
             m.assertEqual(dialog.session, { server: "http://server", token: "token", userId: "user" })
-            payload = m.global.mediaActionsOpenRequested
+            payload = m.global.openMediaActions
             m.assertInvalid(payload.token)
             m.assertInvalid(payload.sessionGeneration)
             m.assertInvalid(payload.item.MediaSources)
@@ -59,6 +71,227 @@ namespace tests
             dialog.callFunc("closeDialog")
             m.assertTrue(target.hasFocus())
             m.top.getScene().removeChild(target)
+        end function
+
+        @it("passes watched-only episode options to the media dialog")
+        function _()
+            m.setupWorkflow()
+            intent = {
+                watchedOnly: true
+                item: { Id: "episode-1", Name: "Episode", Type: "Episode", UserData: { Played: false } }
+            }
+
+            MediaActions.RequestOpen(intent)
+            overlay = m.node.overlayHost.getChild(0)
+
+            m.assertFalse(overlay.showDeleteInMediaActions)
+            m.assertTrue(overlay.watchedOnly)
+            m.assertEqual(overlay.options.Count(), 1)
+            m.assertEqual(overlay.options[0].key, "MarkAsWatched")
+
+            overlay.callFunc("closeDialog")
+
+            m.assertInvalid(overlay.mediaActionSelected)
+            m.assertEqual(m.node.overlayHost.getChildCount(), 0)
+        end function
+
+        @it("renders the Home series logo over the episode still")
+        function _()
+            m.setupWorkflow()
+            intent = {
+                item: { Id: "episode", Type: "Episode" }
+                itemImageUrl: "pkg:/images/media-card/thumbnail-placeholder-441x249.png"
+                logoOverlayUrl: "pkg:/images/icons/watched-check.png"
+            }
+
+            MediaActions.RequestOpen(intent)
+            overlay = m.node.overlayHost.getChild(0)
+            content = overlay.callFunc("getContentComponent")
+            mask = content.findNode("titleArtworkMask")
+
+            m.assertEqual(mask.getChild(0).uri, intent.itemImageUrl)
+            m.assertEqual(mask.getChild(1).visible, mask.getChild(2).loadStatus = "ready")
+            m.assertEqual(mask.getChild(2).uri, intent.logoOverlayUrl)
+            m.assertTrue(mask.getChild(2).visible)
+            overlay.callFunc("closeDialog")
+        end function
+
+        @it("fits an episode poster from a Home poster row inside the header")
+        function _()
+            m.setupWorkflow()
+            intent = {
+                item: { Id: "episode", Name: "Episode", Type: "Episode" }
+                itemImageUrl: "http://server/poster.jpg", fitArtwork: true
+            }
+
+            MediaActions.RequestOpen(intent)
+            overlay = m.node.overlayHost.getChild(0)
+            artwork = overlay.findNode("titleArtwork")
+
+            m.assertEqual(artwork.uri, intent.itemImageUrl)
+            m.assertEqual(artwork.loadDisplayMode, "scaletofit")
+            overlay.callFunc("closeDialog")
+        end function
+
+        @it("passes the Home hide action to the media dialog")
+        function _()
+            m.setupWorkflow()
+            intent = {
+                homeDismissalActions: ["HideFromNextUpAndContinueWatching"]
+                item: { Id: "episode-1", Name: "Episode", Type: "Episode" }
+            }
+
+            MediaActions.RequestOpen(intent)
+            overlay = m.node.overlayHost.getChild(0)
+
+            m.assertEqual(overlay.options[2].label, "Hide from Next Up & Continue Watching")
+            overlay.callFunc("closeDialog")
+        end function
+
+        @it("stops a pending permission lookup when the host replaces the menu")
+        function _()
+            m.setupWorkflow()
+            m.stubCall(SettingsStore.LoadGlobal, "on")
+            MediaActions.RequestOpen({ item: { Id: "pending-permission", Type: "Movie" } })
+            dialog = m.node.overlayHost.getChild(0)
+            m.assertEqual(dialog.opacity, 0.0)
+            lookup = invalid
+            for each node in dialog.getAll()
+                if node.subtype() = "MediaDeletionTask" and node.request <> invalid and node.request.itemId = "pending-permission" then
+                    lookup = node
+                    exit for
+                end if
+            end for
+            m.assertNotInvalid(lookup)
+            if lookup = invalid then return
+
+            MediaActions.RequestOpen({ item: { Id: "replacement", Type: "Movie", CanDelete: false } })
+            lookup.response = { ok: true, canDelete: true }
+
+            m.assertEqual(LCase(lookup.control), "stop")
+            m.assertEqual(dialog.opacity, 0.0)
+            m.assertEqual(m.node.overlayHost.getChild(0).item.Id, "replacement")
+        end function
+
+        @it("opens artwork for the selected season and returns focus to Manage Artwork")
+        function _()
+            m.setupWorkflow(true)
+            MediaActions.RequestOpen({ item: { Id: "season", Type: "Season", SeriesId: "parent" }, watchedOnly: true })
+            dialog = m.node.overlayHost.getChild(0)
+            content = dialog.callFunc("getContentComponent")
+            launcher = content.findNode("actionCard-1")
+            launcher.setFocus(true)
+            content.actionSelected = "ManageArtwork"
+
+            overview = m.node.confirmationOverlayHost.getChild(0)
+            m.assertEqual(overview.artworkRequest.itemId, "season")
+            overview.callFunc("closeDialog")
+
+            m.assertTrue(launcher.hasFocus())
+            dialog.callFunc("closeDialog")
+        end function
+
+        @it("takes artwork presentation from the launcher and permissions from the session")
+        function _()
+            m.setupWorkflow()
+            EventBus.Publish(Events.Media.OpenActionsDialog, {
+                item: { Id: "movie", Type: "Movie" }
+                preferLandscapeArtwork: true
+                isAdministrator: true
+                sessionGeneration: 99
+            })
+
+            dialog = m.node.overlayHost.getChild(0)
+            m.assertTrue(dialog.preferLandscapeArtwork)
+            m.assertFalse(dialog.isAdministrator)
+            m.assertEqual(dialog.sessionGeneration, 5)
+            dialog.callFunc("closeDialog")
+        end function
+
+        @it("ignores a stale artwork event after a session switch")
+        function _()
+            m.setupWorkflow(true)
+            MediaActions.RequestOpen({ item: { Id: "season", Type: "Season" } })
+            m.node.authController.session = { sessionGeneration: 6, isAdministrator: true }
+
+            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "season", sessionGeneration: 5 })
+
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+        end function
+
+        @it("rejects an artwork event without current administrator permission")
+        function _()
+            m.setupWorkflow()
+            MediaActions.RequestOpen({ item: { Id: "movie", Type: "Movie" } })
+
+            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "movie", sessionGeneration: 5 })
+
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+        end function
+
+        @it("publishes the recovered backdrop order after the artwork dialog is dismissed")
+        function _()
+            m.setupWorkflow(true)
+            MediaActions.RequestOpen({ item: { Id: "movie", Type: "Movie" } })
+            owner = m.node.overlayHost.getChild(0)
+            owner.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+            change = { itemId: "movie", itemType: "Movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: 5 }
+            EventBus.Publish(Events.Media.ArtworkChanged, change)
+            task = m.node.backdropRefreshes.movie.task
+
+            m.node.confirmationOverlayHost.callFunc("closeOverlay")
+            inventory = { ok: true, images: [{ ImageType: "Backdrop", ImageTag: "second" }, { ImageType: "Backdrop", ImageTag: "first" }] }
+            'bs:disable-next-line 1140
+            onBackdropInventoryLoaded(m.eventFrom(task, inventory))
+
+            m.assertEqual(m.global.mediaArtworkChanged.backdropImageTags, ["second", "first"])
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+            m.assertInvalid(m.node.backdropRefreshes.movie)
+        end function
+
+        @it("ignores a late backdrop read after a newer edit supplies the order")
+        function _()
+            m.setupWorkflow(true)
+            change = { itemId: "movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: 5 }
+            EventBus.Publish(Events.Media.ArtworkChanged, change)
+            task = m.node.backdropRefreshes.movie.task
+
+            change.backdropImageTags = ["latest"]
+            EventBus.Publish(Events.Media.ArtworkChanged, change)
+            'bs:disable-next-line 1140
+            onBackdropInventoryLoaded(m.eventFrom(task, { ok: true, images: [] }))
+
+            m.assertEqual(m.global.mediaArtworkChanged.backdropImageTags, ["latest"])
+            m.assertInvalid(m.node.backdropRefreshes.movie)
+        end function
+
+        @it("drops a pending backdrop read when the account changes")
+        function _()
+            m.setupWorkflow(true)
+            change = { itemId: "movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: 5 }
+            EventBus.Publish(Events.Media.ArtworkChanged, change)
+            task = m.node.backdropRefreshes.movie.task
+
+            m.node.authController.sessionGeneration++
+            'bs:disable-next-line 1140
+            onBackdropInventoryLoaded(m.eventFrom(task, { ok: true, images: [] }))
+
+            m.assertInvalid(m.node.backdropRefreshes.movie)
+            m.assertInvalid(m.global.mediaArtworkChanged.backdropImageTags)
+        end function
+
+        @it("dismisses artwork and its owner when the session ends")
+        function _()
+            m.setupWorkflow(true)
+            MediaActions.RequestOpen({ item: { Id: "movie", Type: "Movie" } })
+            dialog = m.node.overlayHost.getChild(0)
+            dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 1)
+
+            m.node.authController.sessionGeneration++
+
+            m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
+            m.assertEqual(m.node.overlayHost.getChildCount(), 0)
         end function
 
         @it("ignores a selection after the active session changes")

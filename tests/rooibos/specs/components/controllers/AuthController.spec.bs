@@ -123,6 +123,16 @@ namespace tests
             m.assertEqual(session.homePreferences.latestItemsExcludes, [])
         end function
 
+        @it("reads the administrator flag from the restored user profile")
+        function _()
+            response = { action: "authorize", token: "fixture", server: "https://server", payload: { User: { Id: "user", Policy: { IsAdministrator: true } } } }
+
+            'bs:disable-next-line 1140
+            session = buildAuthenticatedSession(response)
+
+            m.assertTrue(session.permissions.isAdministrator)
+        end function
+
         @it("allows Live TV only for an explicit true policy")
         function _()
             response = { server: "https://server", payload: { AccessToken: "token", User: { Id: "user", Policy: { EnableLiveTvAccess: true } } } }
@@ -195,7 +205,7 @@ namespace tests
             storeAuthenticatedSession(response)
 
             active = m.top.callFunc("getActiveSession")
-            m.assertEqual(active, { server: response.server, token: "fixture", userId: "denied", sessionGeneration: m.top.sessionGeneration })
+            m.assertEqual(active, { server: response.server, token: "fixture", userId: "denied", isAdministrator: false, sessionGeneration: m.top.sessionGeneration })
 
             m.assertEqual(m.top.authenticatedSession.homePreferences.latestItemsExcludes, [])
             m.assertFalse(m.top.authenticatedSession.permissions.canAccessLiveTv)
@@ -248,7 +258,7 @@ namespace tests
                 server: "https://quick-connect-test.invalid"
                 payload: {
                     AccessToken: "quick-connect-test-token"
-                    User: { Id: "quick-connect-test-user", Name: "Quick Connect Test", Policy: { EnableLiveTvAccess: true } }
+                    User: { Id: "quick-connect-test-user", Name: "Quick Connect Test", Policy: { EnableLiveTvAccess: true, IsAdministrator: true } }
                 }
             }
 
@@ -258,6 +268,7 @@ namespace tests
             m.assertEqual(m.top.authenticatedSession.accountKey, accountKey)
             m.assertEqual(m.top.authenticatedSession.username, "Quick Connect Test")
             m.assertTrue(m.top.authenticatedSession.permissions.canAccessLiveTv)
+            m.assertTrue(m.top.callFunc("getActiveSession").isAdministrator)
             m.assertEqual(AuthStore.LoadAccount(accountKey, true).token, "quick-connect-test-token")
 
             AuthStore.ClearActiveAccount()

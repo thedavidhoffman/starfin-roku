@@ -1,0 +1,146 @@
+import "pkg:/source/artwork/ArtworkSelection.bs"
+import "pkg:/source/ui/Remote.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    initHandlers()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.controls = {
+        rows: m.top.findNode("optionRows"), prompt: m.top.findNode("prompt"), confirmation: m.top.findNode("confirmation")
+        cancel: m.top.findNode("cancelRemoval"), confirm: m.top.findNode("confirmRemoval")
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.controls.rows.observeFieldScoped("focusedChild", "updateFocus")
+    m.controls.confirmation.observeFieldScoped("focusedChild", "updateFocus")
+    m.controls.confirm.observeFieldScoped("buttonSelected", "confirmOptions")
+    m.controls.cancel.observeFieldScoped("buttonSelected", "cancelOptions")
+end sub
+
+'-------------------------------------------------------------------------------
+' configureOptions
+'-------------------------------------------------------------------------------
+function configureOptions(model as object, width as float) as float
+    options = []
+    if model.previous <> invalid then options.Push({ id: ArtworkSelection.Option.MoveUp, label: "Move up", icon: "pkg:/images/icons/chevrons/up.png" })
+    if model.following <> invalid then options.Push({ id: ArtworkSelection.Option.MoveDown, label: "Move down", icon: "pkg:/images/icons/chevrons/down.png" })
+    remove = { id: ArtworkSelection.Option.Remove, label: "Remove " + model.label, icon: "pkg:/images/media-actions/delete.png" }
+    options.Push(remove)
+    m.controls.prompt.width = width
+    buttonGap = 16
+    buttonWidth = (width - buttonGap) / 2
+    m.controls.cancel.buttonWidth = buttonWidth
+    m.controls.confirm.translation = [buttonWidth + buttonGap, 0]
+    m.controls.confirm.buttonWidth = buttonWidth
+    y = 0
+    for each option in options
+        componentName = option.id = ArtworkSelection.Option.Remove ? "DialogDangerOptionButton" : "DialogOptionButton"
+        row = m.controls.rows.createChild(componentName)
+        row.id = option.id
+        row.callFunc("configureOption", option, width)
+        row.translation = [0, y]
+        y += row.rowHeight + 12
+    end for
+    return y - 12
+end function
+
+'-------------------------------------------------------------------------------
+' confirmRemoval
+'-------------------------------------------------------------------------------
+function confirmRemoval(prompt as string) as float
+    m.controls.prompt.text = prompt
+    m.controls.prompt.visible = true
+    m.controls.rows.visible = false
+    m.controls.confirmation.visible = true
+    y = m.controls.prompt.boundingRect().height + 24
+    m.controls.confirmation.translation = [0, y]
+    m.controls.cancel.setFocus(true)
+    return y + m.controls.confirm.buttonHeight
+end function
+
+'-------------------------------------------------------------------------------
+' showProgress
+'-------------------------------------------------------------------------------
+function showProgress(message as string) as float
+    m.controls.prompt.text = message
+    m.controls.prompt.visible = true
+    m.controls.rows.visible = false
+    m.controls.confirmation.visible = false
+    m.top.setFocus(true)
+    return m.controls.prompt.boundingRect().height
+end function
+
+'-------------------------------------------------------------------------------
+' focusOptions
+'-------------------------------------------------------------------------------
+sub focusOptions()
+    if m.controls.confirmation.visible then
+        m.controls.cancel.setFocus(true)
+    else if m.controls.rows.visible then
+        m.controls.rows.getChild(0).setFocus(true)
+    else
+        m.top.setFocus(true)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' updateFocus
+'-------------------------------------------------------------------------------
+sub updateFocus()
+    for each row in m.controls.rows.getChildren(-1, 0)
+        row.callFunc("setFocusVisual", row.hasFocus())
+    end for
+    m.controls.confirm.hasFocusVisual = m.controls.confirm.hasFocus()
+    m.controls.cancel.hasFocusVisual = m.controls.cancel.hasFocus()
+end sub
+
+'-------------------------------------------------------------------------------
+' confirmOptions
+'-------------------------------------------------------------------------------
+sub confirmOptions()
+    m.top.actionSelected = ArtworkSelection.Option.Confirm
+end sub
+
+'-------------------------------------------------------------------------------
+' cancelOptions
+'-------------------------------------------------------------------------------
+sub cancelOptions()
+    m.top.actionSelected = ArtworkSelection.Option.Cancel
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if not m.controls.rows.visible and not m.controls.confirmation.visible then return true
+    if key = Remote.Key.Back or key = Remote.Key.Options then
+        cancelOptions()
+    else if m.controls.confirmation.visible then
+        if key = Remote.Key.Left then m.controls.cancel.setFocus(true)
+        if key = Remote.Key.Right then m.controls.confirm.setFocus(true)
+    else
+        rows = m.controls.rows.getChildren(-1, 0)
+        for index = 0 to rows.Count() - 1
+            if rows[index].hasFocus() then
+                if key = Remote.Key.Up and index > 0 then rows[index - 1].setFocus(true)
+                if key = Remote.Key.Down and index + 1 < rows.Count() then rows[index + 1].setFocus(true)
+                if key = Remote.Key.OK or key = Remote.Key.Select then m.top.actionSelected = rows[index].id
+                exit for
+            end if
+        end for
+    end if
+    return true
+end function

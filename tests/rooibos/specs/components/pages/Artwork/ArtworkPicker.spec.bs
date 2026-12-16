@@ -1,0 +1,299 @@
+import "pkg:/source/ui/AppMessage.bs"
+
+namespace tests
+
+    @SGNode("ArtworkPicker")
+    @suite("Artwork picker navigation")
+    class ArtworkPickerTests extends rooibos.BaseTestSuite
+
+        @describe("browsing")
+
+        @it("shows an empty grid when there are no alternatives")
+        function _()
+            m.open()
+            m.page([])
+
+            m.assertEqual(m.top.findNode("grid").getChildCount(), 0)
+            m.assertEqual(m.top.findNode("status").text, "No alternative posters available.")
+        end function
+
+        @it("uses the full area below the divider after posters load")
+        function _()
+            m.open()
+            m.page(m.candidates(10))
+            grid = m.top.findNode("grid")
+
+            m.assertEqual(grid.translation, [0, -36])
+            m.assertEqual(170 + grid.translation[1] + grid.clippingRect.height, 997)
+            secondRow = m.top.findNode("choice-5")
+            m.assertEqual(grid.clippingRect.height - secondRow.translation[1], 359)
+            m.assertEqual(m.top.findNode("status").text, "")
+        end function
+
+        @it("offers retry after a catalog failure")
+        function _()
+            m.open()
+            response = m.event(m.node.session.pageTask, { ok: false })
+
+            'bs:disable-next-line 1140
+            onPageLoaded(response)
+
+            m.assertTrue(m.top.findNode("retry").visible)
+            m.assertTrue(m.top.findNode("retry").hasFocus())
+        end function
+
+        @it("stops at the last poster without wrapping")
+        function _()
+            m.open()
+            m.page([{ Url: "https://example.invalid/one" }])
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+
+            m.assertTrue(m.top.findNode("choice-0").findNode("preview").hasFocus())
+            m.assertEqual(m.top.findNode("grid").getChildCount(), 1)
+        end function
+
+        @it("stops horizontal navigation at both column edges")
+        function _()
+            m.open()
+            m.page(m.candidates(10))
+            for stepIndex = 1 to 5
+                m.press("right")
+            end for
+            m.assertTrue(m.top.findNode("choice-4").findNode("preview").hasFocus())
+
+            for stepIndex = 1 to 5
+                m.press("left")
+            end for
+            m.assertTrue(m.top.findNode("choice-0").findNode("preview").hasFocus())
+        end function
+
+        @it("keeps the column when scrolling a complete row into view")
+        function _()
+            m.open()
+            m.page(m.candidates(16))
+            m.press("right")
+            m.press("down")
+
+            choice = m.top.findNode("choice-6")
+            m.assertTrue(choice.findNode("preview").hasFocus())
+            m.assertEqual(choice.translation, [312, 0])
+            m.assertEqual(m.top.findNode("choice-11").translation, [312, 504])
+            m.assertEqual(m.top.findNode("grid").getChildCount(), 10)
+
+            m.press("up")
+            m.assertTrue(m.top.findNode("choice-1").findNode("preview").hasFocus())
+        end function
+
+        @it("lands on the last available column of a partial row")
+        function _()
+            m.open()
+            m.page(m.candidates(7))
+            for stepIndex = 1 to 4
+                m.press("right")
+            end for
+            m.press("down")
+
+            m.assertTrue(m.top.findNode("choice-6").findNode("preview").hasFocus())
+        end function
+
+        @it("appends a page without replacing the focused card")
+        function _()
+            m.open()
+            m.page(m.candidates(20), true)
+            for rowIndex = 1 to 3
+                m.press("down")
+            end for
+            focusedCard = m.top.findNode("choice-15")
+            m.assertEqual(m.node.session.pageTask.request.startIndex, 20)
+
+            m.page(m.candidates(3))
+
+            m.assertTrue(focusedCard.isSameNode(m.top.findNode("choice-15")))
+            m.assertTrue(focusedCard.findNode("preview").hasFocus())
+            m.assertEqual(focusedCard.translation, [0, 0])
+            m.press("down")
+            m.assertTrue(m.top.findNode("choice-20").findNode("preview").hasFocus())
+        end function
+
+        @it("ignores a late page after cancellation")
+        function _()
+            m.open()
+            response = m.event(m.node.session.pageTask, { ok: true, choices: [{ Url: "stale" }], nextIndex: 1, hasMore: false })
+            m.top.callFunc("deactivate")
+
+            'bs:disable-next-line 1140
+            onPageLoaded(response)
+
+            m.assertEqual(m.top.findNode("grid").getChildCount(), 0)
+        end function
+
+        @it("moves through a four-column landscape grid and retains dimensions on the final choice")
+        @params("Thumb", "Movie")
+        @params("Primary", "Episode")
+        function _(imageType as string, itemType as string)
+            m.top.callFunc("openPicker", { server: "http://example.invalid", itemId: "fixture", token: "fixture", imageType: imageType, itemType: itemType })
+            posters = m.candidates(11)
+            posters[10].Width = 1920
+            posters[10].Height = 1080
+            m.page(posters)
+            m.press("right")
+            m.press("right")
+            m.press("right")
+            m.press("down")
+            m.press("down")
+
+            card = m.top.findNode("choice-10")
+            m.assertTrue(card.findNode("preview").hasFocus())
+            m.assertEqual(card.translation, [780, 556])
+            m.assertEqual(card.findNode("dimensions").text, "1920 × 1080 px")
+        end function
+
+        @it("keeps focus on the provider choice when Options is pressed")
+        @params("Episode")
+        @params("Season")
+        function _(itemType as string)
+            m.top.callFunc("openPicker", { server: "http://example.invalid", token: "fixture", itemId: "selected", itemType: itemType })
+            m.page(m.candidates(2))
+            m.press("right")
+            before = m.global.mediaArtworkChanged
+
+            m.press("options")
+
+            m.assertTrue(m.top.findNode("choice-1").findNode("preview").hasFocus())
+            m.assertFalse(m.top.closed)
+            m.assertEqual(m.global.mediaArtworkChanged, before)
+            m.assertInvalid(m.node.session.saveTask)
+        end function
+
+        @describe("saving")
+
+        @it("submits the focused full image URL only once while a save is pending")
+        function _()
+            m.open()
+            m.page([{ Url: "https://example.invalid/one" }, { Url: "https://example.invalid/two", ThumbnailUrl: "https://example.invalid/thumb" }])
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            started = m.node.session.saveTask
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertTrue(started.isSameNode(m.node.session.saveTask))
+            m.assertEqual(started.request.imageUrl, "https://example.invalid/two")
+        end function
+
+        @it("publishes only the selected image type and its updated tag after a save")
+        @params("Primary", "new-poster")
+        @params("Thumb", "new-thumbnail")
+        @params("Logo", "new-logo")
+        function _(imageType as string, expectedTag as string)
+            m.top.callFunc("openPicker", { server: "http://example.invalid", itemId: "movie", token: "fixture", imageType: imageType })
+            m.page(m.candidates(1))
+            m.press("OK")
+            originalItemChange = m.global.mediaItemChanged
+            inventory = { ok: true, images: [{ ImageType: "Primary", ImageTag: "new-poster" }, { ImageType: "Thumb", ImageTag: "new-thumbnail" }, { ImageType: "Logo", ImageTag: "new-logo" }] }
+            response = m.event(m.node.session.saveTask, { ok: true, inventory: inventory })
+
+            'bs:disable-next-line 1140
+            onArtworkSaved(response)
+
+            m.assertEqual(m.global.mediaItemChanged, originalItemChange)
+            m.assertInvalid(m.global.mediaArtworkChanged.action)
+            m.assertEqual(m.global.mediaArtworkChanged.imageType, imageType)
+            m.assertEqual(m.global.mediaArtworkChanged.imageTag, expectedTag)
+            m.assertEqual(m.global.mediaArtworkChanged.itemId, "movie")
+            m.assertInvalid(m.global.mediaArtworkChanged.token)
+            m.assertEqual(m.top.savedInventory, inventory)
+            m.assertTrue(m.top.closed)
+        end function
+
+        @it("announces a saved backdrop without guessing its tag when inventory is unavailable")
+        function _()
+            m.top.callFunc("openPicker", { server: "http://example.invalid", itemId: "movie", token: "fixture", imageType: "Backdrop" })
+            m.page(m.candidates(1))
+            m.press("OK")
+            response = m.event(m.node.session.saveTask, { ok: true, inventory: { ok: false } })
+
+            'bs:disable-next-line 1140
+            onArtworkSaved(response)
+
+            m.assertTrue(m.top.closed)
+            m.assertEqual(m.global.mediaArtworkChanged.imageType, "Backdrop")
+            m.assertInvalid(m.global.mediaArtworkChanged.backdropImageTags)
+            m.assertEqual(m.global.mediaArtworkChanged.imageTag, "")
+        end function
+
+        @it("cancels without publishing a poster change")
+        function _()
+            m.open()
+            m.page(m.candidates(1))
+            before = m.global.mediaArtworkChanged
+
+            m.press("back")
+
+            m.assertEqual(m.global.mediaArtworkChanged, before)
+        end function
+
+        @it("retains the focused poster for retry when a save fails")
+        function _()
+            m.open()
+            m.page([{ Url: "https://example.invalid/one" }])
+            m.stubCall(AppMessage.Show, invalid)
+            before = m.global.mediaArtworkChanged
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            response = m.event(m.node.session.saveTask, { ok: false, errorMessage: "Forbidden" })
+
+            'bs:disable-next-line 1140
+            onArtworkSaved(response)
+
+            m.assertEqual(m.global.mediaArtworkChanged, before)
+            m.assertFalse(m.top.closed)
+            m.assertInvalid(m.node.session.saveTask)
+            m.assertTrue(m.top.findNode("choice-0").findNode("preview").hasFocus())
+        end function
+
+        private sub press(key as string)
+            'bs:disable-next-line 1140
+            onKeyEvent(key, true)
+        end sub
+
+        private function candidates(count as integer) as object
+            posters = []
+            for idx = 1 to count
+                posters.Push({ Url: "https://example.invalid/poster/" + idx.ToStr() })
+            end for
+            return posters
+        end function
+
+        private sub open()
+            request = { server: "http://example.invalid", itemId: "movie", token: "fixture" }
+            m.top.callFunc("openPicker", request)
+        end sub
+
+        private sub page(posters as object, more = false as boolean)
+            task = m.node.session.pageTask
+            response = m.event(task, { ok: true, choices: posters, nextIndex: task.request.startIndex + posters.Count(), hasMore: more })
+            'bs:disable-next-line 1140
+            onPageLoaded(response)
+        end sub
+
+        private function event(sender as object, result as object) as object
+            return { sender: sender, result: result, getRoSGNode: function()
+                return m.sender
+            end function, getData: function()
+                return m.result
+            end function }
+        end function
+
+        protected override function afterEach()
+            m.top.callFunc("deactivate")
+        end function
+
+    end class
+
+end namespace

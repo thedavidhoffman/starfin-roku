@@ -1,3 +1,5 @@
+import "pkg:/source/media-presentation/ItemImage.bs"
+import "pkg:/source/EventBus.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/media-presentation/MediaShellLayout.bs"
 import "pkg:/source/media-presentation/VideoMediaSummary.bs"
@@ -88,6 +90,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onArtworkChanged")
     m.episodeDetailsTask.observeField("response", "onEpisodeDetailsResponse")
     m.episodeDetailsTaskAlternate.observeField("response", "onAlternateEpisodeDetailsResponse")
     m.watchedTask.observeField("response", "onWatchedTaskResponse")
@@ -333,3 +336,28 @@ function buildRestartSelection(selection as dynamic) as dynamic
 
     return restartSelection
 end function
+
+'-------------------------------------------------------------------------------
+' onArtworkChanged
+'-------------------------------------------------------------------------------
+sub onArtworkChanged(event as object)
+    change = event.getData()
+    if not ItemImage.MatchesSession(change, m.state.request) then return
+    seriesChanged = SeriesIdentity.ApplyArtworkChange(m.state.request.series, change)
+    load = m.state.detailsLoad
+    if load.active <> invalid and load.pending = invalid and (seriesChanged or m.state.itemId = change.itemId) then
+        active = load.active
+        active.request.series = m.state.request.series
+        queueEpisodeDetailsLoad(active.request, active.context.isPlaybackRefresh, active.context.canReconcileProgress)
+    end if
+    if m.state.itemContent = invalid then return
+    details = m.state.itemContent.raw
+    if details = invalid then return
+    if seriesChanged and details.Type = MediaItem.Type.Season then
+        m.state.request.posterUrl = Format.FirstNonEmpty([m.state.request.series.detailBackdropUrl, m.state.request.series.backdropUrl, m.state.request.series.thumbUrl], "")
+    end if
+    if ItemImage.ApplyArtworkChange(details, change) or seriesChanged then
+        m.state.itemContent = buildEpisodeContentNode(details)
+        renderEpisodeContent(m.state.itemContent)
+    end if
+end sub

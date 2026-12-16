@@ -1,0 +1,170 @@
+import "pkg:/source/api/HttpClient.bs"
+
+namespace tests
+
+    @SGNode("ArtworkSelectionTask")
+    @suite("Jellyfin artwork selection requests")
+    class ArtworkSelectionTaskTests extends rooibos.BaseTestSuite
+
+        @describe("remote image catalog")
+
+        @it("advances the server offset past unavailable provider URLs")
+        function _()
+            m.top.request = { server: "http://example.invalid", itemId: "movie", token: "fixture", command: "browseArtwork", startIndex: 20 }
+            m.stubCall(HttpClient.Request, { ok: true, data: { TotalRecordCount: 23, Images: [{ Url: "" }, { Url: "https://provider/poster" }] } })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.choices.Count(), 1)
+            m.assertEqual(m.top.response.nextIndex, 22)
+            m.assertTrue(m.top.response.hasMore)
+        end function
+
+        @it("stops at the reported total")
+        function _()
+            m.top.request = { server: "http://example.invalid", itemId: "movie", token: "fixture", command: "browseArtwork", startIndex: 20 }
+            m.stubCall(HttpClient.Request, { ok: true, data: { TotalRecordCount: 21, Images: [{ Url: "https://provider/poster" }] } })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.hasMore)
+        end function
+
+        @it("rejects a malformed catalog")
+        function _()
+            m.top.request = { server: "http://example.invalid", itemId: "movie", token: "fixture", command: "browseArtwork", startIndex: 0 }
+            m.stubCall(HttpClient.Request, { ok: true, data: {} })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+        end function
+
+        @describe("removing the primary image")
+
+        @it("deletes only the selected item's primary image")
+        function _()
+            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "season", command: "removeArtwork" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                return { ok: method = "DELETE" and requestUrl = "http://example.invalid/Items/season/Images/Primary" }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+        end function
+
+        @it("reports the server error when removal is denied")
+        function _()
+            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "season", command: "removeArtwork" }
+            m.stubCall(HttpClient.Request, { ok: false, errorMessage: "Forbidden" })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.errorMessage, "Forbidden")
+        end function
+
+        @it("deletes only the selected thumbnail")
+        function _()
+            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Thumb" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                return { ok: method = "DELETE" and requestUrl = "http://example.invalid/Items/movie/Images/Thumb" }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+        end function
+
+        @it("deletes the selected item's title logo")
+        function _()
+            m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Logo" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                return { ok: method = "DELETE" and requestUrl = "http://fixture/Items/movie/Images/Logo" }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+        end function
+
+        @it("moves a backdrop one position using the indexed image endpoint")
+        function _()
+            m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "moveArtwork", imageType: "Backdrop", imageIndex: 0, imageTag: "first", newIndex: 1, targetTag: "second" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                if method = "GET" then return { ok: true, data: [{ ImageType: "Backdrop", ImageIndex: 0, ImageTag: "first" }, { ImageType: "Backdrop", ImageIndex: 1, ImageTag: "second" }] }
+                return { ok: method = "POST" and requestUrl = "http://fixture/Items/movie/Images/Backdrop/0/Index?newIndex=1" }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertTrue(m.top.response.inventory.ok)
+        end function
+
+        @it("deletes a backdrop by its index without touching the other images")
+        function _()
+            m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Backdrop", imageIndex: 1, imageTag: "second" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                if method = "GET" then return { ok: true, data: [{ ImageType: "Backdrop", ImageIndex: 1, ImageTag: "second" }] }
+                return { ok: method = "DELETE" and requestUrl = "http://fixture/Items/movie/Images/Backdrop/1" }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+        end function
+
+        @it("returns the latest inventory when another client has changed the selected index")
+        function _()
+            m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Backdrop", imageIndex: 0, imageTag: "old" }
+            m.stubCall(HttpClient.Request, { ok: true, data: [{ ImageType: "Backdrop", ImageIndex: 0, ImageTag: "replacement" }] })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.inventory.images[0].ImageTag, "replacement")
+        end function
+
+        @describe("applying the primary image")
+
+        @it("keeps the accepted save successful when its inventory read fails")
+        function _()
+            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "movie", command: "applyArtwork", imageUrl: "https://provider/poster" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                return { ok: method = "POST" }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertFalse(m.top.response.inventory.ok)
+        end function
+
+        @it("surfaces a denied save")
+        function _()
+            m.top.request = { server: "http://example.invalid", token: "fixture", itemId: "movie", command: "applyArtwork", imageUrl: "https://provider/poster" }
+            m.stubCall(HttpClient.Request, { ok: false, errorMessage: "Forbidden" })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.errorMessage, "Forbidden")
+        end function
+
+    end class
+
+end namespace

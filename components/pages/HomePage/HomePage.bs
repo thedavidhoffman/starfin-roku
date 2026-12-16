@@ -86,6 +86,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onArtworkChanged")
     EventBus.Subscribe(Events.Media.ItemChanged, "onMediaItemChanged")
     m.top.observeField("dvdPresentation", "onDvdPresentationChanged")
     m.top.observeField("settings", "onSettingsChanged")
@@ -1195,6 +1196,7 @@ function openFocusedMediaActions() as boolean
     MediaActions.RequestOpen({
         sourcePage: "home"
         item: item
+        preferLandscapeArtwork: fromPosterRow or card.imageAspect = VideoCardPresentation.Type.Thumbnail
         itemImageUrl: imageUrl
         fitArtwork: fromPosterRow
         logoOverlayUrl: Strings.ToString(card.logoOverlayUrl)
@@ -1408,4 +1410,30 @@ sub applyPublishedItemChange(change as object, removal as boolean)
     else
         recordMediaChange(change)
     end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onArtworkChanged
+'-------------------------------------------------------------------------------
+sub onArtworkChanged(event as object)
+    change = event.getData()
+    if not ItemImage.MatchesSession(change, m.homeState.request) then return
+    m.homeState.sync.revision++
+    for each task in m.homeState.latestTasks
+        HomeRefresh.Require(m.homeState.sync, "latest:" + task.request.parentId)
+    end for
+    changed = false
+    for each key in m.homeState.sectionItems
+        rowChanged = false
+        items = m.homeState.sectionItems[key]
+        for each item in items
+            if ItemImage.ApplyArtworkChange(item, change) then rowChanged = true
+        end for
+        if rowChanged and m.homeState.rows.DoesExist(key) then
+            setHomeRowContent(key, m.homeState.rows[key].title, items)
+            changed = true
+        end if
+    end for
+    if changed then renderRows()
+    startDirtyHomeRequests()
 end sub

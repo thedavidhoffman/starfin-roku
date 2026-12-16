@@ -1,0 +1,464 @@
+import "pkg:/source/Url.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/ui/Remote.bs"
+import "pkg:/source/ui/AppMessage.bs"
+import "pkg:/source/artwork/ArtworkSelection.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.focusable = true
+    m.gallery = { rowGap: 36, viewport: m.top.findNode("viewport"), status: m.top.findNode("status"), columns: [], column: 0, row: 0 }
+end sub
+
+'-------------------------------------------------------------------------------
+' renderArtwork
+'-------------------------------------------------------------------------------
+sub renderArtwork(response as object, request as object)
+    ownsFocus = m.top.hasFocus() or m.top.isInFocusChain()
+    if ownsFocus then m.top.setFocus(true)
+    m.gallery.request = request
+    m.gallery.editable = {}
+    landscapeEditable = request.itemType = MediaItem.Type.Movie or request.itemType = MediaItem.Type.Series
+    m.gallery.singleTile = request.itemType = MediaItem.Type.Season or request.itemType = MediaItem.Type.Episode
+    if m.gallery.singleTile then
+        caption = request.itemType = MediaItem.Type.Season ? "Season poster" : "Episode still"
+        m.gallery.editable[JellyfinImage.Type.Primary] = { caption: caption, label: LCase(caption), installed: false }
+    else if landscapeEditable then
+        m.gallery.editable[JellyfinImage.Type.Primary] = { label: "poster", installed: false }
+        m.gallery.editable[JellyfinImage.Type.Logo] = { label: "title logo", installed: false }
+        m.gallery.editable[JellyfinImage.Type.Thumb] = { label: "thumbnail", installed: false }
+    end if
+    viewport = m.gallery.viewport
+    viewport.visible = true
+    if viewport.getChildCount() > 0 then viewport.removeChildrenIndex(viewport.getChildCount(), 0)
+    m.gallery.columns = []
+    m.gallery.column = 0
+    m.gallery.row = 0
+    m.gallery.status.visible = true
+    if response.ok <> true then
+        m.gallery.status.text = "Unable to load artwork."
+        return
+    end if
+
+    primary = []
+    secondary = []
+    backdrops = []
+    extras = []
+    for each asset in response.images
+        if GetInterface(asset, "ifAssociativeArray") <> invalid and Strings.Trim(asset.ImageType) <> "" then
+            if m.gallery.singleTile and (asset.ImageType <> JellyfinImage.Type.Primary or primary.Count() > 0) then continue for
+            slot = m.gallery.editable[asset.ImageType]
+            if slot <> invalid then
+                slot.installed = true
+            end if
+            if asset.ImageType = JellyfinImage.Type.Primary then
+                primary.Push(asset)
+            else if asset.ImageType = JellyfinImage.Type.Logo then
+                secondary.Unshift(asset)
+            else if asset.ImageType = JellyfinImage.Type.Thumb then
+                secondary.Push(asset)
+            else if asset.ImageType = JellyfinImage.Type.Backdrop then
+                backdrops.Push(asset)
+            else
+                extras.Push(asset)
+            end if
+        end if
+    end for
+    m.gallery.backdrops = backdrops
+    ' The picker starts 36 pixels higher. Match its bottom edge and one-pixel border inset.
+    viewportHeight = (landscapeEditable and backdrops.Count() >= 3) ? 827 : 774
+    viewport.clippingRect = [0, 0, 1536, viewportHeight]
+    if landscapeEditable then
+        m.gallery.editable[JellyfinImage.Type.Backdrop] = { label: "backdrop", installed: backdrops.Count() > 0 }
+    end if
+    m.gallery.images = response.images
+    if m.gallery.editable.DoesExist(JellyfinImage.Type.Primary) and primary.Count() = 0 then
+        if request.itemType = MediaItem.Type.Episode then
+            primary.Push({ ImageType: JellyfinImage.Type.Primary, Width: 441, Height: 249, placeholderUri: ArtworkSelection.ThumbnailPlaceholder })
+        else
+            primary.Push({ ImageType: JellyfinImage.Type.Primary, Width: 252, Height: 378, placeholderUri: ArtworkSelection.PosterPlaceholder })
+        end if
+    end if
+    logo = m.gallery.editable[JellyfinImage.Type.Logo]
+    if logo <> invalid and not logo.installed then
+        secondary.Unshift({ ImageType: JellyfinImage.Type.Logo, Width: 441, Height: 249, placeholderUri: ArtworkSelection.ThumbnailPlaceholder })
+    end if
+    thumbnail = m.gallery.editable[JellyfinImage.Type.Thumb]
+    if thumbnail <> invalid and not thumbnail.installed then
+        secondary.Push({ ImageType: JellyfinImage.Type.Thumb, Width: 441, Height: 249, placeholderUri: ArtworkSelection.ThumbnailPlaceholder })
+    end if
+    secondary.Append(extras)
+    for each assets in [primary, secondary, backdrops]
+        if assets.Count() > 0 then createColumn(assets, request)
+    end for
+    if landscapeEditable then
+        if backdrops.Count() = 0 then createColumn([], request)
+        column = m.gallery.columns[m.gallery.columns.Count() - 1]
+        addButton = column.createChild("PrimaryButton")
+        addButton.id = "addBackdrop"
+        addButton.buttonWidth = 488
+        addButton.text = "Add Backdrop"
+        addButton.focusable = true
+        addButton.observeFieldScoped("buttonSelected", "addBackdrop")
+        addButton.observeFieldScoped("focusedChild", "updateAddFocus")
+        layoutColumn(column)
+        if m.gallery.returnType = JellyfinImage.Type.Backdrop then
+            m.gallery.column = m.gallery.columns.Count() - 1
+            m.gallery.row = backdrops.Count()
+            if m.gallery.backdropRow <> invalid and m.gallery.backdropRow >= 0 and backdrops.Count() > 0 then
+                m.gallery.row = m.gallery.backdropRow
+                if m.gallery.row >= backdrops.Count() then m.gallery.row = backdrops.Count() - 1
+            end if
+        end if
+    end if
+    if m.gallery.columns.Count() = 0 then
+        m.gallery.status.text = "No artwork for this item."
+        return
+    end if
+    m.gallery.returnType = invalid
+    m.gallery.status.visible = false
+    updateCompactHeight()
+    if ownsFocus then focusArtwork()
+end sub
+
+'-------------------------------------------------------------------------------
+' createColumn
+'-------------------------------------------------------------------------------
+sub createColumn(assets as object, request as object)
+    column = m.gallery.viewport.createChild("Group")
+    column.translation = [m.gallery.columns.Count() * 524, 0]
+    m.gallery.columns.Push(column)
+    tileTop = 0
+    for each asset in assets
+        tile = column.createChild("ArtworkTile")
+        tile.translation = [0, tileTop]
+        tile.imageType = asset.ImageType
+        if asset.ImageType = m.gallery.returnType then
+            m.gallery.column = m.gallery.columns.Count() - 1
+            m.gallery.row = column.getChildCount() - 1
+        end if
+        tile.caption = getAssetLabel(asset)
+        placeholderHeight = 270
+        if asset.ImageType = JellyfinImage.Type.Primary and request.itemType <> MediaItem.Type.Episode then placeholderHeight = 720
+        sourceWidth = Number.ToFloat(asset.Width)
+        sourceHeight = Number.ToFloat(asset.Height)
+        requestHeight = 1080
+        if sourceWidth > 0 and sourceHeight > 0 then requestHeight = Number.ToInteger(480 * sourceHeight / sourceWidth + 0.999, 1080)
+        imagePath = asset.ImageType
+        if asset.ImageIndex <> invalid then imagePath += "/" + Number.ToInteger(asset.ImageIndex, 0).ToStr()
+        if asset.placeholderUri <> invalid then
+            imageUrl = asset.placeholderUri
+        else
+            imageUrl = Url.BuildImageUrl(request.server, request.itemId, imagePath, Strings.ToString(asset.ImageTag), 480, requestHeight)
+        end if
+        tileHeight = tile.callFunc("configureImage", asset, placeholderHeight, imageUrl)
+        tileTop += tileHeight + m.gallery.rowGap
+        if sourceWidth <= 0 or sourceHeight <= 0 then tile.observeFieldScoped("tileHeight", "onImageHeightChanged")
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' onImageHeightChanged
+'-------------------------------------------------------------------------------
+sub onImageHeightChanged(event as object)
+    column = event.getRoSGNode().getParent()
+    if column = invalid then return
+    layoutColumn(column)
+    updateCompactHeight()
+    if column.isInFocusChain() then focusTile(m.gallery.column, m.gallery.row)
+end sub
+
+'-------------------------------------------------------------------------------
+' updateCompactHeight
+'-------------------------------------------------------------------------------
+sub updateCompactHeight()
+    if not m.gallery.singleTile then return
+    height = 48
+    if m.picker <> invalid then
+        height = 0
+    else if m.gallery.viewport.visible and m.gallery.columns.Count() > 0 then
+        height = m.gallery.columns[0].getChild(0).tileHeight
+        if height > m.gallery.viewport.clippingRect.height then height = m.gallery.viewport.clippingRect.height
+    end if
+    m.top.compactHeight = height
+end sub
+
+'-------------------------------------------------------------------------------
+' layoutColumn
+'-------------------------------------------------------------------------------
+sub layoutColumn(column as object)
+    tileTop = 0
+    for rowIndex = 0 to column.getChildCount() - 1
+        tile = column.getChild(rowIndex)
+        tile.translation = [0, tileTop]
+        if tile.id <> "addBackdrop" then tileTop += tile.tileHeight + m.gallery.rowGap
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' getAssetLabel
+'-------------------------------------------------------------------------------
+function getAssetLabel(asset as object) as string
+    if asset.ImageType = JellyfinImage.Type.Primary then
+        if m.gallery.singleTile then return m.gallery.editable[asset.ImageType].caption
+        return "Poster"
+    end if
+    labels = { Logo: "Title logo", Thumb: "Thumbnail", Disc: "Disc art", BoxRear: "Box rear" }
+    caption = Strings.ToString(labels[asset.ImageType], asset.ImageType)
+    if asset.ImageIndex <> invalid then caption += " " + (Number.ToInteger(asset.ImageIndex, 0) + 1).ToStr()
+    return caption
+end function
+
+'-------------------------------------------------------------------------------
+' focusArtwork
+'-------------------------------------------------------------------------------
+sub focusArtwork()
+    if m.picker <> invalid then
+        m.picker.callFunc("focusPicker")
+    else if m.gallery.columns.Count() = 0 or not m.gallery.viewport.visible then
+        m.top.setFocus(true)
+    else
+        focusTile(m.gallery.column, m.gallery.row)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' focusTile
+'-------------------------------------------------------------------------------
+sub focusTile(columnIndex as integer, rowIndex as integer)
+    column = m.gallery.columns[columnIndex]
+    tile = column.getChild(rowIndex)
+    tile.setFocus(true)
+    if not tile.hasFocus() then return
+    offset = column.translation[1]
+    height = tile.id = "addBackdrop" ? tile.buttonHeight : tile.tileHeight
+    tileBottom = tile.translation[1] + height
+    viewportHeight = m.gallery.viewport.clippingRect.height
+    if m.gallery.backdrops.Count() >= 3 and (tile.id = "addBackdrop" or tile.imageType = JellyfinImage.Type.Backdrop) then
+        offset = -tile.translation[1]
+        if rowIndex > 0 then
+            previousTop = column.getChild(rowIndex - 1).translation[1]
+            if tileBottom - previousTop <= viewportHeight then offset = -previousTop
+        end if
+    else
+        if tileBottom + offset > viewportHeight then offset = viewportHeight - tileBottom
+        if tile.translation[1] + offset < 0 then offset = -tile.translation[1]
+    end if
+    column.translation = [column.translation[0], offset]
+    m.gallery.column = columnIndex
+    m.gallery.row = rowIndex
+end sub
+
+'-------------------------------------------------------------------------------
+' addBackdrop
+'-------------------------------------------------------------------------------
+sub addBackdrop()
+    m.gallery.returnType = JellyfinImage.Type.Backdrop
+    m.gallery.backdropRow = -1
+    openArtworkPicker()
+end sub
+
+'-------------------------------------------------------------------------------
+' updateAddFocus
+'-------------------------------------------------------------------------------
+sub updateAddFocus(event as object)
+    button = event.getRoSGNode()
+    button.hasFocusVisual = button.hasFocus()
+end sub
+
+'-------------------------------------------------------------------------------
+' openArtworkOptions
+'-------------------------------------------------------------------------------
+sub openArtworkOptions()
+    tile = m.gallery.columns[m.gallery.column].getChild(m.gallery.row)
+    model = { title: tile.caption, label: m.gallery.editable[tile.imageType].label, imageType: tile.imageType }
+    if tile.imageType = JellyfinImage.Type.Backdrop then
+        selected = m.gallery.backdrops[m.gallery.row]
+        model.imageIndex = selected.ImageIndex
+        model.imageTag = selected.ImageTag
+        if m.gallery.row > 0 then model.previous = m.gallery.backdrops[m.gallery.row - 1]
+        if m.gallery.row + 1 < m.gallery.backdrops.Count() then model.following = m.gallery.backdrops[m.gallery.row + 1]
+    end if
+    m.top.optionsRequested = model
+end sub
+
+'-------------------------------------------------------------------------------
+' finishArtworkOptions
+'-------------------------------------------------------------------------------
+sub finishArtworkOptions(result as dynamic)
+    if result = invalid or result.restoreFocus <> false then focusArtwork()
+    if result = invalid then return
+    response = result.response
+    mutation = result.mutation
+    if not response.ok then
+        label = m.gallery.editable[m.gallery.returnType].label
+        if response.inventory <> invalid then
+            renderArtwork(response.inventory, m.gallery.request)
+        end if
+        action = mutation.command = ArtworkSelection.Command.Move ? "move" : "remove"
+        AppMessage.Show("Unable to " + action + " " + label + ". " + Strings.ToString(response.errorMessage), "Manage Artwork")
+        return
+    end if
+
+    request = {}
+    request.Append(m.gallery.request)
+    request.imageType = m.gallery.returnType
+    if request.imageType = JellyfinImage.Type.Backdrop then
+        if mutation.command = ArtworkSelection.Command.Move then m.gallery.backdropRow = mutation.newIndex
+        ArtworkSelection.PublishChange(request, response.inventory, false)
+        if response.inventory <> invalid and response.inventory.ok then
+            renderArtwork(response.inventory, m.gallery.request)
+        else
+            m.gallery.viewport.visible = false
+            m.gallery.status.visible = true
+            m.gallery.status.text = "Refreshing artwork..."
+        end if
+        return
+    end if
+    ArtworkSelection.PublishChange(request, invalid, true)
+    remaining = []
+    for each asset in m.gallery.images
+        if GetInterface(asset, "ifAssociativeArray") <> invalid and asset.ImageType <> request.imageType then remaining.Push(asset)
+    end for
+    renderArtwork({ ok: true, images: remaining }, m.gallery.request)
+end sub
+
+'-------------------------------------------------------------------------------
+' deactivate
+'-------------------------------------------------------------------------------
+sub deactivate()
+    stopPicker()
+end sub
+
+'-------------------------------------------------------------------------------
+' openArtworkPicker
+'-------------------------------------------------------------------------------
+sub openArtworkPicker()
+    m.picker = m.top.createChild("ArtworkPicker")
+    m.picker.id = "artworkPicker"
+    m.picker.observeFieldScoped("closed", "onPickerClosed")
+    m.gallery.viewport.visible = false
+    updateCompactHeight()
+    request = {}
+    request.Append(m.gallery.request)
+    request.imageType = m.gallery.returnType
+    m.picker.callFunc("openPicker", request)
+end sub
+
+'-------------------------------------------------------------------------------
+' onPickerClosed
+'-------------------------------------------------------------------------------
+sub onPickerClosed(event as object)
+    if m.picker = invalid or not event.getRoSGNode().isSameNode(m.picker) then return
+    saved = event.getData()
+    inventory = m.picker.savedInventory
+    ownsFocus = m.picker.isInFocusChain() or m.picker.hasFocus()
+    stopPicker()
+    if saved then
+        m.gallery.status.visible = true
+        m.gallery.status.text = "Refreshing artwork…"
+        if ownsFocus then m.top.setFocus(true)
+        if inventory <> invalid and inventory.ok then
+            renderArtwork(inventory, m.gallery.request)
+        else
+            updateCompactHeight()
+            if m.gallery.returnType <> JellyfinImage.Type.Backdrop then m.top.refreshRequested = true
+        end if
+    else
+        m.gallery.viewport.visible = true
+        updateCompactHeight()
+        if ownsFocus then focusArtwork()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' stopPicker
+'-------------------------------------------------------------------------------
+sub stopPicker()
+    if m.picker = invalid then return
+    m.picker.unobserveFieldScoped("closed")
+    m.picker.callFunc("deactivate")
+    m.top.removeChild(m.picker)
+    m.picker = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' scrollTallTile
+'-------------------------------------------------------------------------------
+function scrollTallTile(direction as string) as boolean
+    column = m.gallery.columns[m.gallery.column]
+    tile = column.getChild(m.gallery.row)
+    viewportHeight = m.gallery.viewport.clippingRect.height
+    if tile.id = "addBackdrop" then return false
+    tileHeight = tile.tileHeight
+    if tileHeight <= viewportHeight then return false
+
+    top = tile.translation[1] + column.translation[1]
+    if direction = Remote.Key.Down then
+        remaining = top + tileHeight - viewportHeight
+        if remaining <= 0 then return false
+        distance = remaining
+        if distance > viewportHeight / 2 then distance = viewportHeight / 2
+        column.translation = [column.translation[0], column.translation[1] - distance]
+    else
+        if top >= 0 then return false
+        distance = -top
+        if distance > viewportHeight / 2 then distance = viewportHeight / 2
+        column.translation = [column.translation[0], column.translation[1] + distance]
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if m.picker <> invalid or not m.gallery.viewport.visible or m.gallery.columns.Count() = 0 then return false
+    if key = Remote.Key.Options or key = Remote.Key.OK or key = Remote.Key.Select then
+        tile = m.gallery.columns[m.gallery.column].getChild(m.gallery.row)
+        if tile.id = "addBackdrop" then return false
+        if tile.imageType = JellyfinImage.Type.Backdrop then
+            if key <> Remote.Key.Options then return false
+            m.gallery.backdropRow = m.gallery.row
+        end if
+        slot = m.gallery.editable[tile.imageType]
+        if slot = invalid then return false
+        if key = Remote.Key.Options and not slot.installed then return false
+        m.gallery.returnType = tile.imageType
+        if key = Remote.Key.Options then
+            openArtworkOptions()
+        else
+            openArtworkPicker()
+        end if
+        return true
+    end if
+    if key = Remote.Key.Up or key = Remote.Key.Down then
+        if scrollTallTile(key) then return true
+    end if
+    columnIndex = m.gallery.column
+    rowIndex = m.gallery.row
+    if key = Remote.Key.Up then
+        rowIndex--
+    else if key = Remote.Key.Down then
+        rowIndex++
+    else if key = Remote.Key.Left then
+        columnIndex--
+    else if key = Remote.Key.Right then
+        columnIndex++
+    else
+        return false
+    end if
+    if columnIndex < 0 or columnIndex >= m.gallery.columns.Count() then return true
+    lastRow = m.gallery.columns[columnIndex].getChildCount() - 1
+    if (key = Remote.Key.Left or key = Remote.Key.Right) and lastRow > 0 then
+        if m.gallery.columns[columnIndex].getChild(lastRow).id = "addBackdrop" then lastRow--
+    end if
+    if rowIndex > lastRow then rowIndex = lastRow
+    if rowIndex >= 0 then focusTile(columnIndex, rowIndex)
+    return true
+end function

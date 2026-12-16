@@ -234,6 +234,59 @@ function paeth(left, up, upperLeft) {
 }
 
 const failures = [];
+// A bounding box alone cannot detect a square cutout, an off-center arc, or
+// stretch markers that allow Roku to resize the curved part of the frame.
+for (const [profile, radius, stroke] of [["hd", 12, 2], ["fhd", 18, 3]]) {
+  for (const layer of ["edge", "corners"]) {
+    const asset = `images/artwork/poster-${layer}-${profile}.9.png`;
+    const png = decodePng(path.join(root, asset));
+    const side = 2 * radius + 3;
+    const middle = radius + 1;
+    const inset = layer === "edge" ? stroke : 0;
+    const alpha = (x, y) => png.getAlpha(x + 1, y + 1);
+    if (png.width !== side + 2 || png.height !== side + 2) {
+      failures.push(`${asset}: unexpected nine-patch dimensions`);
+      continue;
+    }
+    for (let i = 0; i < side; i++) {
+      const guide = i >= radius && i < radius + 3 ? 255 : 0;
+      if (png.getAlpha(i + 1, 0) !== guide || png.getAlpha(0, i + 1) !== guide) {
+        failures.push(`${asset}: stretch guide crosses a fixed corner or omits the center`);
+        break;
+      }
+    }
+    for (let y = 0; y <= radius; y++) {
+      if (alpha(middle, y) !== (y < inset ? 255 : 0)) failures.push(`${asset}: incorrect top edge at ${y}`);
+      for (let x = 0; x <= radius; x++) {
+        const coverage = alpha(x, y);
+        const distance = Math.hypot(Math.max(0, radius - x - 0.5), Math.max(0, radius - y - 0.5));
+        const fromArc = distance - (radius - inset);
+        if ((fromArc > 0.71 && coverage !== 255) || (fromArc < -0.71 && coverage !== 0) ||
+            coverage !== alpha(side - 1 - x, y) || coverage !== alpha(x, side - 1 - y) ||
+            coverage !== alpha(side - 1 - x, side - 1 - y)) {
+          failures.push(`${asset}: corner coverage mismatch at ${x},${y}`);
+        }
+      }
+    }
+    const diagonal = Math.floor(radius - (radius - inset) / Math.SQRT2);
+    if ([0, 255].includes(alpha(diagonal, diagonal))) failures.push(`${asset}: missing antialiasing on the diagonal`);
+  }
+}
+
+// Library focus bitmaps use a 1080p layout canvas in both profiles.
+for (const [profile, scale, libraryStroke] of [["fhd", 1, 9], ["hd", 2 / 3, 11]]) {
+  for (const kind of ["tile", "choice"]) {
+    const asset = `images/artwork/${kind}-focus-${profile}.9.png`;
+    const png = decodePng(path.join(root, asset));
+    const center = Math.floor(png.width / 2);
+    let thickness = 0;
+    for (let y = 1; y < center; y++) thickness += png.getAlpha(center, y) / 255;
+    if (Math.abs(thickness - libraryStroke * scale) > 0.1) {
+      failures.push(`${asset}: straight edge differs from library focus stroke`);
+    }
+  }
+}
+
 const focusAssetNames = new Set();
 
 for (const definition of focusGeometry) {

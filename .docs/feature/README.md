@@ -71,6 +71,7 @@ individual Starfin features.
 - [Video Media Information](video-media-information.md)
 - [Media Options](media-options.md)
 - [Media Actions](media-actions.md)
+- [Artwork overview](artwork.md)
 - [Automatic Subtitles](automatic-subtitles.md)
 - [Jellyfin Account Subtitle Settings](account-subtitle-settings.md)
 - [Video Playback Lifecycle](video-playback-lifecycle.md)

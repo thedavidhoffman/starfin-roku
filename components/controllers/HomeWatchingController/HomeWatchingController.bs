@@ -1,3 +1,5 @@
+import "pkg:/source/EventBus.bs"
+import "pkg:/source/media-presentation/ItemImage.bs"
 import "pkg:/components/controllers/HomeWatchingController/HomeDismissalActivity.bs"
 import "pkg:/components/controllers/HomeWatchingController/HomeDismissalPreferences.bs"
 import "pkg:/source/api/ApiPayload.bs"
@@ -20,6 +22,7 @@ const combinedWatchingTitle = "Continue Watching & Next Up"
 sub init()
     m.log = new Logger("HomeWatchingController", m.global.logService)
     resetSession(invalid)
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onArtworkChanged")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -415,3 +418,22 @@ function sameWatchingItems(previous as object, current as object) as boolean
     end for
     return true
 end function
+
+'-------------------------------------------------------------------------------
+' onArtworkChanged
+'-------------------------------------------------------------------------------
+sub onArtworkChanged(event as object)
+    change = event.getData()
+    if not ItemImage.MatchesSession(change, m.state.request) then return
+    m.state.sync.revision++
+    for each section in m.state.pending
+        requireWatchingSection(section)
+    end for
+    changed = false
+    for each section in m.state.items
+        for each item in m.state.items[section]
+            if ItemImage.ApplyArtworkChange(item, change) then changed = true
+        end for
+    end for
+    if changed then refreshWatchingRows()
+end sub

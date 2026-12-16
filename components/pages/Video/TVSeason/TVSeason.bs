@@ -83,6 +83,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onArtworkChanged")
     EventBus.Subscribe(Events.Media.ItemChanged, "onMediaItemChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     m.episodeCountRefresh.observeField("response", "onEpisodeCountsRefreshed")
@@ -128,4 +129,30 @@ sub applyPublishedItemChange(change as object, removal as boolean)
     else if MediaState.ContainsItem(m.pageState.episodes, change.itemId) or m.top.loadRequest.seasonId = change.itemId then
         applyMediaStateChange(change)
     end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onArtworkChanged
+'-------------------------------------------------------------------------------
+sub onArtworkChanged(event as object)
+    change = event.getData()
+    if not ItemImage.MatchesSession(change, m.pageState.request) then return
+    request = m.pageState.request
+    changed = SeriesIdentity.ApplyArtworkChange(request.series, change)
+    if ItemImage.ApplyArtworkChange(m.pageState.season, change) then changed = true
+    for each season in m.pageState.seasons
+        ItemImage.ApplyArtworkChange(season, change)
+    end for
+    for each episode in m.pageState.episodes
+        if ItemImage.ApplyArtworkChange(episode, change) then changed = true
+    end for
+    load = m.pageState.detailsLoad
+    if load.active <> invalid and load.pending = invalid and (changed or change.seasonId = request.seasonId or (request.allEpisodes = true and change.seriesId = request.seriesId)) then
+        LatestRequestLifecycle.Queue(load, request)
+    end if
+    if not changed then return
+    focused = getFocusedItemNode()
+    renderSeason(m.pageState.season)
+    renderEpisodes(m.pageState.episodes)
+    if focused <> invalid then restoreItemFocus(Strings.ToString(focused.itemId), Strings.ToString(focused.itemType))
 end sub

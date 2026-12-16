@@ -569,6 +569,121 @@ namespace tests
             m.assertInvalid(dialog.mediaActionSelected)
         end function
 
+        @describe("artwork overview")
+
+        @it("ignores a header artwork change for a previous account generation")
+        function _()
+            m.top.item = m.createMovie()
+            m.top.session = { server: "http://server", userId: "user" }
+            m.top.sessionGeneration = 4
+            m.top.itemImageUrl = "http://server/Items/movie-1/Images/Primary?tag=current"
+            m.top.callFunc("openMediaActions")
+
+            EventBus.Publish(Events.Media.ArtworkChanged, { server: "http://server", userId: "user", sessionGeneration: 3, itemId: "movie-1", imageType: "Primary", imageTag: "obsolete" })
+
+            m.assertEqual(m.top.findNode("titleArtwork").uri, "http://server/Items/movie-1/Images/Primary?tag=current")
+        end function
+
+        @it("shows the installed season poster and restores its series fallback on removal")
+        function _()
+            fallback = "http://server/Items/series/Images/Primary?tag=series-poster"
+            m.top.session = { server: "http://server", userId: "user" }
+            m.top.sessionGeneration = 4
+            m.top.item = { Id: "season", Name: "Season 1", Type: "Season" }
+            m.top.itemImageUrl = fallback
+            m.top.seasonPosterFallbackUrl = fallback
+            m.top.callFunc("openMediaActions")
+            change = { server: "http://server", userId: "user", sessionGeneration: 4, itemId: "season", imageType: "Primary", imageTag: "installed" }
+
+            EventBus.Publish(Events.Media.ArtworkChanged, change)
+            m.assertTrue(Instr(1, m.top.findNode("titleArtwork").uri, "/Items/season/Images/Primary?tag=installed") > 0)
+
+            change.removed = true
+            EventBus.Publish(Events.Media.ArtworkChanged, change)
+            m.assertEqual(m.top.findNode("titleArtwork").uri, fallback)
+        end function
+
+        @it("shows a framed landscape icon on the Manage Artwork row")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.isAdministrator = true
+            dialog.item = { Id: "season", Type: "Season" }
+            dialog.callFunc("openMediaActions")
+
+            row = dialog.callFunc("getContentComponent").findNode("actionCard-1")
+            m.assertEqual(row.findNode("actionIcon").uri, "pkg:/images/media-actions/manage-artwork.png")
+        end function
+
+        @it("offers Manage Artwork for an administrator on a movie")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.isAdministrator = true
+            dialog.item = { Id: "item", Type: "Movie" }
+            dialog.callFunc("openMediaActions")
+
+            m.global.openMediaArtwork = invalid
+            dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+
+            m.assertEqual(m.global.openMediaArtwork, { itemId: "item", sessionGeneration: 0 })
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("offers Manage Artwork for an administrator on a series")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.isAdministrator = true
+            dialog.item = { Id: "item", Type: "Series" }
+            dialog.callFunc("openMediaActions")
+
+            m.global.openMediaArtwork = invalid
+            dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+
+            m.assertEqual(m.global.openMediaArtwork, { itemId: "item", sessionGeneration: 0 })
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("offers Manage Artwork for an administrator on a season")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.isAdministrator = true
+            dialog.item = { Id: "item", Type: "Season" }
+            dialog.watchedOnly = true
+            dialog.callFunc("openMediaActions")
+
+            m.global.openMediaArtwork = invalid
+            dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+
+            m.assertEqual(m.global.openMediaArtwork, { itemId: "item", sessionGeneration: 0 })
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("offers Manage Artwork for an administrator on an episode")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.isAdministrator = true
+            dialog.item = { Id: "item", Type: "Episode" }
+            dialog.callFunc("openMediaActions")
+
+            m.global.openMediaArtwork = invalid
+            dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+
+            m.assertEqual(m.global.openMediaArtwork, { itemId: "item", sessionGeneration: 0 })
+            m.assertFalse(dialog.closeRequested)
+        end function
+
+        @it("hides artwork management from a nonadministrator")
+        function _()
+            dialog = CreateObject("roSGNode", "MediaActionsDialog")
+            dialog.item = m.createMovie()
+            dialog.callFunc("openMediaActions")
+
+            m.global.openMediaArtwork = invalid
+            dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
+
+            m.assertInvalid(m.global.openMediaArtwork)
+            m.assertEqual(dialog.options.Count(), 2)
+        end function
+
         @describe("deletion permission and confirmation")
 
         @it("hides Delete by default even when the selected item grants permission")

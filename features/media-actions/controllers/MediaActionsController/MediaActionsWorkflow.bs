@@ -1,4 +1,6 @@
 import "pkg:/source/EventBus.bs"
+import "pkg:/source/artwork/ArtworkSelection.bs"
+import "pkg:/source/media-presentation/ItemImage.bs"
 import "pkg:/source/media-actions/MediaActions.bs"
 import "pkg:/source/media-actions/MediaState.bs"
 import "pkg:/source/home-helpers/HomeDismissals.bs"
@@ -17,13 +19,17 @@ sub initFromMainScene(authController as object, overlayHost as object, confirmat
     m.confirmationOverlayHost = confirmationHost
     m.homePage = homePage
     m.confirmationState = { owner: invalid, dialog: invalid }
+    m.backdropRefreshes = {}
     m.deferredDeletionRefreshes = []
     m.log = new Logger("MediaActionsController", m.global.logService)
     overlayHost.callFunc("registerHandler", MediaActions.Overlay.Dialog, m.top)
+    confirmationHost.callFunc("registerHandler", MediaActions.Overlay.Artwork, m.top)
     confirmationHost.callFunc("registerHandler", MediaDeletion.Overlay.Confirmation, m.top)
     authController.observeFieldScoped("sessionGeneration", "onSessionGenerationChanged")
     overlayHost.observeFieldScoped("idle", "refreshDeferredDeletions")
     m.top.observeFieldScoped("actionCompleted", "onMediaActionCompleted")
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onBackdropInventoryChanged")
+    EventBus.Subscribe(Events.Media.OpenArtworkDialog, "onArtworkOpenRequested")
     EventBus.Subscribe(Events.Media.OpenActionsDialog, "onMediaActionsOpenRequested")
 end sub
 
@@ -31,8 +37,11 @@ end sub
 ' onSessionGenerationChanged
 '-------------------------------------------------------------------------------
 sub onSessionGenerationChanged()
+    for each itemId in m.backdropRefreshes.Keys()
+        stopBackdropRefresh(itemId)
+    end for
     m.deferredDeletionRefreshes = []
-    clearDeleteConfirmation()
+    closeMediaActionChildren()
     dialog = m.overlayHost.getChild(0)
     if dialog <> invalid and dialog.subtype() = "MediaActionsDialog" then m.overlayHost.callFunc("closeOverlay")
 end sub
@@ -45,12 +54,36 @@ sub onMediaActionsOpenRequested(event as object)
     if intent = invalid then return
     session = m.authController.callFunc("getActiveSession")
     if session = invalid or intent.item = invalid or Strings.Trim(intent.item.Id) = "" then return
-    request = { id: MediaActions.Overlay.Dialog, componentName: "MediaActionsDialog", openFunction: "openMediaActions", closeField: "closeRequested", eventFields: ["deleteRequested"] }
-    for each field in ["sourcePage", "item", "itemImageUrl", "logoOverlayUrl", "homeDismissalActions", "fitArtwork", "watchedOnly"]
-        if intent[field] <> invalid then request[field] = intent[field]
-    end for
-    request.append(session)
-    request.showDeleteInMediaActions = SettingsStore.LoadGlobal(SettingsStore.Key.ShowDeleteInMediaActions) = SettingsStore.Toggle.On
+    dialogFields = {
+        session: { server: session.server, token: session.token, userId: session.userId }
+        sessionGeneration: session.sessionGeneration
+        isAdministrator: session.isAdministrator = true
+        showDeleteInMediaActions: SettingsStore.LoadGlobal(SettingsStore.Key.ShowDeleteInMediaActions) = SettingsStore.Toggle.On
+        item: intent.item
+        itemImageUrl: Strings.ToString(intent.itemImageUrl)
+        logoOverlayUrl: Strings.ToString(intent.logoOverlayUrl)
+        preferLandscapeArtwork: intent.preferLandscapeArtwork = true
+        seasonPosterFallbackUrl: Strings.ToString(intent.seasonPosterFallbackUrl)
+        fitArtwork: intent.fitArtwork = true
+        watchedOnly: intent.watchedOnly = true
+    }
+    if intent.homeDismissalActions <> invalid then dialogFields.homeDismissalActions = intent.homeDismissalActions
+    request = {
+        id: MediaActions.Overlay.Dialog
+        componentName: "MediaActionsDialog"
+        dialogFields: dialogFields
+        openFunction: "openMediaActions"
+        teardownFunction: "stopPermissionLookup"
+        closeField: "closeRequested"
+        eventFields: ["deleteRequested"]
+        sourcePage: intent.sourcePage
+        item: intent.item
+        homeDismissalActions: intent.homeDismissalActions
+        sessionGeneration: session.sessionGeneration
+        server: session.server
+        token: session.token
+        userId: session.userId
+    }
     m.overlayHost.callFunc("openOverlay", request)
 end sub
 
@@ -58,6 +91,7 @@ end sub
 ' overlayClosed
 '-------------------------------------------------------------------------------
 sub overlayClosed(closed as object)
+    if closed.request.id = MediaActions.Overlay.Artwork then return
     if closed.request.id = MediaDeletion.Overlay.Confirmation then
         owner = m.confirmationState.owner
         m.confirmationState = { owner: invalid, dialog: invalid }
@@ -69,8 +103,17 @@ sub overlayClosed(closed as object)
         end if
         return
     end if
-    clearDeleteConfirmation()
+    closeMediaActionChildren()
     if closed.overlay <> invalid then handleSelection(closed)
+end sub
+
+'-------------------------------------------------------------------------------
+' closeMediaActionChildren
+'-------------------------------------------------------------------------------
+sub closeMediaActionChildren()
+    clearDeleteConfirmation()
+    child = m.confirmationOverlayHost.getChild(0)
+    if child <> invalid and child.subtype() = "ArtworkDialog" then m.confirmationOverlayHost.callFunc("closeOverlay")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -80,6 +123,90 @@ sub clearDeleteConfirmation()
     dialog = m.confirmationState.dialog
     m.confirmationState = { owner: invalid, dialog: invalid }
     if dialog <> invalid and m.confirmationOverlayHost.getChildCount() > 0 and dialog.isSameNode(m.confirmationOverlayHost.getChild(0)) then m.confirmationOverlayHost.callFunc("closeOverlay", false)
+end sub
+
+'-------------------------------------------------------------------------------
+' onBackdropInventoryChanged
+'-------------------------------------------------------------------------------
+sub onBackdropInventoryChanged(event as object)
+    change = event.getData()
+    if change.imageType <> JellyfinImage.Type.Backdrop then return
+    session = m.authController.callFunc("getActiveSession")
+    if not ItemImage.MatchesSession(change, session) then return
+    stopBackdropRefresh(change.itemId)
+    if change.backdropImageTags <> invalid then return
+
+    request = {}
+    request.Append(change)
+    request.token = session.token
+    task = CreateObject("roSGNode", "ArtworkTask")
+    task.request = request
+    dialog = m.confirmationOverlayHost.getChild(0)
+    if dialog <> invalid then
+        if dialog.subtype() <> "ArtworkDialog" then
+            dialog = invalid
+        else if dialog.artworkRequest.itemId <> change.itemId then
+            dialog = invalid
+        end if
+    end if
+    m.backdropRefreshes[change.itemId] = { task: task, dialog: dialog }
+    task.observeFieldScoped("response", "onBackdropInventoryLoaded")
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onBackdropInventoryLoaded
+'-------------------------------------------------------------------------------
+sub onBackdropInventoryLoaded(event as object)
+    task = event.getRoSGNode()
+    request = task.request
+    refresh = m.backdropRefreshes[request.itemId]
+    if refresh = invalid or not refresh.task.isSameNode(task) then return
+    m.backdropRefreshes.Delete(request.itemId)
+    task.unobserveFieldScoped("response")
+    if not ItemImage.MatchesSession(request, m.authController.callFunc("getActiveSession")) then return
+    inventory = event.getData()
+    current = m.confirmationOverlayHost.getChild(0)
+    if refresh.dialog <> invalid and current <> invalid and current.isSameNode(refresh.dialog) then
+        current.callFunc("showInventory", inventory)
+    end if
+    if inventory.ok then ArtworkSelection.PublishChange(request, inventory, false)
+end sub
+
+'-------------------------------------------------------------------------------
+' stopBackdropRefresh
+'-------------------------------------------------------------------------------
+sub stopBackdropRefresh(itemId as string)
+    refresh = m.backdropRefreshes[itemId]
+    if refresh = invalid then return
+    m.backdropRefreshes.Delete(itemId)
+    refresh.task.unobserveFieldScoped("response")
+    refresh.task.control = TaskControl.Command.Stop
+end sub
+
+'-------------------------------------------------------------------------------
+' onArtworkOpenRequested
+'-------------------------------------------------------------------------------
+sub onArtworkOpenRequested(event as object)
+    intent = event.getData()
+    owner = m.overlayHost.getChild(0)
+    if intent = invalid or owner = invalid or owner.subtype() <> "MediaActionsDialog" then return
+    if m.confirmationOverlayHost.getChildCount() > 0 then return
+    session = m.authController.callFunc("getActiveSession")
+    if session = invalid or session.isAdministrator <> true then return
+    if owner.sessionGeneration <> session.sessionGeneration or intent.sessionGeneration <> session.sessionGeneration then return
+    item = owner.item
+    if item = invalid or Strings.Trim(intent.itemId) = "" or intent.itemId <> item.Id then return
+
+    artworkRequest = { itemId: item.Id, itemTitle: item.Name, seriesTitle: item.SeriesName, itemType: item.Type, seriesId: item.SeriesId, seasonId: item.SeasonId, server: session.server, userId: session.userId, token: session.token, sessionGeneration: session.sessionGeneration }
+    m.confirmationOverlayHost.callFunc("openOverlay", {
+        id: MediaActions.Overlay.Artwork
+        componentName: "ArtworkDialog"
+        dialogFields: { artworkRequest: artworkRequest }
+        openFunction: "openArtwork"
+        closeField: "closeRequested"
+        teardownFunction: "stopArtworkLoad"
+    })
 end sub
 
 '-------------------------------------------------------------------------------

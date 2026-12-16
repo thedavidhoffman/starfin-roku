@@ -42,11 +42,13 @@ that truncate at rest and scroll on focus. The first action starts focused.
 Up and Down move through the actions. When a message takes focus, the selected
 row loses its highlight and pauses scrolling. Dismissing the message restores
 focus to that row.
-OK invokes the focused action. Delete opens a confirmation over Media Actions. Other actions close the dialog. Back closes it without taking an
+OK invokes the focused action. Delete opens a confirmation over Media Actions. Manage Artwork also opens above Media Actions. Other actions close the dialog. Back closes it without taking an
 action and returns focus to the originating view.
 
+For administrators, **Manage Artwork** uses a framed landscape icon and opens the [artwork overview](artwork.md) for the selected movie, series, season, or episode. The dialog publishes `Events.Media.OpenArtworkDialog` with the item ID and session generation. The controller matches them to the open dialog, checks current administrator permission, and opens the overview on the confirmation host. Back returns to the same action.
+
 Action availability is based on the selected item and where the dialog was
-opened. Season cards and watched-only callers offer the watched action and can also offer Delete.
+opened. Season cards and watched-only callers offer the watched action and can also offer Manage Artwork and Delete.
 Home watching cards can also expose the actions described in
 [Hide Media from Home Watching Shelves](home-dismissals.md).
 
@@ -58,8 +60,8 @@ Delete uses DialogDangerOptionButton with the same resting appearance and a
 solid red highlight with a white icon and label when focused.
 Each launcher publishes the selected item metadata, artwork, source page, and offered options
 in `Events.Media.OpenActionsDialog`. MediaActionsController receives the event,
-reads the active session from AuthController, and passes the private dialog request
-to the primary OverlayHost. It checks that session again when the user
+reads the active session from AuthController, and supplies the primary OverlayHost
+with the dialog fields and the permission lookup cleanup hook. It checks that session again when the user
 chooses an action. OverlayHost restores the control that held focus before opening.
 
 ## Delete from server
@@ -92,7 +94,7 @@ action and retains it in an array until it responds or reaches its 65-second
 deadline. Results are matched to the originating task. A late response after a
 deadline has no effect. MediaActionsController checks the session before publishing item
 changes. If the viewer has returned to the same server and account, a completed
-delete still refreshes their data. Pages subscribe to `Events.Media.ItemChanged` and handle changes for their server and user.
+delete still refreshes their data. Artwork edits publish `Events.Media.ArtworkChanged`. For media state and deletion, pages subscribe to `Events.Media.ItemChanged` and handle changes for their server and user.
 A rejected Live TV channel favorite publishes the fingerprint of the operation's
 token through the auth event bus. The operation still completes and releases
 the pending favorite. AuthController owns the sign-in decision.

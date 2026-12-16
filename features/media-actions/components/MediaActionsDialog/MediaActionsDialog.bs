@@ -1,10 +1,12 @@
 import "pkg:/source/media-actions/MediaActions.bs"
+import "pkg:/source/media-presentation/ItemImage.bs"
 import "pkg:/source/ui/AppMessage.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/media-actions/MediaDeletion.bs"
 import "pkg:/source/media-actions/WatchedAction.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Format.bs"
+import "pkg:/source/MediaItem.bs"
 import "pkg:/source/media-presentation/MediaCardContent.bs"
 import "pkg:/source/media-presentation/MediaMetadataFormatting.bs"
 import "pkg:/source/home-helpers/HomeDismissals.bs"
@@ -53,6 +55,8 @@ sub presentMediaActions()
     m.top.contentComponentName = "MediaActionsContent"
 
     content = m.top.callFunc("getContentComponent")
+    EventBus.Unsubscribe(Events.Media.ArtworkChanged)
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onHeaderArtworkChanged")
     content.unobserveField("actionSelected")
     renderOptions()
     content.observeField("actionSelected", "onMediaActionSelected")
@@ -62,14 +66,71 @@ sub presentMediaActions()
 end sub
 
 '-------------------------------------------------------------------------------
+' onHeaderArtworkChanged
+'-------------------------------------------------------------------------------
+sub onHeaderArtworkChanged(event as object)
+    change = event.getData()
+    if not ItemImage.MatchesSession(change, m.top.session) then return
+    if change.sessionGeneration <> m.top.sessionGeneration or change.itemId <> m.top.item.Id then return
+    endpoint = Url.NormalizeServer(change.server) + "/Items/" + change.itemId + "/Images/" + change.imageType
+    imageUrl = m.top.itemImageUrl
+    item = m.top.item
+    if not ItemImage.ApplyArtworkChange(item, change) then return
+    m.top.item = item
+    if m.top.preferLandscapeArtwork and (item.Type = MediaItem.Type.Movie or item.Type = MediaItem.Type.Series) then
+        imageUrl = ItemImage.GetThumbnailUrl(change.server, item, 512, 288)
+    else if item.Type = MediaItem.Type.Season and change.imageType = JellyfinImage.Type.Primary and m.top.seasonPosterFallbackUrl <> "" then
+        imageUrl = ItemImage.GetSeasonPosterUrl(change.server, item, m.top.seasonPosterFallbackUrl, 400, 603)
+    else if (imageUrl = "" or Left(imageUrl, 5) = "pkg:/") and change.imageType = JellyfinImage.Type.Primary and change.removed <> true then
+        imageUrl = Url.BuildImageUrl(change.server, change.itemId, change.imageType, change.imageTag, 512, 288)
+    else
+        imageUrl = updatedHeaderUrl(imageUrl, endpoint, change)
+    end if
+    logoUrl = updatedHeaderUrl(m.top.logoOverlayUrl, endpoint, change)
+    if imageUrl = "" and change.removed = true and m.top.itemImageUrl <> "" then
+        imageUrl = (item.Type = MediaItem.Type.Episode) ? "pkg:/images/media-card/thumbnail-placeholder-441x249.png" : "pkg:/images/media-card/poster-placeholder-252x378.png"
+    end if
+    if imageUrl = m.top.itemImageUrl and logoUrl = m.top.logoOverlayUrl then return
+    m.top.itemImageUrl = imageUrl
+    m.top.logoOverlayUrl = logoUrl
+    content = m.top.callFunc("getContentComponent")
+    dimensions = content.callFunc("refreshHeader", imageUrl, logoUrl)
+    m.top.callFunc("fitContentHeight", dimensions.height)
+end sub
+
+'-------------------------------------------------------------------------------
+' updatedHeaderUrl
+'-------------------------------------------------------------------------------
+function updatedHeaderUrl(imageUrl as string, endpoint as string, change as object) as string
+    if imageUrl = "" then return ""
+    parts = imageUrl.Split("?")
+    if parts[0] <> endpoint and parts[0] <> endpoint + "/0" then return imageUrl
+    if change.removed = true then return ""
+    parameters = ["tag=" + change.imageTag]
+    if parts.Count() > 1 then
+        for each parameter in parts[1].Split("&")
+            if parameter <> "" and Left(LCase(parameter), 4) <> "tag=" then parameters.Push(parameter)
+        end for
+    end if
+    return parts[0] + "?" + parameters.Join("&")
+end function
+
+'-------------------------------------------------------------------------------
 ' renderOptions
 '-------------------------------------------------------------------------------
 sub renderOptions()
     options = getMediaActionOptions()
+    if m.top.isAdministrator and m.top.item <> invalid then
+        itemType = m.top.item.Type
+        if itemType = MediaItem.Type.Movie or itemType = MediaItem.Type.Series or itemType = MediaItem.Type.Season or itemType = MediaItem.Type.Episode then
+            options.Push({ key: MediaActions.NavigationAction.Artwork, label: "Manage Artwork", icon: "pkg:/images/media-actions/manage-artwork.png" })
+        end if
+    end if
     if m.deletion.allowed then options.Push({ key: MediaDeletion.Command.Delete, label: "Delete", icon: "pkg:/images/media-actions/delete.png" })
     m.top.options = options
     content = m.top.callFunc("getContentComponent")
     maxPanelHeight = 1056
+
     dimensions = content.callFunc("configureActions", {
         title: m.top.title
         detail: getMediaDetail()
@@ -193,6 +254,10 @@ sub onMediaActionSelected(event as object)
     itemId = Strings.ToString(m.top.item.Id)
     if itemId = "" or isSupportedAction(action) <> true then return
 
+    if action = MediaActions.NavigationAction.Artwork then
+        EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: m.top.item.Id, sessionGeneration: m.top.sessionGeneration })
+        return
+    end if
     if action = MediaDeletion.Command.Delete then
         if m.deletion.confirming then return
         m.deletion.confirming = true
@@ -254,6 +319,7 @@ end sub
 ' onCloseRequested
 '-------------------------------------------------------------------------------
 sub onCloseRequested()
+    EventBus.Unsubscribe(Events.Media.ArtworkChanged)
     stopPermissionLookup()
 end sub
 

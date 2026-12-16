@@ -145,6 +145,7 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
+    EventBus.Subscribe(Events.Media.ArtworkChanged, "onArtworkChanged")
     EventBus.Subscribe(Events.Media.ItemChanged, "onMediaItemChanged")
     m.top.observeField("loadRequest", "onLoadRequestChanged")
     m.episodeCountRefresh.observeField("response", "onEpisodeCountsRefreshed")
@@ -407,4 +408,22 @@ sub applyPublishedItemChange(change as object, removal as boolean)
     else
         m.top.mediaStateChange = change
     end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onArtworkChanged
+'-------------------------------------------------------------------------------
+sub onArtworkChanged(event as object)
+    change = event.getData()
+    if not ItemImage.MatchesSession(change, m.pageState.request) then return
+    for index = 0 to m.pageState.allItems.Count() - 1
+        item = m.pageState.allItems[index]
+        if ItemImage.ApplyArtworkChange(item, change) then
+            if m.pageState.watchRefresh.active then m.pageState.watchRefresh.pending = true
+            node = m.pageState.itemNodeCache[getVideoLibraryItemCacheKey(item, index)]
+            if node = invalid then continue for
+            node.HDPosterUrl = getItemImageUrl(item, m.pageState.imageAspect)
+            node.raw = item
+        end if
+    end for
 end sub

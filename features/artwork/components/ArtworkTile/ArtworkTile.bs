@@ -1,0 +1,98 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/appearance/ResolutionProfile.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.focusable = true
+    m.preview = {
+        upperSlice: m.top.findNode("upperSlice")
+        lowerSlice: m.top.findNode("lowerSlice")
+        lowerImage: m.top.findNode("lowerImage")
+        padding: 0
+        focusRing: m.top.findNode("focusRing")
+        frame: m.top.findNode("frame")
+        matte: m.top.findNode("matte")
+        image: m.top.findNode("assetImage")
+    }
+    m.preview.focusRing.uri = "pkg:/images/artwork/tile-focus-" + ResolutionProfile.GetName() + ".9.png"
+    if ResolutionProfile.IsHd() then
+        m.preview.frame.uri = "pkg:/images/artwork/tile-surface-hd.9.png"
+        m.preview.matte.uri = m.preview.frame.uri
+    end if
+    m.top.observeField("focusedChild", "updateFocusBorder")
+    updateFocusBorder()
+end sub
+
+'-------------------------------------------------------------------------------
+' updateFocusBorder
+'-------------------------------------------------------------------------------
+sub updateFocusBorder()
+    m.preview.focusRing.visible = m.top.hasFocus()
+end sub
+
+'-------------------------------------------------------------------------------
+' configureImage
+'-------------------------------------------------------------------------------
+function configureImage(asset as object, placeholderHeight as integer, imageUrl as string) as float
+    m.preview.padding = asset.ImageType = JellyfinImage.Type.Logo ? 30 : 0
+    sourceWidth = Number.ToFloat(asset.Width)
+    sourceHeight = Number.ToFloat(asset.Height)
+    if sourceWidth > 0 and sourceHeight > 0 then
+        fitImage(sourceWidth, sourceHeight)
+    else
+        ' Reserve the full slot until the decoded bitmap supplies its proportions.
+        fitImage(480, placeholderHeight)
+        m.preview.image.observeFieldScoped("loadStatus", "onBitmapLoaded")
+    end if
+    m.preview.image.uri = imageUrl
+    m.preview.lowerImage.uri = imageUrl
+    return m.top.tileHeight
+end function
+
+'-------------------------------------------------------------------------------
+' onBitmapLoaded
+'-------------------------------------------------------------------------------
+sub onBitmapLoaded()
+    image = m.preview.image
+    if image.loadStatus <> "ready" or image.bitmapWidth <= 0 or image.bitmapHeight <= 0 then return
+    image.unobserveFieldScoped("loadStatus")
+    fitImage(image.bitmapWidth, image.bitmapHeight)
+end sub
+
+'-------------------------------------------------------------------------------
+' fitImage
+'-------------------------------------------------------------------------------
+sub fitImage(sourceWidth as float, sourceHeight as float)
+    padding = m.preview.padding
+    imageWidth = 480 - 2 * padding
+    imageHeight = imageWidth * sourceHeight / sourceWidth
+    surfaceHeight = imageHeight + 2 * padding
+    m.preview.frame.height = surfaceHeight + 8
+    m.preview.focusRing.height = m.preview.frame.height
+    ' Scaling the same nine-patch gives the inset matte a 20px radius inside the 24px outer edge.
+    m.preview.matte.height = surfaceHeight * 24 / 20
+
+    ' Each half shows the same bitmap. Only the straight middle extends as tile height changes.
+    splitY = Number.ToInteger(surfaceHeight / 2)
+    lowerHeight = surfaceHeight - splitY
+    edgeHeight = 20.0
+    if surfaceHeight < 40 then edgeHeight = surfaceHeight / 2
+    maskScale = ResolutionProfile.IsHd() ? 2.0 / 3.0 : 1.0
+    maskSize = [480 * maskScale, edgeHeight * maskScale]
+    m.preview.upperSlice.maskSize = maskSize
+    m.preview.upperSlice.clippingRect = [0, 0, 480, splitY]
+    m.preview.lowerSlice.maskSize = maskSize
+    m.preview.lowerSlice.maskOffset = [0, (lowerHeight - edgeHeight) * maskScale]
+    m.preview.lowerSlice.translation = [0, splitY]
+    m.preview.lowerSlice.clippingRect = [0, 0, 480, lowerHeight]
+    for each poster in [m.preview.image, m.preview.lowerImage]
+        poster.width = imageWidth
+        poster.height = imageHeight
+    end for
+    m.preview.image.translation = [padding, padding]
+    m.preview.lowerImage.translation = [padding, padding - splitY]
+    m.top.tileHeight = 46 + m.preview.frame.height
+end sub
