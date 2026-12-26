@@ -56,7 +56,7 @@ the joined `Name` fields of `AlbumArtists` artist objects, then the strings in
 String entries in `AlbumArtists` remain supported. Initial and appended album
 pages share this rendering path.
 
-`Strings.GetJoinedText` trims and joins values that support `ToStr`, omitting
+`Strings.Join` uses a comma and space to separate artist names. It trims and joins values that support `ToStr`, omitting
 invalid and blank entries. Unsupported entries use empty fallback text through
 `Strings.ToString`, without conversion logging. Artist-object interpretation
 stays in MusicLibrary.

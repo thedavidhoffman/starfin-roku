@@ -16,11 +16,15 @@ associative arrays, and unsupported SceneGraph nodes are not interpreted as text
 Conversion has no logging, registry, or SceneGraph state side effects. Logger
 uses this shared conversion; String does not depend on Logger or Format.
 
-`Join`, `Trim`, `CollapseWhitespace`, `StripHtmlMarkup`, `NaturalCompare`, and
-`GetJoinedText` use the same conversion with empty fallback text. `Join` preserves
-whitespace and array positions, including empty positions; non-array inputs
-retain their empty-result behavior. `GetJoinedText` trims entries and omits empty
-ones, preserving its existing associative-array key iteration. `Trim` removes
+`Strings.Join(values, delimiter = ",")` converts entries to text, trims surrounding
+spaces, and skips empty results before inserting the delimiter. It accepts an
+array, a scalar, or the keys of an associative array. For example,
+`[" First ", "", "Second"]` produces `First,Second` by default or `First, Second`
+with a comma-and-space delimiter. Log uploads use the array's native join to
+preserve the original entries and newline boundaries.
+
+`Trim`, `CollapseWhitespace`, `StripHtmlMarkup`, and `NaturalCompare` use the
+same conversion with empty fallback text. `Trim` removes
 surrounding spaces only. Natural comparison treats unsupported inputs as empty
 text and retains numeric-run ordering.
 
