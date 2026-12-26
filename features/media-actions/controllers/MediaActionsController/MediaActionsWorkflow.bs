@@ -1,3 +1,4 @@
+import "pkg:/source/overlay/Overlay.bs"
 import "pkg:/source/EventBus.bs"
 import "pkg:/source/artwork/ArtworkSelection.bs"
 import "pkg:/source/media-presentation/ItemImage.bs"
@@ -22,9 +23,9 @@ sub initFromMainScene(authController as object, overlayHost as object, confirmat
     m.backdropRefreshes = {}
     m.deferredDeletionRefreshes = []
     m.log = new Logger("MediaActionsController", m.global.logService)
-    overlayHost.callFunc("registerHandler", MediaActions.Overlay.Dialog, m.top)
-    confirmationHost.callFunc("registerHandler", MediaActions.Overlay.Artwork, m.top)
-    confirmationHost.callFunc("registerHandler", MediaDeletion.Overlay.Confirmation, m.top)
+    overlayHost.callFunc("registerHandler", Overlay.MediaActions, m.top)
+    confirmationHost.callFunc("registerHandler", Overlay.ManageArtwork, m.top)
+    confirmationHost.callFunc("registerHandler", Overlay.MediaDeleteConfirmation, m.top)
     authController.observeFieldScoped("sessionGeneration", "onSessionGenerationChanged")
     overlayHost.observeFieldScoped("idle", "refreshDeferredDeletions")
     m.top.observeFieldScoped("actionCompleted", "onMediaActionCompleted")
@@ -88,7 +89,7 @@ sub onMediaActionsOpenRequested(event as object)
     }
     if intent.homeDismissalActions <> invalid then dialogFields.homeDismissalActions = intent.homeDismissalActions
     request = {
-        id: MediaActions.Overlay.Dialog
+        id: Overlay.MediaActions
         componentName: "MediaActionsDialog"
         dialogFields: dialogFields
         openFunction: "openMediaActions"
@@ -110,8 +111,8 @@ end sub
 ' overlayClosed
 '-------------------------------------------------------------------------------
 sub overlayClosed(closed as object)
-    if closed.request.id = MediaActions.Overlay.Artwork then return
-    if closed.request.id = MediaDeletion.Overlay.Confirmation then
+    if closed.request.id = Overlay.ManageArtwork then return
+    if closed.request.id = Overlay.MediaDeleteConfirmation then
         owner = m.confirmationState.owner
         m.confirmationState = { owner: invalid, dialog: invalid }
         if owner = invalid or m.overlayHost.getChildCount() = 0 or not owner.isSameNode(m.overlayHost.getChild(0)) then return
@@ -219,7 +220,7 @@ sub onArtworkOpenRequested(event as object)
 
     artworkRequest = { itemId: item.Id, itemTitle: item.Name, seriesTitle: item.SeriesName, itemType: item.Type, seriesId: item.SeriesId, seasonId: item.SeasonId, server: session.server, userId: session.userId, token: session.token, sessionGeneration: session.sessionGeneration }
     m.confirmationOverlayHost.callFunc("openOverlay", {
-        id: MediaActions.Overlay.Artwork
+        id: Overlay.ManageArtwork
         componentName: "ArtworkDialog"
         dialogFields: { artworkRequest: artworkRequest }
         openFunction: "openArtwork"
@@ -232,9 +233,9 @@ end sub
 ' overlayEventRaised
 '-------------------------------------------------------------------------------
 sub overlayEventRaised(raised as object)
-    if raised.request.id = MediaActions.Overlay.Dialog and raised.field = "deleteRequested" then
+    if raised.request.id = Overlay.MediaActions and raised.field = "deleteRequested" then
         routeMediaDeleteConfirmation(raised.value, raised.request)
-    else if raised.request.id = MediaDeletion.Overlay.Confirmation and raised.field = "confirmed" then
+    else if raised.request.id = Overlay.MediaDeleteConfirmation and raised.field = "confirmed" then
         onDeleteConfirmed(raised)
     end if
 end sub
@@ -244,8 +245,8 @@ end sub
 '-------------------------------------------------------------------------------
 sub handleSelection(closed as object)
     request = closed.request
-    overlay = closed.overlay
-    selection = overlay.mediaActionSelected
+    dialogNode = closed.overlay
+    selection = dialogNode.mediaActionSelected
     session = m.authController.callFunc("getActiveSession")
     if session = invalid or selection = invalid or request.sessionGeneration <> session.sessionGeneration then return
 
@@ -290,7 +291,7 @@ sub routeMediaDeleteConfirmation(request as object, origin as object)
     m.confirmationState.owner = owner
     pendingId = getPendingDeletionId(request)
     m.confirmationState.dialog = m.confirmationOverlayHost.callFunc("openOverlay", {
-        id: MediaDeletion.Overlay.Confirmation
+        id: Overlay.MediaDeleteConfirmation
         componentName: "MediaDeleteConfirmationDialog"
         openFunction: "openConfirmation"
         closeField: "closeRequested"

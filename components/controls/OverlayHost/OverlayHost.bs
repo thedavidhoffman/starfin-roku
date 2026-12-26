@@ -1,14 +1,8 @@
+import "pkg:/source/overlay/Overlay.bs"
 import "pkg:/source/EventBus.bs"
-import "pkg:/source/media-actions/MediaDeletion.bs"
-import "pkg:/source/LiveTvBrowse.bs"
-import "pkg:/source/tv/LiveTvGuideOptions.bs"
-import "pkg:/source/trailers/Trailers.bs"
 import "pkg:/source/playback/NextEpisodePromptSeconds.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Number.bs"
-import "pkg:/source/media-options/MediaOptionsSession.bs"
-import "pkg:/source/home-helpers/HomeVideoPlayback.bs"
-import "pkg:/components/pages/DvdPlayer/Helpers/Contracts.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -33,7 +27,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub onOpenSystemInformation()
     openOverlay({
-        id: "systemInformation"
+        id: Overlay.SystemInformation
         componentName: "SystemInformationDialog"
         openFunction: "openSystemInformation"
         closeField: "closeRequested"
@@ -45,7 +39,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub onOpenApplicationLog()
     request = {
-        id: "logs"
+        id: Overlay.Logs
         componentName: "LogDialog"
         openFunction: "openLogs"
         closeField: "closeRequested"
@@ -107,28 +101,28 @@ function openOverlay(request as dynamic) as dynamic
     componentName = request.componentName
     if componentName = invalid or componentName = "" then return invalid
 
-    overlay = CreateObject("roSGNode", componentName)
-    if overlay = invalid then return invalid
+    dialogNode = CreateObject("roSGNode", componentName)
+    if dialogNode = invalid then return invalid
 
     closeOverlay(true, true)
-    applyOverlayRequestFields(overlay, request)
+    applyOverlayRequestFields(dialogNode, request)
 
     for each closeField in getCloseFields(request)
-        if closeField <> invalid and closeField <> "" then overlay.observeFieldScoped(closeField, "onOverlayClosed")
+        if closeField <> invalid and closeField <> "" then dialogNode.observeFieldScoped(closeField, "onOverlayClosed")
     end for
     for each eventField in getEventFields(request)
-        if eventField <> invalid and eventField <> "" then overlay.observeFieldScoped(eventField, "onOverlayEventRaised")
+        if eventField <> invalid and eventField <> "" then dialogNode.observeFieldScoped(eventField, "onOverlayEventRaised")
     end for
 
     if request.id <> invalid and m.handlers[request.id] <> invalid then m.returnFocus = captureReturnFocus()
-    m.top.appendChild(overlay)
-    m.activeOverlay = overlay
+    m.top.appendChild(dialogNode)
+    m.activeOverlay = dialogNode
     m.activeRequest = request
 
     openFunction = request.openFunction
-    if openFunction <> invalid and openFunction <> "" then overlay.callFunc(openFunction)
+    if openFunction <> invalid and openFunction <> "" then dialogNode.callFunc(openFunction)
 
-    return overlay
+    return dialogNode
 end function
 
 '-------------------------------------------------------------------------------
@@ -145,134 +139,134 @@ end sub
 '-------------------------------------------------------------------------------
 ' applyOverlayRequestFields
 '-------------------------------------------------------------------------------
-sub applyOverlayRequestFields(overlay as object, request as object)
-    if request.dialogFields <> invalid then overlay.setFields(request.dialogFields)
+sub applyOverlayRequestFields(dialogNode as object, request as object)
+    if request.dialogFields <> invalid then dialogNode.setFields(request.dialogFields)
     requestId = Strings.ToString(request.id)
-    if requestId = LiveTvBrowse.Overlay.Browse then
-        overlay.activeFilter = Strings.ToString(request.activeFilter)
-        overlay.favoritesFirst = request.favoritesFirst = true
+    if requestId = Overlay.LiveTvBrowse then
+        dialogNode.activeFilter = Strings.ToString(request.activeFilter)
+        dialogNode.favoritesFirst = request.favoritesFirst = true
         return
     end if
-    if requestId = LiveTvBrowse.Overlay.PlaybackExit then
-        overlay.id = requestId
-        overlay.title = Strings.ToString(request.programTitle, "Live TV")
+    if requestId = Overlay.LiveTvPlaybackExit then
+        dialogNode.id = requestId
+        dialogNode.title = Strings.ToString(request.programTitle, "Live TV")
         return
     end if
-    if requestId = LiveTvGuideOptions.Overlay.ProgramActions then
-        overlay.programSummary = request.programSummary
-        overlay.programTitle = request.programTitle
-        overlay.recordingAction = request.recordingAction
-        overlay.channelFavorite = request.channelFavorite = true
+    if requestId = Overlay.LiveTvProgramActions then
+        dialogNode.programSummary = request.programSummary
+        dialogNode.programTitle = request.programTitle
+        dialogNode.recordingAction = request.recordingAction
+        dialogNode.channelFavorite = request.channelFavorite = true
         return
     end if
-    if requestId = DvdMenu.Overlay.Filters then
-        overlay.model = request.model
+    if requestId = Overlay.DvdFilters then
+        dialogNode.model = request.model
         return
     end if
-    if requestId = DvdMenu.Overlay.Resume then
-        overlay.resumeUnavailable = request.resumeUnavailable
+    if requestId = Overlay.DvdResume then
+        dialogNode.resumeUnavailable = request.resumeUnavailable
         return
     end if
-    if requestId = DvdMenu.Overlay.Browse then
-        overlay.selectedSortKey = request.selectedSortKey
-        overlay.sortOptions = request.sortOptions
+    if requestId = Overlay.DvdBrowse then
+        dialogNode.selectedSortKey = request.selectedSortKey
+        dialogNode.sortOptions = request.sortOptions
         return
     end if
-    if requestId = DvdMenu.Overlay.Discs then
-        overlay.groupName = request.groupName
-        overlay.discs = request.discs
-        return
-    end if
-
-    if requestId = Trailers.Overlay.Picker then
-        overlay.trailerRequest = request.trailerRequest
+    if requestId = Overlay.DvdDiscPicker then
+        dialogNode.groupName = request.groupName
+        dialogNode.discs = request.discs
         return
     end if
 
-    if requestId = HomeVideoPlayback.Overlay.Playback then
-        overlay.item = request.item
-        overlay.itemImageUrl = Strings.ToString(request.itemImageUrl)
+    if requestId = Overlay.Trailers then
+        dialogNode.trailerRequest = request.trailerRequest
         return
     end if
 
-    if requestId = "serverDiscovery" then
-        overlay.currentAddress = Strings.ToString(request.currentAddress)
+    if requestId = Overlay.HomeVideoPlayback then
+        dialogNode.item = request.item
+        dialogNode.itemImageUrl = Strings.ToString(request.itemImageUrl)
         return
     end if
 
-    if requestId = "message" then
-        overlay.title = Strings.Trim(request.title)
-        if overlay.title = "" then overlay.title = "Message"
-        overlay.message = request.message
+    if requestId = Overlay.ServerDiscovery then
+        dialogNode.currentAddress = Strings.ToString(request.currentAddress)
         return
     end if
 
-    if requestId = NextEpisodePromptSeconds.Overlay.Picker then
-        overlay.value = NextEpisodePromptSeconds.Normalize(request.value)
+    if requestId = Overlay.Message then
+        dialogNode.title = Strings.Trim(request.title)
+        if dialogNode.title = "" then dialogNode.title = "Message"
+        dialogNode.message = request.message
         return
     end if
 
-    if requestId = "settingsSaveFailure" then
-        overlay.message = request.message
+    if requestId = Overlay.NextEpisodePromptPicker then
+        dialogNode.value = NextEpisodePromptSeconds.Normalize(request.value)
         return
     end if
 
-    if requestId = "settings" then
-        overlay.accountKey = Strings.ToString(request.accountKey)
-        overlay.server = Strings.ToString(request.server)
-        overlay.token = Strings.ToString(request.token)
-        overlay.userId = Strings.ToString(request.userId)
+    if requestId = Overlay.SettingsSaveFailure then
+        dialogNode.message = request.message
         return
     end if
 
-    if requestId = "accountPicker" then
-        overlay.accounts = request.accounts
-        overlay.initialFocusAccountKey = Strings.ToString(request.initialFocusAccountKey)
+    if requestId = Overlay.Settings then
+        dialogNode.accountKey = Strings.ToString(request.accountKey)
+        dialogNode.server = Strings.ToString(request.server)
+        dialogNode.token = Strings.ToString(request.token)
+        dialogNode.userId = Strings.ToString(request.userId)
         return
     end if
 
-    if requestId = "logs" then
-        overlay.server = Strings.ToString(request.server)
-        overlay.token = Strings.ToString(request.token)
-        overlay.userId = Strings.ToString(request.userId)
+    if requestId = Overlay.AccountPicker then
+        dialogNode.accounts = request.accounts
+        dialogNode.initialFocusAccountKey = Strings.ToString(request.initialFocusAccountKey)
         return
     end if
 
-    if requestId = "sort" then
-        overlay.selectedSortKey = request.selectedSortKey
-        if request.sortOptions <> invalid then overlay.sortOptions = request.sortOptions
+    if requestId = Overlay.Logs then
+        dialogNode.server = Strings.ToString(request.server)
+        dialogNode.token = Strings.ToString(request.token)
+        dialogNode.userId = Strings.ToString(request.userId)
         return
     end if
 
-    if requestId = "personOverview" then
-        overlay.personName = request.personName
-        overlay.overviewText = request.overviewText
+    if requestId = Overlay.Sort then
+        dialogNode.selectedSortKey = request.selectedSortKey
+        if request.sortOptions <> invalid then dialogNode.sortOptions = request.sortOptions
         return
     end if
 
-    if requestId = "description" then
-        overlay.title = request.title
-        overlay.text = request.text
+    if requestId = Overlay.PersonOverview then
+        dialogNode.personName = request.personName
+        dialogNode.overviewText = request.overviewText
         return
     end if
 
-    if requestId = MediaOptionsSession.Overlay.Options then
-        overlay.optionsContext = request.optionsContext
+    if requestId = Overlay.Description then
+        dialogNode.title = request.title
+        dialogNode.text = request.text
         return
     end if
 
-    if requestId = MediaDeletion.Overlay.Confirmation then
-        overlay.item = request.item
-        overlay.operationId = Number.ToInteger(request.operationId, 0)
+    if requestId = Overlay.MediaOptions then
+        dialogNode.optionsContext = request.optionsContext
         return
     end if
 
-    if requestId <> "letterGrid" then return
+    if requestId = Overlay.MediaDeleteConfirmation then
+        dialogNode.item = request.item
+        dialogNode.operationId = Number.ToInteger(request.operationId, 0)
+        return
+    end if
 
-    if request.selectedLetter <> invalid then overlay.activeLetter = Strings.ToString(request.selectedLetter, "ALL")
-    if request.panelX <> invalid then overlay.panelX = request.panelX
-    if request.panelY <> invalid then overlay.panelY = request.panelY
-    if request.statusText <> invalid then overlay.statusText = request.statusText
+    if requestId <> Overlay.LetterGrid then return
+
+    if request.selectedLetter <> invalid then dialogNode.activeLetter = Strings.ToString(request.selectedLetter, "ALL")
+    if request.panelX <> invalid then dialogNode.panelX = request.panelX
+    if request.panelY <> invalid then dialogNode.panelY = request.panelY
+    if request.statusText <> invalid then dialogNode.statusText = request.statusText
 end sub
 
 '-------------------------------------------------------------------------------
@@ -306,7 +300,7 @@ sub closeOverlay(notifyCancellation = true as boolean, replacing = false as bool
     removeActiveOverlay(handler)
     if handler <> invalid then
         handler.callFunc("overlayClosed", { request: cancelledRequest, overlay: invalid, cancelled: true })
-    else if notifyCancellation and cancelledRequest <> invalid and (cancelledRequest.id = MediaOptionsSession.Overlay.Options or cancelledRequest.id = "settings" or cancelledRequest.id = "logs" or cancelledRequest.id = DvdMenu.Overlay.Filters or cancelledRequest.id = LiveTvBrowse.Overlay.Browse or cancelledRequest.id = LiveTvBrowse.Overlay.PlaybackExit or cancelledRequest.id = LiveTvGuideOptions.Overlay.ProgramActions) then
+    else if notifyCancellation and cancelledRequest <> invalid and (cancelledRequest.id = Overlay.MediaOptions or cancelledRequest.id = Overlay.Settings or cancelledRequest.id = Overlay.Logs or cancelledRequest.id = Overlay.DvdFilters or cancelledRequest.id = Overlay.LiveTvBrowse or cancelledRequest.id = Overlay.LiveTvPlaybackExit or cancelledRequest.id = Overlay.LiveTvProgramActions) then
         m.top.closed = { request: cancelledRequest, overlay: invalid, cancelled: true }
     end if
     if not replacing and m.activeOverlay = invalid then m.top.idle = true
@@ -323,14 +317,14 @@ sub removeActiveOverlay(handler as dynamic)
     for each field in getEventFields(m.activeRequest)
         if field <> invalid and field <> "" then m.activeOverlay.unobserveFieldScoped(field)
     end for
-    if m.activeRequest <> invalid and m.activeRequest.id = "serverDiscovery" then
+    if m.activeRequest <> invalid and m.activeRequest.id = Overlay.ServerDiscovery then
         m.activeOverlay.callFunc("cancelDiscovery")
     end if
-    if m.activeRequest <> invalid and m.activeRequest.id = "settings" then m.activeOverlay.callFunc("deactivateAccountSession")
-    if m.activeRequest <> invalid and m.activeRequest.id = "logs" then m.activeOverlay.callFunc("deactivateUpload")
-    if m.activeRequest <> invalid and m.activeRequest.id = MediaOptionsSession.Overlay.Options then m.activeOverlay.callFunc("deactivateVersionSession")
-    if m.activeRequest <> invalid and m.activeRequest.id = Trailers.Overlay.Picker then m.activeOverlay.callFunc("deactivateTrailers")
-    if m.activeRequest <> invalid and m.activeRequest.id = DvdMenu.Overlay.Filters then m.activeOverlay.callFunc("cleanup")
+    if m.activeRequest <> invalid and m.activeRequest.id = Overlay.Settings then m.activeOverlay.callFunc("deactivateAccountSession")
+    if m.activeRequest <> invalid and m.activeRequest.id = Overlay.Logs then m.activeOverlay.callFunc("deactivateUpload")
+    if m.activeRequest <> invalid and m.activeRequest.id = Overlay.MediaOptions then m.activeOverlay.callFunc("deactivateVersionSession")
+    if m.activeRequest <> invalid and m.activeRequest.id = Overlay.Trailers then m.activeOverlay.callFunc("deactivateTrailers")
+    if m.activeRequest <> invalid and m.activeRequest.id = Overlay.DvdFilters then m.activeOverlay.callFunc("cleanup")
     if Strings.Trim(m.activeRequest.teardownFunction) <> "" then m.activeOverlay.callFunc(m.activeRequest.teardownFunction)
     target = m.returnFocus
     m.returnFocus = invalid
@@ -356,13 +350,13 @@ sub onOverlayClosed(event as object)
         if m.activeOverlay = invalid then m.top.idle = true
         return
     end if
-    if closedRequest.id = LiveTvBrowse.Overlay.Browse then
+    if closedRequest.id = Overlay.LiveTvBrowse then
         browseSelection = closedOverlay.browseSelection
         closeOverlay(false)
         m.top.closed = { request: closedRequest, browseSelection: browseSelection }
         return
     end if
-    if closedRequest.id = LiveTvBrowse.Overlay.PlaybackExit or closedRequest.id = LiveTvGuideOptions.Overlay.ProgramActions then
+    if closedRequest.id = Overlay.LiveTvPlaybackExit or closedRequest.id = Overlay.LiveTvProgramActions then
         selectedAction = closedOverlay.selectedAction
         closeOverlay(false)
         m.top.closed = { request: closedRequest, selectedAction: selectedAction }

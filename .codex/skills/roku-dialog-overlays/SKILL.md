@@ -82,11 +82,17 @@ Put repeated controls, lists, grid tiles, focus movement, and OK/select handling
 
 ## Launch Flow
 
-For dialogs that should sit above the header and all page content, the owning page should emit a narrow `assocarray` request field instead of embedding the dialog as a child:
+Declare each new routing ID in the shared enum in `features/overlay/helpers/Overlay.bs`. For example, declare `Example = "example"` and import the enum at the top of the requesting script.
+
+```brightscript
+import "pkg:/source/overlay/Overlay.bs"
+```
+
+When the dialog should appear above the header and page content, have the owning page emit an overlay request.
 
 ```brightscript
 m.top.overlayRequested = {
-    id: "example",
+    id: Overlay.Example,
     componentName: "ExampleDialog",
     openFunction: "openExample",
     closeField: "closeRequested",
@@ -102,7 +108,7 @@ Use `closeFields` when the overlay can close through more than one repeatable ev
 m.overlayHost.callFunc("openOverlay", request)
 ```
 
-When `OverlayHost.closed` fires, route results by `request.id` back to the owning page or active media surface. Keep this routing high-level and event-like.
+When `OverlayHost.closed` fires, compare `request.id` with the same enum member (here, `Overlay.Example`) to route the result back to the owning page or active media surface. Keep this routing high-level and event-like.
 
 ## OverlayHost Contract
 

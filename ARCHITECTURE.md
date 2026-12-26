@@ -154,6 +154,11 @@ leaves the active session in place.
 
 ## Navigation and overlays
 
+The overlay feature owns the shared `Overlay` enum in `features/overlay/helpers/Overlay.bs`.
+Request producers, registered handlers, and close dispatch use its members as routing IDs.
+Feature components own the menu choices and events that lead to those requests.
+See [Overlay routing](.docs/feature/overlay-routing.md).
+
 `MainScene` routes between major surfaces. Feature pages emit narrow event-like
 fields such as selected items, close requests, or overlay requests rather than
 delegating their internal task workflow to the scene.
