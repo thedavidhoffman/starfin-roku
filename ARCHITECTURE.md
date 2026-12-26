@@ -400,14 +400,13 @@ capability-aware effect/Clear availability. No category inventory or flat-catalo
 compatibility lives in the renderer.
 Unchanged presentation is suppressed at the owner and row boundaries; filter
 intent may queue behind progress, with revision/position captured by dispatch. MainScene
-routes close events only. DvdFiltersTask owns authenticated catalog/capability
-requests; DvdPlayer owns their lifetime and session-scoped capability timer.
+routes close events only. DvdFiltersTask owns authenticated filter catalog and detailed capability requests through the Filters endpoint; DvdPlayer owns their lifetime and session-scoped capability timer.
 Startup discovery gates both Playback Filters entry points, with active-effect
 Clear access retained when capability drops. Menu Play/Pause opens the same picker;
 content Play/Pause retains transport behavior. DvdPlayer's presentation helper owns
 the once-per-session five-second menu hint, fade, and teardown; it never takes focus.
 Discovery tracks transport failure separately from capability and retries the failed
-request kind after 5/15/30 seconds using its existing timer and request guard.
+catalog request after 5/15/30 seconds using its existing timer and request guard.
 Successful responses reset transport retries. Capability checking backs off to a
 one-minute cap; picker reopening reuses a successful session catalog, while Options
 explicitly refreshes. Cleanup cancels pending work and deadlines.
@@ -424,13 +423,12 @@ replacement readiness; acknowledgment alone does not clear it. The dialog closes
 on selection, and failures use AppMessage. No filter preference is persisted.
 
 DVD discovery is owned by `DvdDiscovery` under the DVD feature, with an authenticated
-five-second `/Starfin/Dvd/Info` request in `DvdDiscoveryTask` per authenticated
+three-second `/Starbase/Info` request in `DvdDiscoveryTask` per authenticated
 connection, with no automatic retries. A 15-second task watchdog releases missing
 responses; optional discovery and card failures stay within
 the DVD feature. MainScene passes
 new authenticated sessions, resets discovery on logout/login routing, and routes
-the single discovery presentation containing availability, session identity, and
-the opaque home artwork tag to HomePage plus correlated authentication/access events. The feature owns cancellation, response correlation,
+the session-scoped plugin version, independent module flags and DVD artwork tag to consumers plus correlated authentication/access events. The feature owns cancellation, response correlation,
 and session-only discovery state. Its HomeEntry helper composes a local DVDs card
 into My Media without adding it to server library data or Recently Added queries.
 Home owns row visibility and focus; MainScene routes selection and browser return.

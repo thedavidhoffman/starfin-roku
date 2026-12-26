@@ -102,7 +102,7 @@ namespace tests
         function _()
             task = m.top.createChild("DvdFiltersTask")
             m.node.filters.task = task
-            event = m.responseEvent(task, { requestId: m.node.filters.serial, kind: "catalog", ok: false, authExpired: true })
+            event = m.responseEvent(task, { requestId: m.node.filters.serial, ok: false, authExpired: true })
 
             'bs:disable-next-line 1140
             onFiltersResponse(event)
@@ -116,13 +116,13 @@ namespace tests
             task = m.top.createChild("DvdFiltersTask")
             m.node.filters.task = task
             m.node.filters.capability = "available"
-            event = m.responseEvent(task, { requestId: m.node.filters.serial, kind: "catalog", ok: true, status: 200, data: { capabilities: { videoFilters: { state: "available" } } } })
+            event = m.responseEvent(task, { requestId: m.node.filters.serial, ok: true, status: 200, data: { capabilities: { videoFilters: { state: "available" } } } })
 
             'bs:disable-next-line 1140
             onFiltersResponse(event)
 
             m.assertTrue(m.node.filters.discovery.failed)
-            m.assertEqual(m.node.filters.discovery.retryKind, "")
+            m.assertFalse(m.node.filters.discovery.retryPending)
             'bs:disable-next-line 1140
             m.assertFalse(filterEntryVisible())
         end function
@@ -145,7 +145,7 @@ namespace tests
         @describe("expired menu session recovery")
 
         function expiredMenuEvent() as object
-            m.node.session.demo = { id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", manifestPath: "Starfin/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Manifest" }
+            m.node.session.demo = { id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", manifestPath: "Starbase/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Manifest" }
             task = m.top.createChild("DvdSessionTask")
             m.node.native.task = task
             m.node.native.requestId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -181,7 +181,7 @@ namespace tests
             onSessionResponse(event)
             task = m.node.loading.task
             discId = m.node.session.demo.id
-            manifest = { id: discId, session: { startPath: "Starfin/Dvd/Discs/" + discId + "/Sessions" } }
+            manifest = { id: discId, session: { startPath: "Starbase/Dvd/Discs/" + discId + "/Sessions" } }
             loaded = m.responseEvent(task, { requestId: m.node.loading.generation, ok: true, payload: manifest })
 
             'bs:disable-next-line 1140
@@ -340,7 +340,7 @@ namespace tests
         function startupDisc() as object
             return { startupArtwork: {
                 metadataId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", size: [309, 464], columns: 5
-                path: "Starfin/Dvd/Images/Titles/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Poster?tag=artwork"
+                path: "Starbase/Dvd/Images/Titles/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Poster?tag=artwork"
             } }
         end function
 
@@ -352,7 +352,7 @@ namespace tests
             beginStartupArtwork()
 
             m.assertTrue(m.node.startupArtwork.poster <> invalid)
-            m.assertTrue(Instr(1, m.node.startupArtwork.poster.uri, "http://server/jellyfin/Starfin/Dvd/Images/Titles/") = 1)
+            m.assertTrue(Instr(1, m.node.startupArtwork.poster.uri, "http://server/jellyfin/Starbase/Dvd/Images/Titles/") = 1)
             m.assertTrue(Instr(1, m.node.startupArtwork.poster.uri, "?tag=artwork&width=") > 0)
             expectedWidth = "309"
             if ResolutionProfile.IsHd() then expectedWidth = "206"
@@ -425,7 +425,7 @@ namespace tests
             m.node.native.snapshot = { state: "preparingPlayback", revision: 6 }
             m.node.nodes.host.visible = true
             snapshot = { state: "menu", revision: 7, menu: {
-                assetId: "menu", imagePath: "Starfin/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Assets/generation/menu.jpg", aspectRatio: "4:3", sourceWidth: 720, sourceHeight: 480
+                assetId: "menu", imagePath: "Starbase/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Assets/generation/menu.jpg", aspectRatio: "4:3", sourceWidth: 720, sourceHeight: 480
                 selectedButton: 1, buttons: [{ id: 1, x: 100, y: 100, width: 100, height: 40 }]
             } }
             'bs:disable-next-line 1140
@@ -538,7 +538,7 @@ namespace tests
             snapshot = m.pendingMenuSnapshot()
             'bs:disable-next-line 1140
             startPreview()
-            snapshot.menu.imagePath = "Starfin/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Assets/generation/replacement.jpg"
+            snapshot.menu.imagePath = "Starbase/Dvd/Discs/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/Assets/generation/replacement.jpg"
 
             'bs:disable-next-line 1140
             applySnapshot(snapshot)
@@ -1180,6 +1180,32 @@ namespace tests
 
         @describe("filter discovery reuse")
 
+        @it("offers filters from discovery before the catalog is requested")
+        function _()
+            m.node.session.demo = {}
+            m.node.session.videoFiltersAvailable = true
+
+            'bs:disable-next-line 1140
+            beginLoad()
+
+            'bs:disable-next-line 1140
+            m.assertTrue(filterEntryVisible())
+            m.assertInvalid(m.node.filters.task)
+        end function
+
+        @it("keeps filter controls hidden for a disc without filter support")
+        function _()
+            m.node.session.demo = {}
+            m.node.session.videoFiltersAvailable = false
+
+            'bs:disable-next-line 1140
+            beginLoad()
+
+            'bs:disable-next-line 1140
+            m.assertFalse(filterEntryVisible())
+            m.assertInvalid(m.node.filters.task)
+        end function
+
         @it("opens the cached catalog without starting another request")
         function _()
             m.synchronizedMenu()
@@ -1203,7 +1229,12 @@ namespace tests
             m.node.nodes.filterTimer.control = "stop"
             task = m.top.createChild("DvdFiltersTask")
             m.node.filters.task = task
-            event = m.responseEvent(task, { requestId: m.node.filters.serial, kind: "capability", ok: true, status: 200, data: { capabilities: { videoFilters: { state: capability } } } })
+            data = {
+                capabilities: { videoFilters: { state: capability } }
+                noFilter: { id: "none", name: "None" }
+                categories: [{ name: "Color", filters: [] }, { name: "Detail", filters: [] }, { name: "Motion", filters: [] }]
+            }
+            event = m.responseEvent(task, { requestId: m.node.filters.serial, ok: true, status: 200, data: data })
 
             'bs:disable-next-line 1140
             onFiltersResponse(event)

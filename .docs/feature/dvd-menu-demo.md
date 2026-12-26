@@ -1,6 +1,6 @@
 # DVD library and native playback
 
-Home's **My Media** row appends one **DVDs** card after plugin discovery succeeds.
+Home's **My Media** row appends one **DVDs** card when Starbase reports visible DVD content.
 It respects the Libraries-row visibility preference and is independent of the
 account badge. There is no DVD header button or alternate entry when the row is
 hidden. The local card has a stable identity, never enters Jellyfin library or
@@ -22,16 +22,18 @@ and caption lines; horizontal spacing and card geometry follow the shared layout
 ## Plugin discovery and artwork
 
 After login or saved-session restoration, `DvdDiscoveryTask` requests
-`Starfin/Dvd/Info` with a 5,000 ms timeout, preserving the configured server base
+`Starbase/Info` with a 3,000 ms timeout, preserving the configured server base
 path and existing `Authorization: MediaBrowser` authentication. Home does not wait
-for discovery. HTTP 200 with a nonempty string `version` enables the DVD card;
-no exact plugin-version match is required. Discovery confirms availability only,
-not configured libraries or playback readiness. There is no `/Version` fallback.
+for discovery. A successful response supplies the installed Starbase version for Settings.
+Home shows DVDs when `modules.dvd.hasContent` is true. Discovery records
+`modules.enhancedCollections.hasContent` independently, including on servers with
+only saved collection templates. Roku has no template editor. Unknown modules are ignored.
+Two empty modules still report the installed plugin version.
 The task keeps request execution and correlation separate from response
 interpretation; the interpreter maps HTTP outcomes into the discovery result.
 
-`homeImageTag` is opaque: Starfin URL-encodes it into
-`Starfin/Dvd/Images/Home?tag=<encoded-tag>&width=<physical-width>`. Home artwork is
+`modules.dvd.libraryImageTag` is opaque. Starfin URL-encodes it into
+`Starbase/Dvd/Images/Home?tag=<encoded-tag>&width=600`. Home artwork is
 requested directly, with no startup catalog fetch. A missing tag keeps the card
 usable with local placeholder artwork. No random session query, polling, or
 client ETag file cache is used. New tags are picked up on a new authenticated
@@ -57,7 +59,7 @@ resume availability.
 Home and library cards contain artwork without stretching/cropping. The plugin
 serves its embedded default when no custom image is configured. Starfin's local
 placeholder covers loading/failure; the earlier generated concept is not bundled.
-Home and library images request width 441 at 1080p or 294 at 720p. Title posters
+Home artwork requests width 600. Library images request width 441 at 1080p or 294 at 720p. Title posters
 request 252 or 168 respectively. All remote images use the MediaBrowser header.
 Optional authenticated-image support in shared cards replaces recycled Poster
 nodes to isolate credentials and old loads; ordinary card rendering is retained.
@@ -67,14 +69,6 @@ Feature-local validation accepts `Images/Home`, `Images/Libraries/{libraryId}`,
 and `Images/Titles/{metadataId}/Poster`, preserving the supplied `tag` query before
 appending width. The retired `Metadata/{metadataId}/Poster` route is not accepted.
 Library responses replace old results; catalog selection is retained by library ID.
-
-Deployment requires the new `/Info` and unified image routes. The backend handoff
-states package 0.1.40 still has the old discovery contract. No backend build or
-deployment was performed here. Source/diff review only: no test changes, builds,
-automated validation, or device checks. Pending checks cover response ordering,
-hidden My Media, absent tags, custom/default/failed artwork, session changes,
-recycled cells, base paths, both resolutions, empty/multiple/removed libraries,
-poster-route migration, and focus return.
 
 ## Metadata browser (plugin 0.1.29)
 
@@ -612,20 +606,21 @@ If the targeted playback has ended or changed, the intent is rejected locally.
 DvdPlayer's Filters helper owns a session-scoped DvdFilterModel presentation/event
 bridge, catalog requests, capability timer and selection intent. The dialog and
 content only present data and emit intent; MainScene routes opening/closing.
-DvdFiltersTask loads the authenticated Filters catalog on DVD startup or Options
-retry. Picker opening reuses a successfully loaded session catalog immediately;
+The player initially offers filters when `modules.dvd.videoFiltersAvailable` is true.
+DvdFiltersTask loads the authenticated `Starbase/Dvd/Filters` catalog on first
+picker entry or Options retry. Picker opening reuses a successfully loaded session catalog immediately;
 a missing catalog or failed discovery requests a refresh.
 Names, descriptions, category ordering and filter IDs come from the new categories
 and noFilter response. No legacy flat-array parser, hard-coded effect inventory,
 or synthetic None choice remains. The three-category catalog is accepted atomically;
 malformed responses show a retry message without partially replacing existing data.
 Clear requires a loaded noFilter descriptor, but does not require shader capability.
-While capability is checking, Info polls back off through 2, 5, 15, 30 and then
+While capability is checking, Filters polls back off through 2, 5, 15, 30 and then
 60 seconds between responses and subsequent requests. The one-minute cap preserves
 eventual discovery of late server readiness; polling stops once capability resolves.
 An explicit Options retry resets discovery backoff. Opening a cached picker does
 not reset it. Transport failures are recorded separately from the backend capability. Timeout/network and HTTP 5xx failures retry
-the failed request kind after 5, 15 and 30 seconds, then stop automatic retries for
+the catalog request after 5, 15 and 30 seconds, then stop automatic retries for
 that failure sequence. A successful response resets the sequence; authentication
 failures and confirmed unavailable responses do not automatically retry. Entry
 points and effects remain unavailable after a failed request until confirmation
@@ -1033,7 +1028,7 @@ progress remains about 4 POSTs/minute with no heartbeats. These figures
 exclude request latency, controls reopening, retries and commands, and do not count
 HLS playlist/segment traffic. They describe configured cadence, not a device
 measurement. Cached picker opening adds no catalog request. Persistently checking
-filter capability settles at one Info request/minute rather than thirty.
+filter capability settles at one Filters request/minute rather than thirty.
 
 DVD command request logs append the command identifier, for example
 `[POST] .../Commands action=progress`. The optional trailing `logAction` argument

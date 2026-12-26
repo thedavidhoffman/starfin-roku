@@ -1,5 +1,7 @@
 # Settings presentation
 
+The Settings sidebar displays the installed Starbase version supplied by authenticated discovery, including when both modules are empty.
+
 Settings uses a centered 1680px-wide, 968px-high dialog. The category lists and
 vertical divider retain their positions; the right-hand panels start at x=400
 within the dialog content area and contain 1160px-wide glass cards.

@@ -6,7 +6,7 @@ import "pkg:/source/ui/AppMessage.bs"
 ' initFilters
 '-------------------------------------------------------------------------------
 sub initFilters()
-    m.filters = { open: false, busy: false, previousPlaybackId: "", notice: "", model: invalid, task: invalid, serial: 0, categories: [], noFilter: invalid, capability: DvdFilter.Capability.Unavailable, message: "", error: "", loading: false, waitingId: "", selectedId: DvdFilter.None, fromMenu: false, discovery: { failed: false, retries: 0, retryKind: "", checks: 0 } }
+    m.filters = { open: false, busy: false, previousPlaybackId: "", notice: "", model: invalid, task: invalid, serial: 0, categories: [], noFilter: invalid, capability: DvdFilter.Capability.Unavailable, message: "", error: "", loading: false, waitingId: "", selectedId: DvdFilter.None, fromMenu: false, discovery: { failed: false, retries: 0, retryPending: false, checks: 0 } }
     m.nodes.filterTimer.observeField("fire", "pollFilterCapability")
     m.nodes.filterSpinner.observeField("cancelRequested", "closeDvdSession")
 end sub
@@ -57,10 +57,10 @@ end sub
 '-------------------------------------------------------------------------------
 sub refreshFilters()
     if not m.filters.open or m.filters.task <> invalid then return
-    m.filters.discovery = { failed: false, retries: 0, retryKind: "", checks: 0 }
+    m.filters.discovery = { failed: false, retries: 0, retryPending: false, checks: 0 }
     m.filters.error = ""
     m.filters.capability = DvdFilter.Capability.Checking
-    requestFilters(DvdFilter.Request.Catalog)
+    requestFilters()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -68,25 +68,23 @@ end sub
 '-------------------------------------------------------------------------------
 sub pollFilterCapability()
     if not m.loading.active or m.resume.closing then return
-    if m.filters.discovery.retryKind <> "" then
-        requestFilters(m.filters.discovery.retryKind)
-    else if not m.filters.discovery.failed and m.filters.capability = DvdFilter.Capability.Checking then
-        requestFilters(DvdFilter.Request.Capability)
+    if m.filters.discovery.retryPending or (not m.filters.discovery.failed and m.filters.capability = DvdFilter.Capability.Checking) then
+        requestFilters()
     end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' requestFilters
 '-------------------------------------------------------------------------------
-sub requestFilters(kind as string)
+sub requestFilters()
     if not m.loading.active or m.resume.closing or m.filters.task <> invalid then return
     m.nodes.filterTimer.control = TimerControl.Command.Stop
-    m.filters.discovery.retryKind = ""
+    m.filters.discovery.retryPending = false
     m.filters.serial++
     m.filters.loading = true
     task = m.top.createChild("DvdFiltersTask")
     m.filters.task = task
-    task.request = { server: m.session.server, token: m.session.token, requestId: m.filters.serial, kind: kind }
+    task.request = { server: m.session.server, token: m.session.token, requestId: m.filters.serial }
     task.observeField("response", "onFiltersResponse")
     task.control = TaskControl.Command.Run
     publishFilters()
@@ -120,7 +118,7 @@ sub onFiltersResponse(event as object)
     end if
     data = response.data
     loaded = response.ok and type(data) = "roAssociativeArray"
-    if loaded and response.kind = DvdFilter.Request.Catalog then
+    if loaded then
         try
             loaded = readFilterCatalog(data)
         catch error
@@ -130,7 +128,7 @@ sub onFiltersResponse(event as object)
     if loaded then
         m.filters.discovery.failed = false
         m.filters.discovery.retries = 0
-        m.filters.discovery.retryKind = ""
+        m.filters.discovery.retryPending = false
         m.filters.error = ""
         m.filters.capability = DvdFilter.Capability.Unavailable
         m.filters.message = "Video filters are unavailable."
@@ -157,7 +155,7 @@ sub onFiltersResponse(event as object)
         if statusCode = 401 or statusCode = 403 then m.filters.message = "Filter access was denied. Check your server sign-in."
         retryDelays = [5, 15, 30]
         if (statusCode <= 0 or (statusCode >= 500 and statusCode < 600)) and m.filters.discovery.retries < retryDelays.Count() then
-            m.filters.discovery.retryKind = response.kind
+            m.filters.discovery.retryPending = true
             m.nodes.filterTimer.duration = retryDelays[m.filters.discovery.retries]
             m.filters.discovery.retries++
             m.filters.message = "Unable to load filters. Retrying shortly..."
@@ -293,7 +291,7 @@ sub handleFilterResult(response as object)
         if response.errorCode = DvdFilter.Error.StaleRevision or response.errorCode = DvdFilter.Error.StalePlayback then m.filters.error = "Playback changed. Select the filter again to retry."
         if response.errorCode = DvdFilter.Error.Checking or response.errorCode = DvdFilter.Error.Unavailable then
             m.filters.capability = DvdFilter.Capability.Unavailable
-            requestFilters(DvdFilter.Request.Capability)
+            requestFilters()
         end if
         m.filters.notice = m.filters.error
     else if m.native.snapshot <> invalid then

@@ -5,11 +5,13 @@ namespace tests
     class DvdDiscoveryTaskTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
-            m.top.request = { server: "http://server", token: "test-token", userId: "user", requestId: 7 }
+            m.top.request = { server: "http://server/jellyfin/", token: "test-token", userId: "user", requestId: 7 }
             getGlobalAa().dvdDiscoveryReply = invalid
             getGlobalAa().dvdDiscoveryThrow = false
             getGlobalAa().dvdDiscoveryTimeoutMs = 0
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                getGlobalAa().dvdDiscoveryUrl = requestUrl
+                getGlobalAa().dvdDiscoveryHeaders = headers
                 getGlobalAa().dvdDiscoveryTimeoutMs = timeoutMs
                 if getGlobalAa().dvdDiscoveryThrow then throw "Simulated discovery failure"
                 return getGlobalAa().dvdDiscoveryReply
@@ -20,18 +22,22 @@ namespace tests
             getGlobalAa().Delete("dvdDiscoveryReply")
             getGlobalAa().Delete("dvdDiscoveryThrow")
             getGlobalAa().Delete("dvdDiscoveryTimeoutMs")
+            getGlobalAa().Delete("dvdDiscoveryUrl")
+            getGlobalAa().Delete("dvdDiscoveryHeaders")
         end function
 
         @describe("isolated request outcomes")
 
-        @it("uses a five-second network timeout")
+        @it("requests authenticated Starbase discovery beneath the server base with a three-second timeout")
         function _()
             getGlobalAa().dvdDiscoveryReply = { ok: false, status: 404 }
 
             'bs:disable-next-line 1140
             executeRequest()
 
-            m.assertEqual(getGlobalAa().dvdDiscoveryTimeoutMs, 5000)
+            m.assertEqual(getGlobalAa().dvdDiscoveryTimeoutMs, 3000)
+            m.assertEqual(getGlobalAa().dvdDiscoveryUrl, "http://server/jellyfin/Starbase/Info")
+            m.assertTrue(Instr(1, getGlobalAa().dvdDiscoveryHeaders.Authorization, "test-token") > 0)
         end function
 
         @it("treats a missing plugin as absent")
@@ -166,25 +172,39 @@ namespace tests
 
         @it("recognizes a valid plugin version")
         function _()
-            getGlobalAa().dvdDiscoveryReply = { ok: true, status: 200, data: { version: "1.0", homeImageTag: "tag" } }
+            getGlobalAa().dvdDiscoveryReply = { ok: true, status: 200, data: { version: "1.0", modules: { dvd: { hasContent: true, libraryImageTag: "tag", videoFiltersAvailable: true } } } }
 
             'bs:disable-next-line 1140
             executeRequest()
 
             m.assertEqual(m.top.response.discoveryStatus, "available")
-            m.assertEqual(m.top.response.homeImageTag, "tag")
+            m.assertEqual(m.top.response.libraryImageTag, "tag")
+            m.assertTrue(m.top.response.dvdHasContent)
+            m.assertTrue(m.top.response.videoFiltersAvailable)
+        end function
+
+        @it("records saved collection templates independently of DVD content")
+        function _()
+            getGlobalAa().dvdDiscoveryReply = { ok: true, status: 200, data: { version: "1", modules: { enhancedCollections: { hasContent: true }, dvd: { hasContent: false, videoFiltersAvailable: "true" }, futureModule: { hasContent: true } } } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.enhancedCollectionsHasContent)
+            m.assertFalse(m.top.response.dvdHasContent)
+            m.assertFalse(m.top.response.videoFiltersAvailable)
         end function
 
         @it("discovers a plugin without optional artwork")
         function _()
-            getGlobalAa().dvdDiscoveryReply = { ok: true, status: 200, data: { version: " 1.0 " } }
+            getGlobalAa().dvdDiscoveryReply = { ok: true, status: 200, data: { version: " 1.0 ", modules: {} } }
 
             'bs:disable-next-line 1140
             executeRequest()
 
             m.assertTrue(m.top.response.ok)
             m.assertEqual(m.top.response.version, "1.0")
-            m.assertEqual(m.top.response.homeImageTag, "")
+            m.assertEqual(m.top.response.libraryImageTag, "")
             m.assertEqual(m.top.response.requestId, 7)
         end function
 

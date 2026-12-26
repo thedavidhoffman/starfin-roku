@@ -26,7 +26,7 @@ sub executeRequest()
             failure = TaskRequest.ValidateRequest(request, "discover")
             if failure = invalid then
                 headers = JellyfinAuth.BuildTokenHeaders(request.token)
-                response = HttpClient.Request(Url.Resolve(request.server, "Starfin/Dvd/Info"), "GET", invalid, invalid, headers, true, 5000)
+                response = HttpClient.Request(Url.Resolve(request.server, "Starbase/Info"), "GET", invalid, invalid, headers, true, 3000)
             end if
         end if
         result = interpretDiscoveryResponse(response)
@@ -43,7 +43,7 @@ end sub
 ' interpretDiscoveryResponse
 '-------------------------------------------------------------------------------
 function interpretDiscoveryResponse(response as dynamic) as object
-    result = { ok: false, discoveryStatus: DvdDiscovery.Status.TemporaryFailure, version: "", homeImageTag: "", authExpired: false }
+    result = { ok: false, discoveryStatus: DvdDiscovery.Status.TemporaryFailure, version: "", libraryImageTag: "", dvdHasContent: false, enhancedCollectionsHasContent: false, videoFiltersAvailable: false, authExpired: false }
     if type(response) <> "roAssociativeArray" then return result
 
     result.authExpired = response.authExpired = true
@@ -66,9 +66,19 @@ function interpretDiscoveryResponse(response as dynamic) as object
     version = Strings.Trim(data.version)
     if version = "" then return result
 
+    if type(data.modules) <> "roAssociativeArray" then return result
     result.version = version
     result.ok = true
     result.discoveryStatus = DvdDiscovery.Status.Available
-    if type(data.homeImageTag) = "String" or type(data.homeImageTag) = "roString" then result.homeImageTag = data.homeImageTag
+    dvd = data.modules.dvd
+    if type(dvd) = "roAssociativeArray" then
+        if type(dvd.hasContent) = "Boolean" or type(dvd.hasContent) = "roBoolean" then result.dvdHasContent = dvd.hasContent
+        if type(dvd.videoFiltersAvailable) = "Boolean" or type(dvd.videoFiltersAvailable) = "roBoolean" then result.videoFiltersAvailable = dvd.videoFiltersAvailable
+        if type(dvd.libraryImageTag) = "String" or type(dvd.libraryImageTag) = "roString" then result.libraryImageTag = dvd.libraryImageTag
+    end if
+    collections = data.modules.enhancedCollections
+    if type(collections) = "roAssociativeArray" then
+        if type(collections.hasContent) = "Boolean" or type(collections.hasContent) = "roBoolean" then result.enhancedCollectionsHasContent = collections.hasContent
+    end if
     return result
 end function
