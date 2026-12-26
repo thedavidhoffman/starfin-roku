@@ -37,8 +37,9 @@ ignores late results; retries use a fresh task after the previous one finishes.
 The final list row is **Enter server address manually**, separated from discovered
 servers and available after scanning, including empty results or socket failure. It
 opens a Roku keyboard prefilled with the current address. Empty input keeps the
-keyboard open with validation; Save normalizes the address and uses the same
-selection path as discovery. Keyboard Cancel or Back returns to the manual row.
+keyboard open with validation; Save normalizes the address, trying HTTPS first if
+no scheme was entered, and uses the same selection path as discovery. Keyboard
+Cancel or Back returns to the manual row.
 The picker owns that keyboard and closes only its own keyboard during cleanup.
 
 The completed status is **Select a server...**. The list sits 16 pixels below

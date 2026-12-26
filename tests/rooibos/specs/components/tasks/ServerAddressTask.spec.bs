@@ -1,0 +1,97 @@
+namespace tests
+
+    @SGNode("ServerAddressTask")
+    @suite("ServerAddressTask component")
+    class ServerAddressTaskTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.node.top.request = { generation: 3, address: "nas:8920/jellyfin/" }
+            m.node.top.response = invalid
+            m.node.top.cancelRequested = false
+            getGlobalAa().serverAddressReply = { ok: true, data: { Id: "server-1", Version: "10.11.0" } }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+                getGlobalAa().serverAddressRequest = { url: requestUrl, method: method, token: token, body: body, headers: headers, timeoutMs: timeoutMs }
+                return getGlobalAa().serverAddressReply
+            end function)
+        end function
+
+        protected override function afterEach()
+            getGlobalAa().Delete("serverAddressReply")
+            getGlobalAa().Delete("serverAddressRequest")
+        end function
+
+        @describe("HTTPS request")
+
+        @it("asks for public information over HTTPS with a five-second timeout and no credentials")
+        function _()
+            'bs:disable-next-line 1140
+            execute()
+
+            request = getGlobalAa().serverAddressRequest
+            m.assertEqual(request.url, "https://nas:8920/jellyfin/System/Info/Public")
+            m.assertEqual(request.method, "GET")
+            m.assertEqual(request.timeoutMs, 5000)
+            m.assertInvalid(request.token)
+            m.assertInvalid(request.headers)
+            m.assertInvalid(request.body)
+        end function
+
+        @describe("address selection")
+
+        @it("uses HTTPS when a Jellyfin server answers")
+        function _()
+            'bs:disable-next-line 1140
+            execute()
+
+            m.assertEqual(m.node.top.response, { generation: 3, address: "https://nas:8920/jellyfin" })
+        end function
+
+        @it("falls back to HTTP when HTTPS fails")
+        function _()
+            getGlobalAa().serverAddressReply = { ok: false, status: -35 }
+
+            'bs:disable-next-line 1140
+            execute()
+
+            m.assertEqual(m.node.top.response, { generation: 3, address: "http://nas:8920/jellyfin" })
+        end function
+
+        @it("does not respond after cancellation")
+        function _()
+            m.node.top.cancelRequested = true
+
+            'bs:disable-next-line 1140
+            execute()
+
+            m.assertInvalid(m.node.top.response)
+        end function
+
+        @describe("server recognition")
+
+        @it("rejects a failed request even with server details")
+        function _()
+            'bs:disable-next-line 1140
+            m.assertFalse(isJellyfinServer({ ok: false, data: { Id: "server-1", Version: "10.11.0" } }))
+        end function
+
+        @it("rejects a page that is not JSON")
+        function _()
+            'bs:disable-next-line 1140
+            m.assertFalse(isJellyfinServer({ ok: true, data: invalid }))
+        end function
+
+        @it("rejects JSON without a server ID")
+        function _()
+            'bs:disable-next-line 1140
+            m.assertFalse(isJellyfinServer({ ok: true, data: { Version: "2.1" } }))
+        end function
+
+        @it("rejects JSON without a version")
+        function _()
+            'bs:disable-next-line 1140
+            m.assertFalse(isJellyfinServer({ ok: true, data: { Id: "device-1" } }))
+        end function
+
+    end class
+
+end namespace
