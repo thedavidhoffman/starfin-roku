@@ -3,10 +3,19 @@ import "pkg:/source/ui/Remote.bs"
 ' activate
 '-------------------------------------------------------------------------------
 sub activate()
+    if m.pageState.request = invalid and m.top.recordingFolders <> invalid and m.top.loadRequest <> invalid then
+        m.top.setFocus(true)
+        if not m.pageState.awaitingFolders then onLoadRequestChanged()
+        if m.pageState.request = invalid then return
+    end if
     AsyncLifecycle.BeginFromField(m.pageState.lifecycle, m.pageState.request, "libraryId")
     m.pageState.movieLibraryBrowse.active = false
     m.top.thumbnailLayoutActive = m.pageState.isThumbnailLayout
     m.top.setFocus(true)
+    if m.pageState.recordingView.reloadOnActivate = true then
+        startLibraryLoad(m.pageState.request)
+        return
+    end if
     if m.pageState.watchRefresh.active then return
     if m.pageState.watchRefresh.pending and m.pageState.watchRefresh.afterDeletion then
         refreshLoadedLibraryRange()
@@ -32,6 +41,14 @@ end sub
 ' deactivate
 '-------------------------------------------------------------------------------
 sub deactivate()
+    if m.pageState.awaitingFolders then
+        m.top.recordingFolders.unobserveFieldScoped("result")
+        m.pageState.awaitingFolders = false
+    end if
+    if m.pageState.request?.groupRecordings = true and m.pageState.isLoading and m.pageState.committedFilterView = invalid and not m.pageState.watchRefresh.active then
+        m.pageState.recordingView.reloadOnActivate = true
+    end if
+    m.pageState.groupedPages = []
     afterDeletion = m.pageState.watchRefresh.afterDeletion
     cancelWatchStatusRefresh()
     m.pageState.watchRefresh.afterDeletion = afterDeletion
@@ -320,6 +337,10 @@ end function
 ' onKeyEvent
 '-------------------------------------------------------------------------------
 function onKeyEvent(key as string, press as boolean) as boolean
+    if m.pageState.awaitingFolders then
+        if press and key = Remote.Key.Back then m.top.closeRequested = true
+        return true
+    end if
     if press and key = Remote.Key.Play then return playFocusedMedia()
     if press = false then
         return false
@@ -385,6 +406,10 @@ function onKeyEvent(key as string, press as boolean) as boolean
         return true
     end if
     if key = Remote.Key.Back then
+        if m.pageState.recordingView.seriesId <> "" then
+            leaveRecordingSeries(true)
+            return true
+        end if
         if m.pageState.letterGridOpen = true then
             closeLetterGrid(true)
             return true
@@ -418,9 +443,42 @@ function playFocusedMedia() as boolean
     index = Number.ToInteger(m.itemsGrid.itemFocused, -1)
     if index < 0 or index >= m.itemsGrid.content.getChildCount() then return false
     item = m.itemsGrid.content.getChild(index).raw
+    if item.recordedEpisodeCount <> invalid then return true
     selection = RemotePlayback.BuildSelection(item)
     if selection = invalid then return false
     if isPlaylistsView() then return m.top.callFunc("specializationHandleItemSelected", index, item, true)
     m.top.playbackSelected = selection
     return true
 end function
+
+'-------------------------------------------------------------------------------
+' leaveRecordingSeries
+'-------------------------------------------------------------------------------
+sub leaveRecordingSeries(restoreFocus as boolean)
+    view = m.pageState.recordingView
+    seriesId = view.seriesId
+    view.seriesId = ""
+    syncSortControls()
+    if LibraryBrowse.IsGenreActive(m.pageState.activeFilterType) then showGenreFilterRow()
+    if LibraryBrowse.IsDecadeActive(m.pageState.activeFilterType) then showDecadeFilterRow()
+    renderItems(m.pageState.allItems)
+    updateTitleLabel(m.pageState.paging.totalCount)
+    index = view.parentIndex
+    for i = 0 to m.pageState.items.Count() - 1
+        card = m.pageState.items[i]
+        if card.Id = seriesId or card.SeriesId = seriesId then
+            index = i
+            exit for
+        end if
+    end for
+    if index >= m.pageState.items.Count() then index = m.pageState.items.Count() - 1
+    m.pageState.browseTransition.restoreFocusIndex = index
+    if index >= 0 then m.itemsGrid.jumpToItem = index
+    if restoreFocus then
+        if index >= 0 then
+            focusVideoLibraryItem(index)
+        else
+            focusBrowseByButton()
+        end if
+    end if
+end sub

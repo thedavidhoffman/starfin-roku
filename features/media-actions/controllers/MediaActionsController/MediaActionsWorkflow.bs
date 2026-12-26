@@ -28,9 +28,28 @@ sub initFromMainScene(authController as object, overlayHost as object, confirmat
     authController.observeFieldScoped("sessionGeneration", "onSessionGenerationChanged")
     overlayHost.observeFieldScoped("idle", "refreshDeferredDeletions")
     m.top.observeFieldScoped("actionCompleted", "onMediaActionCompleted")
+    EventBus.Subscribe(Events.Media.Favorite, "onFavoriteIntent")
+    EventBus.Subscribe(Events.Media.Unfavorite, "onFavoriteIntent")
     EventBus.Subscribe(Events.Media.ArtworkChanged, "onBackdropInventoryChanged")
     EventBus.Subscribe(Events.Media.OpenArtworkDialog, "onArtworkOpenRequested")
     EventBus.Subscribe(Events.Media.OpenActionsDialog, "onMediaActionsOpenRequested")
+end sub
+
+'-------------------------------------------------------------------------------
+' onFavoriteIntent
+'-------------------------------------------------------------------------------
+sub onFavoriteIntent(event as object)
+    intent = event.getData()
+    if intent = invalid or Strings.Trim(intent.item?.Id) = "" then return
+    session = m.authController.callFunc("getActiveSession")
+    if session = invalid or intent.sessionGeneration <> session.sessionGeneration then return
+    if hasPendingFavorite(session.server, session.userId, intent.item.Id) then return
+    action = (event.getField() = Events.Media.Favorite) ? MediaActions.Favorite.Add : MediaActions.Favorite.Remove
+    executeAction({
+        action: action, itemId: intent.item.Id, item: intent.item
+        server: session.server, token: session.token, userId: session.userId
+        sessionGeneration: session.sessionGeneration
+    })
 end sub
 
 '-------------------------------------------------------------------------------

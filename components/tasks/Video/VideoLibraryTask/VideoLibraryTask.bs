@@ -53,7 +53,10 @@ sub executeRequest()
         sortBy: getSortBy(request)
         sortOrder: getSortOrder(request)
     }
-    if request.collectionType = LibraryBrowse.Mode.Mixed then params.AddReplace("collapseBoxSetItems", false)
+    if request.collectionType = LibraryBrowse.Mode.Mixed then
+        params.AddReplace("collapseBoxSetItems", false)
+        params.AddReplace("excludeLocationTypes", "Virtual")
+    end if
     itemFilter = getItemFilter(request)
     if itemFilter <> "" then params.AddReplace("filters", itemFilter)
     if Strings.ToString(request.genre) <> "" then params.AddReplace("genres", request.genre)
@@ -72,8 +75,8 @@ sub executeRequest()
     if requestMode = "nonAlphabetic" then
         response = loadNonAlphabeticPage(request, params, startIndex, pageSize)
     else
-        if requestMode = "playlist" then
-            playlistParams = {
+        if requestMode = "playlist" or requestMode = LibraryBrowse.Mode.Recordings then
+            pageParams = {
                 userId: Strings.ToString(request.userId)
                 fields: getVideoLibraryFields(request)
                 enableImageTypes: Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb, JellyfinImage.Type.Logo])
@@ -82,7 +85,12 @@ sub executeRequest()
                 limit: pageSize
                 enableTotalRecordCount: true
             }
-            requestUrl = request.server + "/Playlists/" + Strings.ToString(request.libraryId) + "/Items" + Url.BuildQueryString(playlistParams)
+            if requestMode = LibraryBrowse.Mode.Recordings then
+                pageParams.fields = "Overview"
+                requestUrl = request.server + "/LiveTv/Recordings" + Url.BuildQueryString(pageParams)
+            else
+                requestUrl = request.server + "/Playlists/" + Strings.ToString(request.libraryId) + "/Items" + Url.BuildQueryString(pageParams)
+            end if
         else
             requestUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items" + Url.BuildQueryString(params)
         end if
@@ -114,6 +122,7 @@ end sub
 '-------------------------------------------------------------------------------
 function getVideoLibraryRequestMode(request as object, startsWith as string) as string
     collectionType = LCase(Strings.ToString(request.collectionType))
+    if collectionType = LibraryBrowse.Mode.Recordings then return LibraryBrowse.Mode.Recordings
     if startsWith = "#" and collectionType <> LibraryBrowse.Mode.Playlist then return "nonAlphabetic"
     if collectionType = LibraryBrowse.Mode.Playlist then return "playlist"
     return "items"

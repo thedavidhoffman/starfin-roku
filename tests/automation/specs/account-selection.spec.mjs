@@ -89,6 +89,7 @@ describe('Starfin startup account selection and switching', function () {
       fixture.release(id, 'auth');
       fixture.release(id, 'home');
       fixture.release(id, 'timers');
+      fixture.release(id, 'folders');
       fixture.release(id, 'guideChannels');
       fixture.release(id, 'quickConnectAuthentication');
     }
@@ -143,7 +144,7 @@ describe('Starfin startup account selection and switching', function () {
     assert.equal(fixture.requests.some(req => req.path === '/clientlog/document'), false);
   });
 
-  async function openUpcomingLiveTvAiring({ scheduled = false, ...recordingState } = {}) {
+  async function openUpcomingLiveTvAiring({ scheduled = false, series = false, ...recordingState } = {}) {
     const now = Date.now();
     const minute = 60_000;
     const channel = { Id: 'fixture-channel', Name: 'Fixture Channel', Number: '1', Type: 'TvChannel' };
@@ -158,9 +159,10 @@ describe('Starfin startup account selection and switching', function () {
       failedReads: 0,
       ...recordingState
     };
+    if (series) recording.programs[1].IsSeries = true;
     if (scheduled) {
       const upcoming = recording.programs[1];
-      recording.timer = { Id: 'fixture-timer', ProgramId: upcoming.Id, StartDate: upcoming.StartDate, Status: 'New' };
+      recording.timer = { Id: 'fixture-timer', ProgramId: upcoming.Id, Name: upcoming.Name, StartDate: upcoming.StartDate, EndDate: upcoming.EndDate, Status: 'New' };
     }
     fixture.state('a').liveTv = recording;
     await seed([account()]);
@@ -176,6 +178,51 @@ describe('Starfin startup account selection and switching', function () {
     return { recording, guide, grid };
   }
 
+  it('shows My Media while recording-folder discovery is pending', async () => {
+    fixture.state('a').liveTv = { recordings: [], programs: [], holdFolders: true };
+    await seed([account()]);
+    await ready();
+    await waitFor(() => fixture.pendingCount('a', 'folders') === 1, 'held DVR discovery');
+
+    await focusHomeItem(environment, 'libraries', 'fixture-dvr');
+    fixture.release('a', 'folders');
+    assert.equal(await value('#homePage.visible'), true);
+    assert.equal(fixture.requests.filter(request => request.path === '/livetv/recordings/folders').length, 1);
+  });
+
+  it('shares recording-folder discovery across Home and the guide and returns to the recorded show', async () => {
+    const recordings = [1, 2].map(index => ({
+      Id: 'episode-' + index, Type: 'Episode', Name: 'Episode ' + index,
+      SeriesId: 'fixture-series', SeriesName: 'Fixture Series', ParentIndexNumber: 1, IndexNumber: index
+    }));
+    const { guide } = await openUpcomingLiveTvAiring({ recordings });
+    for (const [key, button] of [['Up', 'browseButton'], ['Right', 'scheduledButton'], ['Right', 'recordingsButton']]) {
+      await press(key);
+      await waitFor(() => focused(guide + '.#' + button), button + ' focused');
+    }
+    await press('Select');
+    const library = await page(environment, 'VideoLibrary');
+    const grid = library + '.#itemsGrid';
+    await waitFor(async () => await focused(grid) && await value(grid + '.content.0.raw.Id') === 'fixture-series', 'grouped show');
+    await press('Select');
+    await waitFor(async () => await value(grid + '.content.0.raw.Id') === 'episode-1', 'recorded episodes');
+    await press('Select');
+    const episode = await page(environment, 'TVEpisode');
+    assert.equal(await value(episode + '.loadRequest.itemId'), 'episode-1');
+    await press('Back');
+    await waitFor(() => focused(grid), 'episode list focus restored');
+    await press('Back');
+    await waitFor(async () => await value(grid + '.content.0.raw.Id') === 'fixture-series', 'show card restored');
+    await press('Back');
+    await ready();
+
+    await focusHomeItem(environment, 'libraries', 'fixture-dvr');
+    await press('Select');
+    const reopened = await page(environment, 'VideoLibrary');
+    await waitFor(async () => await value(reopened + '.#itemsGrid.content.0.raw.Id') === 'fixture-series', 'same Home recording group');
+    assert.equal(fixture.requests.filter(request => request.path === '/livetv/recordings/folders').length, 1);
+  });
+
   async function recordingTaskFinished(guide) {
     const childCount = await value(`${guide}.getChildCount()`);
     for (let index = 0; index < childCount; index++) {
@@ -183,6 +230,87 @@ describe('Starfin startup account selection and switching', function () {
     }
     return true;
   }
+
+  it('creates a new-episodes series rule, backs out of cancellation, then removes it', async () => {
+    const { recording, guide, grid } = await openUpcomingLiveTvAiring({ series: true });
+    const focused = id => environment.odc.hasFocus({ base: 'scene', keyPath: '#overlayHost.0.#' + id });
+    const focusSeriesAction = async id => {
+      await press('Select');
+      if (id === 'cancelSeries') {
+        await waitFor(() => focused('watch'), 'Watch focused before cancelling a series');
+        await press('Right');
+      }
+      await waitFor(() => focused('record'), 'upcoming episode recording action');
+      await press('Right');
+      await waitFor(() => focused(id), 'series action for the selected program');
+    };
+    await waitFor(() => recordingTaskFinished(guide), 'confirmed recording status');
+    await focusSeriesAction('recordSeries');
+    await press('Select');
+    await waitFor(() => focused('allEpisodes'), 'series episode chooser');
+    await press('Back');
+    await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'returned to the guide');
+    assert.equal(recording.seriesRule, undefined);
+
+    await focusSeriesAction('recordSeries');
+    await press('Select');
+    await waitFor(() => focused('allEpisodes'), 'series episode chooser reopened');
+    await press('Down');
+    await waitFor(() => focused('missingEpisodes'), 'episodes missing from library');
+    await press('Down');
+    await waitFor(() => focused('newEpisodesOnly'), 'new episodes only');
+    await press('Up');
+    await waitFor(async () => await focused('missingEpisodes')
+      && await value('#overlayHost.0.#missingEpisodes.#focusSurface.visible'), 'focus and highlight moved up together');
+    await press('Down');
+    await waitFor(() => focused('newEpisodesOnly'), 'returned to new episodes only');
+    await press('Select');
+    await waitFor(async () => recording.seriesRule?.RecordNewOnly === true
+      && await recordingTaskFinished(guide) && await value(grid + '.content.0.guideScheduleReady'), 'series rule and refreshed schedule');
+
+    await focusSeriesAction('cancelSeries');
+    await press('Back');
+    await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'Back kept the recording rule');
+    assert.ok(recording.seriesRule);
+    await focusSeriesAction('cancelSeries');
+    await press('Select');
+    await waitFor(async () => !recording.seriesRule && await recordingTaskFinished(guide), 'series rule removed');
+    assert.equal(fixture.requests.filter(request => request.method === 'DELETE'
+      && request.path === '/livetv/seriestimers/fixture-series-rule').length, 1);
+    assert.equal(await value(grid + '.selection.programId'), 'fixture-upcoming');
+  });
+
+  it('cancels a scheduled airing directly after moving focus from Back', async () => {
+    const { guide } = await openUpcomingLiveTvAiring({ scheduled: true });
+    const focused = keyPath => environment.odc.hasFocus({ base: 'scene', keyPath });
+    const inDialog = id => focused('#overlayHost.0.#' + id);
+    const cancellations = () => fixture.requests.filter(request =>
+      request.method === 'DELETE' && request.path === '/livetv/timers/fixture-timer');
+
+    await press('Up');
+    await waitFor(() => focused(guide + '.#browseButton'), 'Browse focused');
+    await press('Right');
+    await waitFor(() => focused(guide + '.#scheduledButton'), 'Scheduled focused');
+    await press('Select');
+    await waitFor(() => inDialog('entries'), 'scheduled airing list');
+    const panelHeight = () => value('#overlayHost.0.dialogHeight');
+    assert.equal(await panelHeight(), 736);
+    await press('Select');
+    await waitFor(() => inDialog('returnButton'), 'Back focused in details');
+    assert.ok(await panelHeight() < 736);
+    await press('Select');
+    await waitFor(() => inDialog('entries'), 'Back returned to the schedule');
+    assert.equal(cancellations().length, 0);
+
+    await press('Select');
+    await waitFor(() => inDialog('returnButton'), 'details reopened');
+    await press('Right');
+    await waitFor(() => inDialog('recordingAction'), 'Cancel recording focused');
+    await press('Select');
+    await waitFor(async () => await value('#overlayHost.0.#notice.text') === 'No scheduled recordings.', 'schedule refreshed');
+    assert.equal(await panelHeight(), 736);
+    assert.equal(cancellations().length, 1);
+  });
 
   it('schedules and stops a Live TV airing through the shared options menu', async () => {
     const { recording, guide, grid } = await openUpcomingLiveTvAiring();
@@ -198,12 +326,10 @@ describe('Starfin startup account selection and switching', function () {
     };
     try {
       assert.equal(await visibleDotCount(), 0);
-      await press('Info');
+      await press('Select');
       const menu = '#overlayHost.0';
       await waitFor(async () => await value(`${menu}.subtype()`) === 'LiveTvProgramActionsDialog', 'the program actions dialog');
       const focused = id => environment.odc.hasFocus({ base: 'scene', keyPath: `${menu}.#${id}` });
-      await waitFor(() => focused('watch'), 'Watch focused by default');
-      await press('Down');
       await waitFor(() => focused('record'), 'Record focused through the remote');
       await press('Select');
       await waitFor(async () => recording.timer?.ProgramId === 'fixture-upcoming'
@@ -211,9 +337,9 @@ describe('Starfin startup account selection and switching', function () {
       assert.equal(fixture.requests.filter(request => request.method === 'POST' && request.path === '/livetv/timers').length, 1);
       assert.equal(await value(`${grid}.selection.programId`), 'fixture-upcoming');
 
-      await press('Info');
+      await press('Select');
       await waitFor(() => focused('watch'), 'Watch focused for the scheduled recording');
-      await press('Down');
+      await press('Right');
       await waitFor(() => focused('cancelRecording'), 'Cancel recording focused');
       // Jellyfin starts the recording after the menu captured its scheduled state.
       recording.timer.Status = 'InProgress';
@@ -223,7 +349,7 @@ describe('Starfin startup account selection and switching', function () {
       assert.equal(fixture.requests.filter(request => request.method === 'DELETE' && request.path.startsWith('/livetv/timers')).length, 0);
       await press('Select');
       await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'guide focus after the recording changed');
-      await press('Info');
+      await press('Select');
       await waitFor(() => focused('watch'), 'Watch focused for the in-progress recording');
       assert.equal(await value(`${menu}.subtype()`), 'LiveTvProgramActionsDialog');
       assert.equal(await value(`${menu}.showTitle`), false);
@@ -233,10 +359,10 @@ describe('Starfin startup account selection and switching', function () {
       assert.ok(recording.timer);
       assert.equal(fixture.requests.filter(request => request.method === 'DELETE' && request.path === '/livetv/timers/fixture-timer').length, 0);
 
-      await press('Info');
+      await press('Select');
       await waitFor(() => focused('watch'), 'Watch focused when reopening the recording menu');
-      await press('Down');
-      await waitFor(() => focused('stopRecording'), 'Stop recording directly below Watch');
+      await press('Right');
+      await waitFor(() => focused('stopRecording'), 'Stop recording beside Watch');
       await press('Select');
       await waitFor(async () => !recording.timer && await visibleDotCount() === 0, 'the active timer and its dot removed');
       assert.equal(fixture.requests.filter(request => request.method === 'DELETE' && request.path === '/livetv/timers/fixture-timer').length, 1);
@@ -255,7 +381,7 @@ describe('Starfin startup account selection and switching', function () {
     const timerWrites = () => fixture.requests.filter(request => request.path.startsWith('/livetv/timers') && request.method !== 'GET');
 
     await waitFor(() => fixture.pendingCount('a', 'timers') === 1, 'the initial timer read held by the fixture');
-    await press('Info');
+    await press('Select');
     await waitFor(() => menuFocused('watch'), 'Watch available while the first timer read is pending');
     assert.equal(await value(`${menu}.recordingAction`), '');
     // Finish the initial read with an error while the viewer is still in the menu.
@@ -265,11 +391,11 @@ describe('Starfin startup account selection and switching', function () {
     await press('Back');
     await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'guide focus after Back');
 
-    await press('Info');
+    await press('Select');
     await waitFor(() => menuFocused('watch'), 'Watch available after the failed read');
     assert.equal(await value(`${menu}.recordingAction`), '');
-    await press('Down');
-    await waitFor(() => menuFocused('channelFavorite'), 'Favorite directly below Watch while recording status is unknown');
+    await press('Right');
+    await waitFor(() => menuFocused('channelFavorite'), 'Favorite beside Watch while recording status is unknown');
     await waitFor(() => fixture.pendingCount('a', 'timers') === 1, 'the timer retry started in the background');
     recording.holdTimerReads = false;
     fixture.release('a', 'timers');
@@ -281,28 +407,28 @@ describe('Starfin startup account selection and switching', function () {
 
     await press('Back');
     await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'guide focus before canceling the scheduled timer');
-    await press('Info');
+    await press('Select');
     await waitFor(() => menuFocused('watch'), 'Watch focused on the scheduled airing');
-    await press('Down');
+    await press('Right');
     await waitFor(() => menuFocused('cancelRecording'), 'Cancel recording available');
     await press('Back');
     await waitFor(() => environment.odc.hasFocus({ base: 'scene', keyPath: grid }), 'guide focus after dismissing Cancel');
     assert.equal(timerWrites().length, 0);
     assert.equal(recording.timer.Id, 'fixture-timer');
 
-    await press('Info');
+    await press('Select');
     await waitFor(() => menuFocused('watch'), 'scheduled program menu reopened');
-    await press('Down');
-    await press('Down');
+    await press('Right');
+    await press('Right');
     await waitFor(() => menuFocused('channelFavorite'), 'Favorite channel focused');
     await press('Select');
     await waitFor(async () => await value(`${grid}.content.0.guideIsFavorite`) === true, 'favorite confirmed on the channel');
     assert.equal(timerWrites().length, 0);
     assert.equal(recording.timer.Id, 'fixture-timer');
 
-    await press('Info');
+    await press('Select');
     await waitFor(() => menuFocused('watch'), 'scheduled program menu after favoriting');
-    await press('Down');
+    await press('Right');
     await waitFor(() => menuFocused('cancelRecording'), 'explicit cancellation focused');
     await press('Select');
     await waitFor(async () => {

@@ -1,0 +1,47 @@
+import "pkg:/source/EventBus.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/media-actions/MediaState.bs"
+
+'-------------------------------------------------------------------------------
+' requestGuideChannelFavorite
+'-------------------------------------------------------------------------------
+sub requestGuideChannelFavorite(channelId as string, desiredFavorite as boolean)
+    channelIndex = m.liveTvState.channelIndex[channelId]
+    content = m.liveTvState.guideContent
+    if not m.top.visible or content = invalid or channelIndex = invalid then return
+
+    channel = content.getChild(channelIndex)
+    if channel.guideIsFavorite = desiredFavorite then return
+    request = m.liveTvState.request
+    if request = invalid or m.top.getParent() = invalid then return
+    eventName = desiredFavorite ? Events.Media.Favorite : Events.Media.Unfavorite
+    EventBus.Publish(eventName, {
+        item: { Id: channelId, Type: MediaItem.Type.TvChannel, Name: channel.Title }
+        sessionGeneration: request.sessionGeneration
+    })
+end sub
+
+'-------------------------------------------------------------------------------
+' onChannelFavoriteChanged
+'-------------------------------------------------------------------------------
+sub onChannelFavoriteChanged(event as object)
+    change = event.getData()
+    request = m.liveTvState.request
+    if change = invalid or request = invalid or m.top.getParent() = invalid then return
+    if change.action <> MediaState.Change.Favorite or change.itemType <> MediaItem.Type.TvChannel then return
+    if change.server <> request.server or change.userId <> request.userId then return
+
+    content = m.liveTvState.guideContent
+    if content = invalid then
+        ' A channel request already in flight can still return the old favorite status.
+        m.liveTvState.loadingFavorites[change.itemId] = change.value
+        return
+    end if
+
+    channelIndex = m.liveTvState.channelIndex[change.itemId]
+    if channelIndex = invalid then return
+    channel = content.getChild(channelIndex)
+    if channel.guideIsFavorite = change.value then return
+    channel.guideIsFavorite = change.value
+    m.guideGrid.callFunc("refreshFavorites", channelIndex)
+end sub

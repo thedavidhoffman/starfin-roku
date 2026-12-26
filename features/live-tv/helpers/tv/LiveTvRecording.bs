@@ -1,0 +1,94 @@
+import "pkg:/source/Number.bs"
+
+namespace LiveTvRecording
+
+    const RequestTimeoutMs = 10000
+
+    enum Command
+        RecordSeries = "recordSeries"
+        CancelSeries = "cancelSeries"
+        Folders = "folders"
+        List = "list"
+        Schedule = "schedule"
+        Series = "series"
+        UpdateRule = "updateRule"
+        RemoveRule = "removeRule"
+        Record = "record"
+        Cancel = "cancel"
+        Stop = "stop"
+    end enum
+
+    enum SeriesChoice
+        All = "allEpisodes"
+        Missing = "missingEpisodes"
+        NewOnly = "newEpisodesOnly"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' LiveTvRecording.SeriesOptions
+    '---------------------------------------------------------------------------
+    function SeriesOptions() as object
+        return [
+            { id: SeriesChoice.All, label: "All episodes" }
+            { id: SeriesChoice.Missing, label: "Episodes missing from library" }
+            { id: SeriesChoice.NewOnly, label: "New episodes only" }
+        ]
+    end function
+
+    '---------------------------------------------------------------------------
+    ' LiveTvRecording.ApplyRuleChoice
+    '---------------------------------------------------------------------------
+    sub ApplyRuleChoice(rule as object, choice as string)
+        rule["RecordNewOnly"] = choice = SeriesChoice.NewOnly
+        rule["SkipEpisodesInLibrary"] = choice <> SeriesChoice.All
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' LiveTvRecording.IsSeriesChoice
+    '---------------------------------------------------------------------------
+    function IsSeriesChoice(choice as dynamic) as boolean
+        return choice = SeriesChoice.All or choice = SeriesChoice.Missing or choice = SeriesChoice.NewOnly
+    end function
+
+    '---------------------------------------------------------------------------
+    ' LiveTvRecording.RuleChoice
+    '---------------------------------------------------------------------------
+    function RuleChoice(rule as object) as string
+        if rule.RecordNewOnly = true then return SeriesChoice.NewOnly
+        if rule.SkipEpisodesInLibrary = true then return SeriesChoice.Missing
+        return SeriesChoice.All
+    end function
+
+    enum ScheduleView
+        List = "list"
+        Details = "details"
+    end enum
+
+    enum Status
+        Scheduled = "New"
+        Recording = "InProgress"
+        ConflictedOk = "ConflictedOk"
+        ConflictedNotOk = "ConflictedNotOk"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' LiveTvRecording.AvailableCommand
+    '---------------------------------------------------------------------------
+    function AvailableCommand(timer as dynamic, airingStart as integer, airingEnd as integer, now as integer) as string
+        if timer = invalid then
+            if airingEnd > now then return Command.Record
+            return ""
+        end if
+        if timer.id = "" then return ""
+        if timer.inProgress = true then return Command.Stop
+        if airingEnd <= now then return ""
+
+        timerStart = airingStart
+        if timer.startTime <> invalid and timer.startTime > 0 then timerStart = timer.startTime
+        effectiveStart = timerStart - Number.ToInteger(timer.prePaddingSeconds)
+        ' Allow for a DELETE reaching the tuner after pre-padding starts.
+        if effectiveStart - now <= (RequestTimeoutMs \ 1000) then return Command.Stop
+        return Command.Cancel
+    end function
+
+end namespace

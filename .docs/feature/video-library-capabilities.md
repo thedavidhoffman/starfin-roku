@@ -8,6 +8,8 @@ The capability matrix below documents the intended behavior for each surface.
 | Movie library | Yes | Yes | Selection-dependent | Yes | User-selected |
 | TV library | Yes | Yes | Selection-dependent | Yes | User-selected |
 | Mixed video library | Yes | Yes | No | Yes | Jellyfin sort name ascending by default |
+| Single recording library | Yes | Yes | No | Yes | Saved per library ID |
+| Combined Recordings | No | No | No | No | Server order |
 | Collection contents | Yes | Yes | No | No | User-selected |
 | Playlist library | No | No | No | No | Title ascending |
 | Playlist contents | No | No | No | No | Playlist order |
@@ -21,8 +23,9 @@ each movie and TV library. Library names come from `MOVIE_LIBRARY` and
 Jellyfin exposes its default Recordings directory as a library without a
 collection type. My Media opens untyped and mixed libraries in the video grid
 using the title and ID supplied by Jellyfin. The grid includes movies, individual
-episodes, and generic videos from nested folders, with each matching title
-listed on its own. Movies and generic videos open movie details. Episodes open
+episodes, and generic videos from nested folders. Mixed-library requests exclude virtual items before Jellyfin
+counts and pages the results. This keeps missing-episode placeholders out of
+the Recordings tile on Home. Movies and generic videos open movie details. Episodes open
 episode details. Choose Play or Resume from the detail screen. Back returns to
 the selected recording in the grid. In the grid, Back moves focus to the first
 item before exiting to the library tile on Home.
@@ -31,10 +34,23 @@ Mixed video libraries offer sorting and filters with the letter picker hidden.
 The default order uses Jellyfin's sort name, which can place episodes with
 season or episode numbers before alphabetic movie titles.
 
-Jellyfin's separately configured Recorded Movies and Recorded Shows libraries
-use the movie and TV library views. A mixed library named Live TV still opens
+Home loads its cards independently of DVR discovery. Home and the guide share
+the session's folder IDs to identify renamed libraries and separately configured
+movie or series recording paths. A single recording library stores its browse
+preferences under its own ID and retains its collection type in the saved view. A mixed library named Live TV still opens
 the video grid. Jellyfin's `livetv` collection type opens the guide, where
 recording schedules and management belong.
+
+Recording libraries and the combined DVR grid group two or more matching recorded
+episodes with the same Jellyfin series ID under one show poster. The card shows
+the recorded episode count. Selecting it displays only that show's matching
+recordings in season and episode order. Back returns focus to the show. A single
+episode displays the show and episode titles and opens episode details directly.
+Movies remain individual cards. The heading counts recordings across all pages,
+while the scrollbar tracks the cards in the current view. A grouped filter or sort
+commits after its last page arrives. The timeout renews on progress. A failed
+refresh restores the previous browse view. A series artwork change updates the
+show card, and removing the final matching episode returns to the parent grid.
 
 ## Selection-dependent letter navigation
 

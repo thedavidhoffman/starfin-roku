@@ -1,0 +1,122 @@
+import "pkg:/source/LiveTvBrowse.bs"
+
+'-------------------------------------------------------------------------------
+' applyBrowsePreferences
+'-------------------------------------------------------------------------------
+function applyBrowsePreferences(filterKey as string, favoritesFirst as boolean) as boolean
+    option = LiveTvBrowse.FindOption(filterKey)
+    if option = invalid then return false
+    filterChanged = option.key <> m.top.browseFilter
+    if not filterChanged and favoritesFirst = m.top.favoritesFirst then return false
+
+    m.top.browseFilter = option.key
+    m.top.favoritesFirst = favoritesFirst
+    m.grid.programFlag = option.programFlag
+    m.grid.filterWindowStart = invalid
+    if m.cursor.anchorTime <= 0 then return true
+
+    if filterChanged then
+        for each row in m.grid.rows
+            row.renderedKey = ""
+        end for
+        m.cursor.row = -1
+        m.cursor.firstVisibleRow = 0
+        ' A filter can change the preview's empty-state message even if selection stays the same.
+        jumpToNow(true)
+    else
+        refreshGuide()
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' refreshFavorites
+'-------------------------------------------------------------------------------
+sub refreshFavorites(channelIndex as integer)
+    for each row in m.grid.rows
+        if row.channelIndex = channelIndex then row.renderedKey = ""
+    end for
+    favoritesOnly = m.top.browseFilter = LiveTvBrowse.Filter.Favorites
+    if m.top.favoritesFirst or favoritesOnly then m.grid.filterWindowStart = invalid
+    if favoritesOnly and m.cursor.row = channelIndex then
+        previousPosition = m.grid.visiblePositions[channelIndex.ToStr()]
+        updateVisibleRows()
+        if previousPosition <> invalid and m.grid.visiblePositions[channelIndex.ToStr()] = invalid and m.grid.visibleRows.Count() > 0 then
+            m.cursor.row = m.grid.visibleRows[minGuideValue(previousPosition, m.grid.visibleRows.Count() - 1)]
+        end if
+    end if
+    refreshGuide()
+end sub
+
+'-------------------------------------------------------------------------------
+' updateVisibleRows
+'-------------------------------------------------------------------------------
+sub updateVisibleRows()
+    if m.grid.filterWindowStart = m.cursor.windowStart then return
+
+    m.grid.scheduleViewportStart = invalid
+    m.grid.filterWindowStart = m.cursor.windowStart
+    m.grid.visibleRows = []
+    m.grid.visiblePositions = {}
+    favoritesOnly = m.top.browseFilter = LiveTvBrowse.Filter.Favorites
+    favoritesFirst = m.top.favoritesFirst and not favoritesOnly
+    otherRows = []
+    for channelIndex = 0 to channelCount() - 1
+        if m.grid.programFlag <> "" then
+            if firstProgramInWindow(cellsForRow(channelIndex)) = invalid then continue for
+        end if
+        isFavorite = false
+        if favoritesOnly or favoritesFirst then
+            channel = m.top.content.getChild(channelIndex)
+            isFavorite = channel.guideIsFavorite = true
+        end if
+        if favoritesOnly and not isFavorite then continue for
+        if favoritesFirst and not isFavorite then
+            otherRows.Push(channelIndex)
+        else
+            m.grid.visibleRows.Push(channelIndex)
+        end if
+    end for
+    m.grid.visibleRows.Append(otherRows)
+    for position = 0 to m.grid.visibleRows.Count() - 1
+        channelIndex = m.grid.visibleRows[position]
+        m.grid.visiblePositions[channelIndex.ToStr()] = position
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' firstProgramInWindow
+'-------------------------------------------------------------------------------
+function firstProgramInWindow(cells as object) as dynamic
+    windowStart = m.cursor.windowStart
+    windowEnd = windowStart + m.timeline.duration
+    firstIndex = firstCellEndingAfter(cells, windowStart)
+    for cellIndex = firstIndex to cells.Count() - 1
+        cell = cells[cellIndex]
+        if cell.startTime >= windowEnd then exit for
+        if cellMatchesFilter(cell) and cell.scheduledEndTime > windowStart then return cell
+    end for
+    return invalid
+end function
+
+'-------------------------------------------------------------------------------
+' cellMatchesFilter
+'-------------------------------------------------------------------------------
+function cellMatchesFilter(cell as object) as boolean
+    if cell.program = invalid then return false
+    return m.grid.programFlag = "" or cell.program[m.grid.programFlag] = true
+end function
+
+'-------------------------------------------------------------------------------
+' cellHasTile
+'-------------------------------------------------------------------------------
+function cellHasTile(cell as object, scheduleReady as boolean) as boolean
+    if cell.program <> invalid then return cellMatchesFilter(cell)
+    if not scheduleReady then return false
+
+    windowStart = m.cursor.windowStart
+    windowEnd = windowStart + m.timeline.duration
+    left = timeToX(maxGuideValue(cell.startTime, windowStart))
+    right = timeToX(minGuideValue(cell.endTime, windowEnd))
+    return right > left and guideTileTextWidth(left, guideTileWidth(left, right - left)) >= GUIDE_TILE_MIN_TEXT_WIDTH
+end function

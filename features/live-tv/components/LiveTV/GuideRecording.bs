@@ -1,0 +1,164 @@
+import "pkg:/source/tv/LiveTvRecording.bs"
+import "pkg:/source/tv/LiveTvGuideOptions.bs"
+
+'-------------------------------------------------------------------------------
+' resetGuideRecording
+'-------------------------------------------------------------------------------
+sub resetGuideRecording()
+    m.recording.refreshPending = false
+    task = m.recording.task
+    detachGuideRecordingTask()
+    if task <> invalid then task.control = TaskControl.Command.Stop
+    m.recording.timersConfirmed = false
+    applyGuideRecordingTimers({})
+    request = m.liveTvState.request
+    permissions = request?.permissions
+    m.recording.canManage = permissions?.canManageLiveTv = true
+end sub
+
+'-------------------------------------------------------------------------------
+' onScheduleChanged
+'-------------------------------------------------------------------------------
+sub onScheduleChanged(event as object)
+    change = event.getData()
+    if change.sessionGeneration <> m.liveTvState.request?.sessionGeneration then return
+    if change.seriesChanged then refreshSeriesListings()
+    m.recording.timersConfirmed = false
+    m.recording.refreshPending = m.recording.task <> invalid
+    if m.recording.active then refreshGuideRecordings()
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshGuideRecordings
+'-------------------------------------------------------------------------------
+sub refreshGuideRecordings()
+    request = m.liveTvState.request
+    permissions = request?.permissions
+    if permissions?.canAccessLiveTv <> true and not m.recording.canManage then return
+    if m.recording.task <> invalid then return
+    m.recording.timersConfirmed = false
+    startGuideRecordingTask({ command: LiveTvRecording.Command.List })
+end sub
+
+'-------------------------------------------------------------------------------
+' hasConfirmedGuideTimers
+'-------------------------------------------------------------------------------
+function hasConfirmedGuideTimers() as boolean
+    return m.recording.timersConfirmed and m.recording.task = invalid
+end function
+
+'-------------------------------------------------------------------------------
+' requestGuideRecording
+'-------------------------------------------------------------------------------
+function requestGuideRecording(program as object, command as string, expectedTimerId as string) as boolean
+    if not m.recording.active or not m.recording.canManage or not hasConfirmedGuideTimers() then return false
+    ' Revalidate the captured choice against the fresh server timer in the task.
+    return startGuideRecordingTask({
+        command: command
+        programId: program.Id
+        startTime: program.guideStart
+        endTime: program.guideEnd
+        timerId: expectedTimerId
+    })
+end function
+
+'-------------------------------------------------------------------------------
+' requestGuideSeriesRecording
+'-------------------------------------------------------------------------------
+function requestGuideSeriesRecording(program as object, action as string, expectedSeriesTimerId as string) as boolean
+    if not m.recording.active or not m.recording.canManage or not hasConfirmedGuideTimers() then return false
+    request = { programId: program.Id, seriesTimerId: expectedSeriesTimerId }
+    if action = LiveTvGuideOptions.Action.CancelSeries then
+        request.command = LiveTvRecording.Command.CancelSeries
+    else
+        request.command = LiveTvRecording.Command.RecordSeries
+        request.choice = action
+    end if
+    return startGuideRecordingTask(request)
+end function
+
+'-------------------------------------------------------------------------------
+' startGuideRecordingTask
+'-------------------------------------------------------------------------------
+function startGuideRecordingTask(request as object) as boolean
+    session = m.liveTvState.request
+    if session = invalid or m.recording.task <> invalid then return false
+    request.server = session.server
+    request.token = session.token
+    task = CreateObject("roSGNode", "LiveTvRecordingTask")
+    task.request = request
+    task.observeField("response", "onGuideRecordingResponse")
+    m.recording.task = task
+    m.top.appendChild(task)
+    task.control = TaskControl.Command.Run
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' detachGuideRecordingTask
+'-------------------------------------------------------------------------------
+sub detachGuideRecordingTask()
+    task = m.recording.task
+    if task = invalid then return
+    m.recording.task = invalid
+    task.unobserveField("response")
+    m.top.removeChild(task)
+end sub
+
+'-------------------------------------------------------------------------------
+' applyGuideRecordingTimers
+'-------------------------------------------------------------------------------
+sub applyGuideRecordingTimers(timers as object)
+    m.recording.timers = timers
+    m.guideGrid.recordingTimers = timers
+end sub
+
+'-------------------------------------------------------------------------------
+' onGuideRecordingResponse
+'-------------------------------------------------------------------------------
+sub onGuideRecordingResponse(event as object)
+    task = m.recording.task
+    if task = invalid or not event.getRoSGNode().isSameNode(task) then return
+    request = task.request
+    response = event.getData()
+    detachGuideRecordingTask()
+    pending = m.recording.refreshPending
+    m.recording.refreshPending = false
+    m.recording.timersConfirmed = not pending and response <> invalid and response.timers <> invalid and response.refreshPending <> true
+    if response = invalid then
+        if pending and m.recording.active then refreshGuideRecordings()
+        return
+    end if
+    if response.authExpired = true then
+        if m.recording.active and m.top.visible and request.command <> LiveTvRecording.Command.List then
+            AppMessage.Show("Unable to update the recording.", "Live TV Recording")
+        end if
+        AuthToken.PublishRejection(response.token)
+        return
+    end if
+    if not pending and response.timers <> invalid then applyGuideRecordingTimers(response.timers)
+    if pending and m.recording.active then refreshGuideRecordings()
+    if response.refreshSeriesListings = true then refreshSeriesListings()
+    if not m.recording.active or not m.top.visible then return
+
+    if response.ok <> true and request.command <> LiveTvRecording.Command.List then
+        AppMessage.Show(RequestFailure.GetDisplayMessage(response, "Unable to update the recording."), "Live TV Recording")
+    else if response.optionsChanged = true then
+        AppMessage.Show("Recording options changed. Press OK again to see the available actions.", "Live TV Recording")
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' refreshSeriesListings
+'-------------------------------------------------------------------------------
+sub refreshSeriesListings()
+    content = m.liveTvState.guideContent
+    if content = invalid then return
+    ' Rules can span channels. Reload through the normal visible-row-first scheduler.
+    stopScheduleTask()
+    m.liveTvState.schedule.loadedCount = 0
+    for rowIndex = 0 to content.getChildCount() - 1
+        content.getChild(rowIndex).guideScheduleReady = false
+    end for
+    if m.recording.active then queueSchedulePrefetch()
+end sub

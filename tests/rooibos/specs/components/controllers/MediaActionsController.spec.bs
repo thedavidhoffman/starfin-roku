@@ -24,6 +24,8 @@ namespace tests
 
         protected override function afterEach()
             if m.workflowNodes = invalid then return invalid
+            EventBus.Unsubscribe(Events.Media.Favorite)
+            EventBus.Unsubscribe(Events.Media.Unfavorite)
             EventBus.Unsubscribe(Events.Media.OpenActionsDialog)
             EventBus.Unsubscribe(Events.Media.ArtworkChanged)
             EventBus.Unsubscribe(Events.Media.OpenArtworkDialog)
@@ -35,6 +37,56 @@ namespace tests
         end function
 
         @describe("MediaActionsController behavior")
+
+        @it("publishes a confirmed favorite from the active session")
+        function _()
+            m.setupWorkflow()
+            item = { Id: "channel", Type: "TvChannel", Name: "News" }
+
+            EventBus.Publish(Events.Media.Favorite, { item: item, sessionGeneration: 5 })
+
+            operation = m.node.state.active[0]
+            m.assertEqual(operation.request.action, "AddToFavorites")
+            m.assertEqual(operation.request.token, "token")
+            m.finish(operation.task, { ok: true })
+            m.assertEqual(m.global.mediaItemChanged.itemId, "channel")
+            m.assertTrue(m.global.mediaItemChanged.value)
+        end function
+
+        @it("publishes a confirmed unfavorite for the selected item")
+        function _()
+            m.setupWorkflow()
+            item = { Id: "channel", Type: "TvChannel" }
+
+            EventBus.Publish(Events.Media.Unfavorite, { item: item, sessionGeneration: 5 })
+
+            operation = m.node.state.active[0]
+            m.assertEqual(operation.request.action, "RemoveFromFavorites")
+            m.finish(operation.task, { ok: true })
+            m.assertEqual(m.global.mediaItemChanged.itemId, "channel")
+            m.assertFalse(m.global.mediaItemChanged.value)
+        end function
+
+        @it("ignores favorite commands from a replaced session")
+        function _()
+            m.setupWorkflow()
+
+            EventBus.Publish(Events.Media.Favorite, { item: { Id: "channel" }, sessionGeneration: 4 })
+
+            m.assertEqual(m.node.state.active.Count(), 0)
+        end function
+
+        @it("keeps a single pending favorite write for repeated commands")
+        function _()
+            m.setupWorkflow()
+            intent = { item: { Id: "channel", Type: "TvChannel" }, sessionGeneration: 5 }
+
+            EventBus.Publish(Events.Media.Favorite, intent)
+            EventBus.Publish(Events.Media.Favorite, intent)
+
+            m.assertEqual(m.node.state.active.Count(), 1)
+            m.finish(m.node.state.active[0].task, { ok: true })
+        end function
 
         @it("ignores an artwork request for a previously displayed item")
         function _()

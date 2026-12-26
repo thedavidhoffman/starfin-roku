@@ -19,7 +19,7 @@ sub refreshLoadedLibraryRange()
     state.targetCount = m.pageState.allItems.Count()
     state.focusIndex = getCurrentVideoLibraryFocusedIndex()
     state.focusId = ""
-    if state.focusIndex >= 0 and state.focusIndex < m.pageState.allItems.Count() then state.focusId = Strings.ToString(m.pageState.allItems[state.focusIndex].Id)
+    if state.focusIndex >= 0 and state.focusIndex < m.pageState.items.Count() then state.focusId = Strings.ToString(m.pageState.items[state.focusIndex].Id)
     m.episodeCountRefresh.callFunc("cancel")
     m.pageState.isLoading = true
     m.pageState.paging.queryId++
@@ -57,10 +57,8 @@ sub handleWatchStatusRefreshResponse(response as object)
         state.items.Push(item)
     end for
     state.nextStartIndex = nextStartIndex
-    if response.hasMore = true and state.items.Count() < state.targetCount then
-        loadVideoLibraryPage(nextStartIndex)
-        m.filterRefreshTimer.control = TimerControl.Command.Stop
-        m.filterRefreshTimer.control = TimerControl.Command.Start
+    if response.hasMore = true and (m.pageState.request.groupRecordings = true or state.items.Count() < state.targetCount) then
+        continueVideoPageLoad(nextStartIndex, true)
         return
     end if
 
@@ -79,20 +77,24 @@ sub handleWatchStatusRefreshResponse(response as object)
     m.pageState.paging.hasMore = response.hasMore = true
     m.pageState.paging.requestInFlight = false
     m.pageState.isLoading = false
+    rebuildVideoLibraryItemNodeCache()
+    renderItems(m.pageState.allItems)
     focusIndex = state.focusIndex
-    for index = 0 to m.pageState.allItems.Count() - 1
-        if Strings.ToString(m.pageState.allItems[index].Id) = state.focusId then
+    if m.pageState.recordingView.seriesId <> "" and m.pageState.items.Count() = 0 then
+        leaveRecordingSeries(false)
+        focusIndex = m.pageState.browseTransition.restoreFocusIndex
+    end if
+    for index = 0 to m.pageState.items.Count() - 1
+        if Strings.ToString(m.pageState.items[index].Id) = state.focusId then
             focusIndex = index
             exit for
         end if
     end for
-    if focusIndex >= m.pageState.allItems.Count() then focusIndex = m.pageState.allItems.Count() - 1
+    if focusIndex >= m.pageState.items.Count() then focusIndex = m.pageState.items.Count() - 1
     if focusIndex < 0 then focusIndex = 0
     if state.afterDeletion and not m.itemsGrid.isInFocusChain() and not m.top.hasFocus() then
         m.pageState.browseTransition.focusApplied = true
     end if
-    rebuildVideoLibraryItemNodeCache()
-    renderItems(m.pageState.allItems)
     updateTitleLabel(m.pageState.paging.totalCount)
     rememberCommittedVideoFilterView()
     m.pageState.browseTransition.restoreFocusIndex = focusIndex

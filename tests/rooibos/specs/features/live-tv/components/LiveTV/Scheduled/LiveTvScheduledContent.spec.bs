@@ -1,0 +1,286 @@
+namespace tests
+
+    @SGNode("LiveTvScheduledContent")
+    @suite("Scheduled recording dialog content")
+    class LiveTvScheduledContentTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.node.scheduleState.focusEntriesOnLoad = true
+        end function
+
+        @describe("schedule and series presentation")
+
+        @it("aligns both switch labels with the padded segments")
+        function _()
+            scheduleLabel = m.top.findNode("scheduleLabel")
+            seriesLabel = m.top.findNode("seriesLabel")
+
+            m.assertEqual(scheduleLabel.translation[1], 2)
+            m.assertEqual(seriesLabel.translation[1], scheduleLabel.translation[1])
+            m.assertEqual(scheduleLabel.width, 174)
+            m.assertEqual(scheduleLabel.height, 58)
+            m.assertEqual(seriesLabel.height, 58)
+            m.assertEqual(m.top.findNode("scheduleFill").height, scheduleLabel.height)
+            m.assertEqual(m.top.findNode("seriesFill").height, seriesLabel.height)
+            m.assertEqual(m.top.findNode("scheduleFill").width, scheduleLabel.width)
+            rightEdge = m.top.findNode("tabs").translation[0] + m.top.findNode("series").translation[0] + seriesLabel.width + 4
+            m.assertEqual(rightEdge, 1000)
+        end function
+
+        @it("switches to Series on Right and keeps focus there when the results arrive")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            m.node.session = { server: "", token: "" }
+            m.top.findNode("tabs").visible = true
+            m.top.findNode("schedule").setFocus(true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            task = m.node.scheduleState.task
+            m.assertEqual(task.request.command, "series")
+            task.response = { ok: true, items: [{ Id: "rule", Name: "30 Rock" }] }
+
+            m.assertTrue(m.top.findNode("series").hasFocus())
+            m.assertTrue(m.top.findNode("entries").visible)
+            m.assertFalse(m.top.findNode("scheduleFill").visible)
+            m.assertTrue(m.top.findNode("seriesFill").visible)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("ok", true)
+            m.assertTrue(m.top.findNode("entries").hasFocus())
+            m.assertInvalid(m.node.scheduleState.task)
+        end function
+
+        @it("ignores a late Series result after switching back to Schedule")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            m.node.session = { server: "", token: "" }
+            m.top.findNode("tabs").visible = true
+            m.top.findNode("schedule").setFocus(true)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            oldTask = m.node.scheduleState.task
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+            currentTask = m.node.scheduleState.task
+
+            oldTask.response = { ok: true, items: [{ Id: "old" }] }
+            m.assertEqual(currentTask.request.command, "schedule")
+            m.assertFalse(m.top.findNode("entries").visible)
+            currentTask.response = { ok: true, items: [] }
+
+            m.assertTrue(m.top.findNode("schedule").hasFocus())
+            m.assertEqual(m.top.findNode("notice").text, "No scheduled recordings.")
+        end function
+
+        @it("groups future timers chronologically and omits cancelled airings")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            late = { Id: "late", Name: "Evening", StartDate: "2035-06-01T14:00:00Z", EndDate: "2035-06-01T15:00:00Z", Status: "New" }
+            early = { Id: "early", Name: "News", StartDate: "2035-06-01T13:00:00Z", EndDate: "2035-06-01T14:00:00Z", Status: "New" }
+            discarded = { Id: "gone", EndDate: "2035-06-01T15:00:00Z", Status: "Cancelled" }
+
+            'bs:disable-next-line 1140
+            renderEntries([late, discarded, early])
+
+            rows = m.top.findNode("entries").content
+            m.assertEqual(rows.getChildCount(), 2)
+            m.assertEqual(rows.getChild(0).raw.Id, "early")
+            m.assertEqual(m.top.findNode("dayHeading").text, rows.getChild(0).presentation.day)
+            m.assertEqual(m.top.findNode("dayHeading").translation, [15, -33])
+            m.assertEqual(m.top.findNode("entries").translation, [0, 14])
+            m.assertTrue(m.top.findNode("dayHeading").visible)
+        end function
+
+        @it("shows series rules without an upcoming airing")
+        function _()
+            m.node.scheduleState.tab = "series"
+
+            'bs:disable-next-line 1140
+            renderEntries([{ Id: "rule", Name: "30 Rock", RecordAnyChannel: true, RecordNewOnly: true }])
+
+            entry = m.top.findNode("entries").content.getChild(0)
+            m.assertEqual(entry.presentation.program, "30 Rock")
+            m.assertEqual(entry.presentation.detail, "All channels " + Chr(8226) + " New episodes only")
+            m.assertFalse(m.top.findNode("dayHeading").visible)
+        end function
+
+        @it("moves between local days in both directions without focusing a date")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            early = { Id: "first", Status: "New", StartDate: "2035-06-01T15:00:00Z", EndDate: "2035-06-01T16:00:00Z" }
+            late = { Id: "next", Status: "New", StartDate: "2035-06-02T15:00:00Z", EndDate: "2035-06-02T16:00:00Z" }
+            'bs:disable-next-line 1140
+            renderEntries([early, late])
+            entries = m.top.findNode("entries")
+            heading = m.top.findNode("dayHeading")
+            firstDay = heading.text
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            m.assertEqual(entries.content.getChild(0).raw.Id, "next")
+            m.assertTrue(heading.text <> firstDay)
+            m.assertTrue(entries.hasFocus())
+
+            'bs:disable-next-line 1140
+            onKeyEvent("up", true)
+            m.assertEqual(entries.content.getChild(0).raw.Id, "first")
+            m.assertEqual(heading.text, firstDay)
+        end function
+
+        @it("restores the selected date and list focus after airing details")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            m.node.session = { canManage: false }
+            airing = { Id: "movie", Name: "Legends of the Fall", ChannelName: "Pluto TV Icons", Status: "New", StartDate: "2035-06-01T15:00:00Z", EndDate: "2035-06-01T16:00:00Z" }
+            'bs:disable-next-line 1140
+            renderEntries([airing])
+            entries = m.top.findNode("entries")
+            m.assertEqual(entries.content.getChild(0).presentation.detail, "Pluto TV Icons")
+            'bs:disable-next-line 1140
+            openEntry()
+            m.assertEqual(m.top.findNode("heading").text, "Legends of the Fall")
+            m.assertFalse(m.top.findNode("dayHeading").visible)
+            m.assertTrue(m.top.findNode("returnButton").hasFocus())
+            m.assertFalse(m.top.findNode("recordingAction").visible)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+            m.assertTrue(entries.hasFocus())
+            m.assertTrue(m.top.findNode("dayHeading").visible)
+            m.assertEqual(entries.content.getChild(entries.itemFocused).raw.Id, "movie")
+        end function
+
+        @it("appends the episode title to the airing heading")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            m.node.session = { canManage: false }
+            m.node.scheduleState.selected = {
+                Id: "timer", Name: "Frasier", ChannelName: "Comedy", ProgramInfo: { EpisodeTitle: "The Good Son" }
+                StartDate: "2035-06-01T15:00:00Z", EndDate: "2035-06-01T15:30:00Z"
+            }
+
+            'bs:disable-next-line 1140
+            showDetails()
+
+            m.assertEqual(m.top.findNode("heading").text, "Frasier: The Good Son")
+            m.assertEqual(Instr(1, m.top.findNode("summary").text, "The Good Son"), 0)
+        end function
+
+        @it("opens on Back with Stop recording to its right")
+        function _()
+            m.node.scheduleState.tab = "schedule"
+            m.node.scheduleState.selected = { Id: "timer", Name: "News", Status: "InProgress", StartDate: "2035-06-01T15:00:00Z", EndDate: "2035-06-01T16:00:00Z" }
+            m.node.session = { canManage: true }
+
+            'bs:disable-next-line 1140
+            showDetails()
+
+            backButton = m.top.findNode("returnButton")
+            action = m.top.findNode("recordingAction")
+            m.assertEqual(action.text, "Stop recording")
+            m.assertTrue(backButton.hasFocus())
+            m.assertEqual(action.subtype(), "DangerButton")
+            m.assertEqual(backButton.text, "Back")
+            m.assertEqual(action.translation[0] - backButton.translation[0] - backButton.buttonWidth, 20)
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+            m.assertTrue(backButton.hasFocus())
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            m.assertTrue(action.hasFocus())
+        end function
+
+        @it("shows the saved series setting to a read-only viewer")
+        function _()
+            m.openSeriesEditor(false)
+
+            editor = m.top.findNode("seriesEditor")
+            m.assertTrue(editor.visible)
+            m.assertTrue(editor.hasFocus())
+            m.assertEqual(editor.findNode("overview").text, "Episodes missing from library")
+            m.assertEqual(editor.findNode("actionCards").getChildCount(), 0)
+        end function
+
+        @it("shows the saved rule in the four-row series picker")
+        function _()
+            m.openSeriesEditor(true)
+            editor = m.top.findNode("seriesEditor")
+            cards = editor.findNode("actionCards")
+
+            m.assertEqual(editor.findNode("seriesCaption").text, "Series recording:")
+            m.assertEqual(editor.findNode("programName").text, "Family Ties")
+            m.assertEqual(cards.getChildCount(), 4)
+            m.assertEqual(cards.getChild(0).id, "allEpisodes")
+            m.assertEqual(cards.getChild(1).id, "missingEpisodes")
+            m.assertTrue(cards.getChild(1).hasFocus())
+            m.assertEqual(cards.getChild(1).findNode("actionLabel").text, Chr(10003) + "  Episodes missing from library")
+            m.assertEqual(cards.getChild(2).id, "newEpisodesOnly")
+            m.assertEqual(cards.getChild(3).subtype(), "DialogDangerOptionButton")
+            m.assertEqual(cards.getChild(3).findNode("actionLabel").text, "Cancel series recording")
+            m.assertEqual(m.top.detailContentHeight, editor.contentHeight)
+            m.assertInvalid(m.node.scheduleState.task)
+        end function
+
+        @it("applies the chosen series rule to the selected timer")
+        function _()
+            m.openSeriesEditor(true)
+            m.node.session.sessionGeneration = 9
+            m.top.findNode("seriesEditor").actionSelected = "newEpisodesOnly"
+
+            request = m.node.scheduleState.task.request
+            m.assertEqual(request.command, "updateRule")
+            m.assertEqual(request.sessionGeneration, 9)
+            m.assertEqual(request.seriesTimerId, "rule")
+            m.assertEqual(request.expectedChoice, "missingEpisodes")
+            m.assertEqual(request.choice, "newEpisodesOnly")
+            m.node.scheduleState.task.response = { ok: false }
+        end function
+
+        @it("keeps the updating and empty series notices at the recording heading position")
+        function _()
+            m.openSeriesEditor(true)
+            m.top.findNode("seriesEditor").actionSelected = "removeRule"
+            notice = m.top.findNode("notice")
+            heading = m.top.findNode("heading")
+
+            m.assertFalse(heading.visible)
+            m.assertTrue(notice.visible)
+            m.assertEqual(notice.text, "Updating recording...")
+            m.assertTrue(notice.getParent().isSameNode(heading.getParent()))
+            m.assertEqual(notice.getParent().translation[1] + notice.translation[1], -26)
+
+            m.node.scheduleState.task.response = { ok: true }
+            m.node.scheduleState.task.response = { ok: true, items: [] }
+
+            m.assertTrue(notice.visible)
+            m.assertEqual(notice.text, "No series recordings.")
+            m.assertEqual(notice.getParent().translation[1] + notice.translation[1], -26)
+        end function
+
+        @it("removes the selected series rule once when the fourth option is chosen")
+        function _()
+            m.openSeriesEditor(true)
+            editor = m.top.findNode("seriesEditor")
+            editor.actionSelected = editor.findNode("actionCards").getChild(3).id
+
+            task = m.node.scheduleState.task
+            m.assertEqual(task.request.command, "removeRule")
+            m.assertEqual(task.request.seriesTimerId, "rule")
+            m.assertEqual(task.request.expectedChoice, "missingEpisodes")
+            editor.actionSelected = "removeRule"
+            m.assertTrue(task.isSameNode(m.node.scheduleState.task))
+            task.response = { ok: false }
+        end function
+
+        private sub openSeriesEditor(canManage as boolean)
+            m.node.scheduleState.tab = "series"
+            m.node.scheduleState.selected = { Id: "rule", Name: "Family Ties", SkipEpisodesInLibrary: true }
+            m.node.session = { canManage: canManage, server: "", token: "" }
+            'bs:disable-next-line 1140
+            showDetails()
+        end sub
+
+    end class
+
+end namespace

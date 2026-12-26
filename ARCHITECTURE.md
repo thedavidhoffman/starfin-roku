@@ -41,6 +41,13 @@ owners of their own loading and rendering lifecycles.
   `components/` for feature UI. Keep each SceneGraph component's XML and script
   together. Use `settings/` for Settings editor UI and its session adapters.
   Create a directory when the feature has code that belongs in it.
+- `features/live-tv/` owns the guide, player, recording and schedule tasks, On Now task,
+  browse preferences, and guide rules. All three builds retain the existing package
+  paths. The session-scoped RecordingFolderResolver owns recording-folder discovery
+  and caches successful results for Home and the guide. The guide owns pending
+  navigation and timer snapshots. VideoLibrary owns the committed recordings and
+  derives show cards and episode lists from them. MainScene routes destinations,
+  and Home owns the On Now shelf.
 - `features/media-actions/`: Media Actions and delete-confirmation UI, the
   MediaActionsController, watched/favorite/deletion tasks, and shared item-change
   helpers. Detail pages and VideoPlayer can use WatchedTask directly.

@@ -68,11 +68,37 @@ namespace tests
             m.assertTrue(Instr(1, requestUrl, "recursive=true") > 0)
             m.assertTrue(Instr(1, requestUrl, "includeitemtypes=movie%2cepisode%2cvideo") > 0)
             m.assertTrue(Instr(1, requestUrl, "collapseboxsetitems=false") > 0)
+            m.assertTrue(Instr(1, requestUrl, "excludelocationtypes=virtual") > 0)
             m.assertTrue(Instr(1, requestUrl, "sortby=sortname") > 0)
             m.assertTrue(Instr(1, requestUrl, "sortorder=ascending") > 0)
             m.assertTrue(Instr(1, requestUrl, "startindex=100") > 0)
             m.assertEqual(m.top.response.payload.Items[0].Id, "recorded-episode")
             m.assertEqual(m.top.response.queryId, 2)
+            m.assertFalse(m.top.response.hasMore)
+        end function
+
+        @describe("recordings")
+
+        @it("loads recording cards and their total from the paged recordings endpoint")
+        function _()
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                getGlobalAa().recordingsUrl = requestUrl
+                return { ok: true, data: { Items: [{ Id: "partial-episode" }], TotalRecordCount: 101 } }
+            end function)
+            m.top.request = { server: "http://server", token: "token", userId: "viewer", libraryId: "recordings", collectionType: "recordings", pageStartIndex: 100 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            recordingsUrl = LCase(getGlobalAa().recordingsUrl)
+            getGlobalAa().Delete("recordingsUrl")
+            m.assertTrue(Instr(1, recordingsUrl, "http://server/livetv/recordings?") = 1)
+            m.assertTrue(Instr(1, recordingsUrl, "userid=viewer") > 0)
+            m.assertTrue(Instr(1, recordingsUrl, "startindex=100") > 0)
+            m.assertTrue(Instr(1, recordingsUrl, "limit=100") > 0)
+            m.assertTrue(Instr(1, recordingsUrl, "enabletotalrecordcount=true") > 0)
+            m.assertEqual(m.top.response.payload.Items[0].Id, "partial-episode")
+            m.assertEqual(m.top.response.totalRecordCount, 101)
             m.assertFalse(m.top.response.hasMore)
         end function
 

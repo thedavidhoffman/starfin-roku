@@ -1,0 +1,610 @@
+import "pkg:/source/DateTime.bs"
+
+namespace tests
+
+    @SGNode("LiveTvGuideGrid")
+    @suite("LiveTvGuideGrid component")
+    class LiveTvGuideGridTests extends rooibos.BaseTestSuite
+
+        @describe("time ruler")
+
+        @it("aligns the date and half-hour labels on the full-width ruler background")
+        function _()
+            m.loadChannels(1)
+
+            background = m.top.findNode("rulerBackground")
+            m.assertEqual(background.width, 1920)
+            m.assertEqual(background.height, m.top.findNode("rowsViewport").translation[1])
+            dateLabel = m.top.findNode("scheduleDate")
+            m.assertEqual(dateLabel.translation, [24, 2])
+            m.assertEqual(dateLabel.height, background.height)
+            m.assertEqual(dateLabel.vertAlign, "center")
+            for each tick in m.node.grid.ticks
+                m.assertEqual(tick.label.translation[1], dateLabel.translation[1])
+                m.assertEqual(tick.label.height, background.height)
+                m.assertEqual(tick.label.vertAlign, "center")
+            end for
+        end function
+
+        @it("insets each time label from its full-height half-hour divider")
+        function _()
+            m.loadChannels(1)
+            ticks = m.node.grid.ticks
+            m.assertEqual(ticks[0].mark.translation, [280, 0])
+            for each tick in ticks
+                m.assertEqual(tick.mark.translation[1], 0)
+                m.assertEqual(tick.mark.width, 2)
+                m.assertEqual(tick.mark.height, m.top.findNode("rulerBackground").height)
+                m.assertEqual(tick.label.translation[0], tick.mark.translation[0] + 16)
+            end for
+        end function
+
+        @it("places the live marker tip at the lower edge of the time band")
+        function _()
+            m.loadChannels(1)
+            marker = m.top.findNode("nowMarker")
+            m.assertTrue(marker.visible)
+            m.assertEqual(marker.translation[1] + marker.height, m.top.findNode("rulerBackground").height)
+        end function
+
+        @it("shows the final time label and tick before and after paging")
+        function _()
+            m.loadChannels(1)
+            ticks = m.node.grid.ticks
+            lastTick = ticks[ticks.Count() - 1]
+            previousLabel = lastTick.label.text
+            m.assertTrue(lastTick.label.visible)
+            m.assertTrue(lastTick.mark.visible)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("fastforward", true)
+
+            m.assertTrue(lastTick.label.visible)
+            m.assertTrue(lastTick.mark.visible)
+            m.assertTrue(lastTick.label.text <> previousLabel)
+            m.assertEqual(lastTick.label.translation[0], lastTick.mark.translation[0] + 16)
+            m.assertTrue(ticks[ticks.Count() - 2].label.visible)
+        end function
+
+        @describe("schedule navigation")
+
+        @it("moves Left into the previous half-hour after paging forward")
+        function _()
+            m.loadChannels(1)
+            m.pressKey("fastforward")
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "earlier", ChannelId: "channel-1", Name: "Earlier", guideStart: windowStart - 1800, guideEnd: windowStart - 900 }
+                { Id: "later", ChannelId: "channel-1", Name: "Later", guideStart: windowStart - 900, guideEnd: windowStart + 3600 }
+            ])
+            m.top.callFunc("highlightAiring", 0, windowStart)
+            m.top.setFocus(true)
+
+            m.pressKey("left")
+
+            m.assertEqual(m.node.cursor.windowStart, windowStart - 1800)
+            m.assertEqual(m.top.selection.programId, "earlier")
+            m.assertFalse(m.node.cursor.followsLiveTime)
+            m.assertTrue(m.top.hasFocus())
+        end function
+
+        @it("resumes live rollover when Left reveals the currently airing program")
+        function _()
+            slotStart = DateTime.LocalTimeBoundaryAtOrBefore(DateTime.NowSeconds(), 1800)
+            m.stubCall(DateTime.NowSeconds, slotStart + 600)
+            m.loadChannels(1)
+            m.top.callFunc("resume")
+            m.pressKey("right")
+            nextStart = slotStart + 1800
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "live", ChannelId: "channel-1", Name: "Live", guideStart: slotStart, guideEnd: nextStart }
+                { Id: "next", ChannelId: "channel-1", Name: "Next", guideStart: nextStart, guideEnd: nextStart + 1800 }
+            ])
+            m.top.callFunc("highlightAiring", 0, nextStart)
+
+            m.pressKey("left")
+
+            m.assertEqual(m.top.selection.programId, "live")
+            m.assertEqual(m.top.selection.anchorTime, slotStart + 600)
+            m.assertEqual(m.node.liveUpdates.programEnd, nextStart)
+            m.stubCall(DateTime.NowSeconds, nextStart)
+            'bs:disable-next-line 1140
+            onLiveProgramTimer()
+            m.assertEqual(m.top.selection.programId, "next")
+            row = m.visibleRow(0)
+            m.assertTrue(row.tilesByCell[row.focusedCell.ToStr()].highlight.visible)
+            m.top.callFunc("suspend")
+        end function
+
+        @it("keeps the earlier window after scrolling Left within the same live airing")
+        function _()
+            slotStart = DateTime.LocalTimeBoundaryAtOrBefore(DateTime.NowSeconds(), 1800)
+            m.stubCall(DateTime.NowSeconds, slotStart + 600)
+            m.loadChannels(1)
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "long-live", ChannelId: "channel-1", Name: "Live", guideStart: slotStart - 3600, guideEnd: slotStart + 3600 }
+            ])
+            m.top.callFunc("resume")
+
+            m.pressKey("left")
+
+            m.assertEqual(m.top.selection.programId, "long-live")
+            m.assertEqual(m.node.cursor.windowStart, slotStart - 1800)
+            m.assertFalse(m.node.cursor.followsLiveTime)
+            m.assertEqual(m.node.liveUpdates.programEnd, 0)
+            'bs:disable-next-line 1140
+            onLiveWindowTimer()
+            m.assertEqual(m.node.cursor.windowStart, slotStart - 1800)
+            m.top.callFunc("suspend")
+        end function
+
+        @it("keeps the first airing selected at the earliest guide boundary")
+        function _()
+            m.loadChannels(1)
+            m.pressKey("rewind")
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "first", ChannelId: "channel-1", Name: "First", guideStart: windowStart, guideEnd: windowStart + 3600 }
+            ])
+            m.top.callFunc("highlightAiring", 0, windowStart)
+            m.top.setFocus(true)
+
+            m.pressKey("left")
+            m.pressKey("OK")
+
+            m.assertEqual(m.node.cursor.windowStart, windowStart)
+            m.assertEqual(m.top.optionsRequested.programId, "first")
+            m.assertTrue(m.top.hasFocus())
+        end function
+
+        @describe("channel favorites")
+
+        @it("keeps the focused channel as Favorites First reorders the grid")
+        function _()
+            m.loadChannels(2)
+            m.top.callFunc("applyBrowsePreferences", "all", true)
+            m.top.setFocus(true)
+            m.pressKey("down")
+
+            m.top.content.getChild(1).guideIsFavorite = true
+            m.top.callFunc("refreshFavorites", 1)
+
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+            m.assertTrue(m.visibleRow(0).favoriteIcon.visible)
+        end function
+
+        @it("moves to the next channel when the focused favorite disappears")
+        function _()
+            m.loadChannels(3)
+            for index = 0 to 2
+                m.top.content.getChild(index).guideIsFavorite = true
+            end for
+            m.top.callFunc("applyBrowsePreferences", "favorites", false)
+            m.top.setFocus(true)
+            m.pressKey("down")
+
+            m.top.content.getChild(1).guideIsFavorite = false
+            m.top.callFunc("refreshFavorites", 1)
+
+            m.assertEqual(m.top.selection.channelId, "channel-3")
+        end function
+
+        @it("moves to the previous channel when the bottom favorite disappears")
+        function _()
+            m.loadChannels(3)
+            for channelIndex = 0 to 2
+                m.top.content.getChild(channelIndex).guideIsFavorite = true
+            end for
+            m.top.callFunc("applyBrowsePreferences", "favorites", false)
+            m.pressKey("down")
+            m.pressKey("down")
+
+            m.top.content.getChild(2).guideIsFavorite = false
+            m.top.callFunc("refreshFavorites", 2)
+
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+        end function
+
+        @it("clears the selection when the last favorite disappears")
+        function _()
+            m.loadChannels(1)
+            m.top.content.getChild(0).guideIsFavorite = true
+            m.top.callFunc("applyBrowsePreferences", "favorites", false)
+            m.top.setFocus(true)
+
+            m.top.content.getChild(0).guideIsFavorite = false
+            m.top.callFunc("refreshFavorites", 0)
+
+            m.assertInvalid(m.top.selection)
+        end function
+
+        @describe("program options and recording markers")
+
+        @it("publishes the selected airing on OK without tuning it")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+            m.top.activated = invalid
+
+            m.pressKey("OK")
+
+            m.assertEqual(m.top.optionsRequested.programId, "recordable")
+            m.assertInvalid(m.top.activated)
+        end function
+
+        @it("ignores a repeated OK press until the key is released")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertInvalid(m.top.optionsRequested)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", false)
+            m.assertEqual(m.top.optionsRequested.programId, "recordable")
+        end function
+
+        @it("does not open program options when the airing changes before release")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+            windowStart = m.node.cursor.windowStart
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.top.callFunc("highlightAiring", 0, windowStart + 3601)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", false)
+
+            m.assertEqual(m.top.selection.programId, "next-airing")
+            m.assertInvalid(m.top.optionsRequested)
+        end function
+
+        @it("leaves the star key unhandled on a program")
+        function _()
+            m.loadRecordingTile()
+            m.top.optionsRequested = invalid
+
+            m.pressKey("options")
+
+            m.assertInvalid(m.top.optionsRequested)
+        end function
+
+        @it("offers no program options in a schedule gap")
+        function _()
+            m.loadChannels(1)
+            m.top.optionsRequested = invalid
+
+            m.pressKey("OK")
+
+            m.assertInvalid(m.top.optionsRequested)
+        end function
+
+        @it("places the recording dot at the text inset and shifts both text lines without moving focus")
+        function _()
+            m.loadRecordingTile()
+            row = m.visibleRow(0)
+            tile = row.tilesByCell[row.focusedCell.ToStr()]
+            windowStart = m.node.cursor.windowStart
+            originalInset = tile.text.translation[0]
+            originalWidth = tile.title.width
+
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+
+            m.assertTrue(tile.recordingDot.visible)
+            m.assertEqual(tile.recordingDot.width, 22.0)
+            m.assertEqual(tile.recordingDot.translation[0], originalInset)
+            m.assertEqual(tile.text.translation[0], originalInset + 34)
+            m.assertEqual(tile.title.width, originalWidth - 34)
+            m.assertEqual(tile.airtime.width, originalWidth - 34)
+            m.assertTrue(tile.highlight.visible)
+            m.assertEqual(m.top.selection.programId, "recordable")
+            m.assertEqual(m.node.cursor.windowStart, windowStart)
+        end function
+
+        @it("uses a smaller inline recording dot when the full dot would hide the labels")
+        function _()
+            tile = m.loadNarrowRecordingTile(600)
+            originalWidth = tile.title.width
+
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+
+            m.assertTrue(tile.recordingDot.visible)
+            m.assertEqual(tile.recordingDot.width, 12.0)
+            m.assertEqual(tile.recordingDot.height, 12.0)
+            m.assertEqual(tile.text.translation[0], 44.0)
+            m.assertTrue(tile.text.visible)
+            m.assertTrue(tile.airtime.visible)
+            m.assertEqual(tile.title.width, originalWidth - 18)
+        end function
+
+        @it("places the compact dot above the labels when an inline dot would hide them")
+        function _()
+            tile = m.loadNarrowRecordingTile(480)
+            originalWidth = tile.title.width
+
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+
+            m.assertTrue(tile.recordingDot.visible)
+            m.assertEqual(tile.recordingDot.width, 12.0)
+            m.assertTrue(tile.recordingDot.translation[1] + tile.recordingDot.height <= tile.text.translation[1])
+            m.assertTrue(tile.text.visible)
+            m.assertTrue(tile.airtime.visible)
+            m.assertEqual(tile.text.translation[0], 26.0)
+            m.assertEqual(tile.title.width, originalWidth)
+        end function
+
+        @it("restores the text inset and width when the timer is removed")
+        function _()
+            m.loadRecordingTile()
+            m.top.recordingTimers = { recordable: { id: "timer-1" } }
+            row = m.visibleRow(0)
+            tile = row.tilesByCell[row.focusedCell.ToStr()]
+            shiftedWidth = tile.title.width
+
+            m.top.recordingTimers = {}
+
+            m.assertFalse(tile.recordingDot.visible)
+            m.assertEqual(tile.text.translation[0], 26.0)
+            m.assertEqual(tile.title.width, shiftedWidth + 34)
+            m.assertEqual(tile.airtime.width, shiftedWidth + 34)
+        end function
+
+        @describe("playing program")
+
+        @it("moves from a later time window to the program at the playback timestamp")
+        function _()
+            m.loadChannels(3)
+            playbackTime = DateTime.NowSeconds() - 600
+            m.top.callFunc("refreshSchedule", [1], [
+                { Id: "playing", ChannelId: "channel-2", Name: "Playing", guideStart: playbackTime - 300, guideEnd: playbackTime + 300 }
+                { Id: "next", ChannelId: "channel-2", Name: "Next", guideStart: playbackTime + 300, guideEnd: playbackTime + 3600 }
+            ])
+            'bs:disable-next-line 1140
+            onKeyEvent("fastforward", true)
+            m.assertTrue(m.node.cursor.windowStart > playbackTime)
+
+            m.top.callFunc("highlightAiring", 1, playbackTime)
+            m.top.callFunc("resume", true)
+
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+            m.assertEqual(m.top.selection.programId, "playing")
+            m.assertEqual(m.top.selection.anchorTime, playbackTime)
+            m.assertTrue(m.node.cursor.windowStart <= playbackTime)
+            m.assertFalse(m.node.cursor.followsLiveTime)
+            m.top.callFunc("suspend")
+        end function
+
+        @it("advances the selected airing after seeding the guide at the live edge")
+        function _()
+            m.loadChannels(2)
+            now = DateTime.NowSeconds()
+            m.top.callFunc("refreshSchedule", [1], [
+                { Id: "playing", ChannelId: "channel-2", Name: "Playing", guideStart: now - 900, guideEnd: now - 5 }
+                { Id: "next", ChannelId: "channel-2", Name: "Next", guideStart: now - 5, guideEnd: now + 3600 }
+            ])
+            m.top.callFunc("highlightAiring", 1, now - 12, true)
+            m.top.callFunc("resume", true)
+            m.assertEqual(m.top.selection.programId, "playing")
+
+            'bs:disable-next-line 1140
+            onLiveProgramTimer()
+
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+            m.assertEqual(m.top.selection.programId, "next")
+            m.top.callFunc("suspend")
+        end function
+
+        @it("keeps guide selection when Favorites hides the playing channel")
+        function _()
+            m.loadChannels(2)
+            m.top.content.getChild(0).guideIsFavorite = true
+            m.top.callFunc("applyBrowsePreferences", "favorites", false)
+            selection = m.top.selection
+            windowStart = m.node.cursor.windowStart
+
+            m.top.callFunc("highlightAiring", 1, DateTime.NowSeconds() + 14400)
+
+            m.assertEqual(m.top.browseFilter, "favorites")
+            m.assertEqual(m.top.selection, selection)
+            m.assertEqual(m.node.cursor.windowStart, windowStart)
+        end function
+
+        @it("keeps guide selection when a visible channel's playing program fails the filter")
+        function _()
+            m.loadChannels(2)
+            now = DateTime.NowSeconds()
+            m.top.callFunc("refreshSchedule", [0, 1], [
+                { Id: "movie", ChannelId: "channel-1", Name: "Movie", IsMovie: true, guideStart: now - 900, guideEnd: now + 1800 }
+                { Id: "news", ChannelId: "channel-2", Name: "News", guideStart: now - 900, guideEnd: now + 900 }
+                { Id: "later", ChannelId: "channel-2", Name: "Later movie", IsMovie: true, guideStart: now + 900, guideEnd: now + 1800 }
+            ])
+            m.top.callFunc("applyBrowsePreferences", "movies", false)
+            selection = m.top.selection
+            m.assertEqual(selection.programId, "movie")
+
+            m.top.callFunc("highlightAiring", 1, now)
+
+            m.assertEqual(m.top.browseFilter, "movies")
+            m.assertEqual(m.top.selection, selection)
+        end function
+
+        @it("selects an unloaded channel and fills in its program when schedule arrives")
+        function _()
+            m.loadChannels(2)
+            now = DateTime.NowSeconds()
+            m.top.content.getChild(1).guideScheduleReady = false
+            m.top.callFunc("highlightAiring", 1, now)
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+            m.assertEqual(m.top.selection.anchorTime, now)
+            m.assertEqual(m.top.selection.programId, "")
+
+            m.top.content.getChild(1).guideScheduleReady = true
+            m.top.callFunc("refreshSchedule", [1], [
+                { Id: "playing", ChannelId: "channel-2", Name: "Playing", guideStart: now - 1800, guideEnd: now + 1800 }
+            ])
+
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+            m.assertEqual(m.top.selection.programId, "playing")
+        end function
+
+        @describe("guide viewport navigation")
+
+        @it("scrolls one row when moving down from the fourth to the fifth channel")
+        function _()
+            m.loadChannels(5)
+            m.top.setFocus(true)
+            ruler = m.top.findNode("timeRuler")
+            rulerPosition = ruler.translation
+            for stepIndex = 1 to 3
+                m.pressKey("down")
+            end for
+            m.assertEqual(m.top.selection.channelId, "channel-4")
+            m.assertEqual(m.visibleRow(3).group.translation, [0.0, 390.0])
+            m.assertEqual(m.visibleRow(4).group.translation, [0.0, 520.0])
+
+            m.pressKey("down")
+
+            m.assertEqual(m.top.selection.channelId, "channel-5")
+            m.assertEqual(m.visibleRow(1).group.translation, [0.0, 0.0])
+            m.assertEqual(m.visibleRow(4).group.translation, [0.0, 390.0])
+            m.assertEqual(ruler.translation, rulerPosition)
+            m.assertEqual(m.top.findNode("rowsViewport").clippingRect.height, 520.0)
+        end function
+
+        @it("keeps the scrolled channel in place while resizing visible rows")
+        function _()
+            m.loadChannels(6)
+            m.top.setFocus(true)
+            for stepIndex = 1 to 4
+                m.pressKey("down")
+            end for
+            m.top.compactRows = true
+
+            m.assertEqual(m.top.selection.channelId, "channel-5")
+            m.assertEqual(m.visibleRow(1).group.translation, [0.0, 0.0])
+            m.assertEqual(m.visibleRow(4).group.translation, [0.0, 366.0])
+            m.assertEqual(m.visibleRow(4).background.height, 117.0)
+
+            m.top.compactRows = false
+
+            m.assertEqual(m.top.selection.channelId, "channel-5")
+            m.assertEqual(m.visibleRow(4).group.translation, [0.0, 390.0])
+            m.assertEqual(m.visibleRow(4).background.height, 125.0)
+        end function
+
+        @describe("guide start navigation")
+
+        @it("returns from channel 31 to the first listing without changing the time window")
+        function _()
+            m.loadChannels(32)
+            'bs:disable-next-line 1140
+            onKeyEvent("fastforward", true)
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "first", ChannelId: "channel-1", Name: "First program", guideStart: windowStart + 300, guideEnd: windowStart + 1800 }
+            ])
+            for stepIndex = 1 to 30
+                'bs:disable-next-line 1140
+                onKeyEvent("down", true)
+                'bs:disable-next-line 1140
+                onKeyEvent("down", false)
+            end for
+            m.assertEqual(m.top.selection.channelId, "channel-31")
+
+            moved = m.top.callFunc("returnToStart")
+
+            m.assertTrue(moved)
+            m.assertEqual(m.top.selection.channelId, "channel-1")
+            m.assertEqual(m.top.selection.programId, "first")
+            m.assertEqual(m.node.cursor.windowStart, windowStart)
+            m.assertEqual(m.node.cursor.firstVisibleRow, 0)
+        end function
+
+        @it("uses the first channel in the active Browse filter")
+        function _()
+            m.loadChannels(3)
+            m.top.content.getChild(1).guideIsFavorite = true
+            m.top.content.getChild(2).guideIsFavorite = true
+            m.top.callFunc("applyBrowsePreferences", "favorites", false)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", false)
+            m.assertEqual(m.top.selection.channelId, "channel-3")
+
+            moved = m.top.callFunc("returnToStart")
+
+            m.assertTrue(moved)
+            m.assertEqual(m.top.selection.channelId, "channel-2")
+        end function
+
+        @it("recognizes when the first listing is already selected")
+        function _()
+            m.loadChannels(1)
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "first", ChannelId: "channel-1", Name: "First program", guideStart: windowStart, guideEnd: windowStart + 3600 }
+            ])
+
+            moved = m.top.callFunc("returnToStart")
+
+            m.assertFalse(moved)
+            m.assertEqual(m.top.selection.programId, "first")
+        end function
+
+        private function loadNarrowRecordingTile(duration as integer) as object
+            m.loadRecordingTile(duration)
+            m.top.callFunc("highlightAiring", 0, m.node.cursor.windowStart + 1)
+            row = m.visibleRow(0)
+            return row.tilesByCell[row.focusedCell.ToStr()]
+        end function
+
+        private sub loadRecordingTile(duration = 3600 as integer)
+            m.loadChannels(1)
+            m.top.recordingTimers = {}
+            windowStart = m.node.cursor.windowStart
+            m.top.callFunc("refreshSchedule", [0], [
+                { Id: "recordable", ChannelId: "channel-1", Name: "Recordable", guideStart: windowStart, guideEnd: windowStart + duration }
+                { Id: "next-airing", ChannelId: "channel-1", Name: "Next airing", guideStart: windowStart + duration, guideEnd: windowStart + 7200 }
+            ])
+            m.top.setFocus(true)
+        end sub
+
+        private function visibleRow(position as integer) as dynamic
+            for each row in m.node.grid.rows
+                if row.index = position then return row
+            end for
+            return invalid
+        end function
+
+        private sub pressKey(key as string)
+            'bs:disable-next-line 1140
+            onKeyEvent(key, true)
+            'bs:disable-next-line 1140
+            onKeyEvent(key, false)
+        end sub
+
+        private sub loadChannels(count as integer)
+            m.top.content = invalid
+            m.top.scheduleWindow = invalid
+            m.top.callFunc("applyBrowsePreferences", "all", false)
+            channels = CreateObject("roSGNode", "ContentNode")
+            for channelIndex = 1 to count
+                channel = channels.createChild("ContentNode")
+                channel.Id = "channel-" + channelIndex.ToStr()
+                channel.Title = "Channel " + channelIndex.ToStr()
+                channel.addFields({ guideIsFavorite: false, guideScheduleReady: true })
+            end for
+            now = DateTime.NowSeconds()
+            m.top.content = channels
+            m.top.scheduleWindow = { startTime: now - 3600, endTime: now + 43200 }
+        end sub
+
+    end class
+
+end namespace

@@ -56,6 +56,7 @@ The dialog owns action availability and emits the existing item/action payload
 before closing. MediaActionsContent owns the header, row order, and remote navigation.
 DialogOptionButton centers the icon vertically and gives wrapped and scrolling
 labels the full row height with a 3-pixel downward offset to visually align the lettering with the icon.
+For text-only options, the icon is hidden and the label starts at the same 28-pixel left inset as the icon in illustrated rows.
 Delete uses DialogDangerOptionButton with the same resting appearance and a
 solid red highlight with a white icon and label when focused.
 Each launcher publishes the selected item metadata, artwork, source page, and offered options
@@ -95,6 +96,10 @@ deadline. Results are matched to the originating task. A late response after a
 deadline has no effect. MediaActionsController checks the session before publishing item
 changes. If the viewer has returned to the same server and account, a completed
 delete still refreshes their data. Artwork edits publish `Events.Media.ArtworkChanged`. For media state and deletion, pages subscribe to `Events.Media.ItemChanged` and handle changes for their server and user.
+The controller handles `Events.Media.Favorite` and `Events.Media.Unfavorite` from the guide.
+Each carries item metadata and the originating session generation. The controller uses
+active-session credentials, rejects stale intents, and ignores a guide command while a
+favorite write is pending for the same server, user, and item.
 A rejected Live TV channel favorite publishes the fingerprint of the operation's
 token through the auth event bus. The operation still completes and releases
 the pending favorite. AuthController owns the sign-in decision.

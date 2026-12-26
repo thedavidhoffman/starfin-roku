@@ -1,0 +1,84 @@
+import "pkg:/source/tv/LiveTvRecording.bs"
+import "pkg:/source/tv/LiveTvGuideOptions.bs"
+
+'-------------------------------------------------------------------------------
+' openProgramActions
+'-------------------------------------------------------------------------------
+sub openProgramActions()
+    m.top.selectedAction = ""
+    m.top.showTitle = false
+    m.top.contentMargin = 52
+    m.top.untitledContentTop = m.top.contentMargin
+    m.top.dialogWidth = 1440
+    m.top.closeOnContentSelected = false
+    m.top.contentComponentName = "LiveTvGuideActionsContent"
+
+    summary = m.top.programSummary
+    if summary = invalid then summary = {}
+    watchLabel = summary.isFuture = true ? "Watch channel now" : "Watch"
+    recordLabel = summary.isSeries = true ? "Record episode" : "Record"
+    options = [{ id: LiveTvGuideOptions.Action.Watch, label: watchLabel, icon: "pkg:/images/icons/media-toolbar/play-light.png", focusedIcon: "pkg:/images/icons/media-toolbar/play-focused.png" }]
+    if m.top.recordingAction = LiveTvGuideOptions.Action.Record then
+        options.Push({ id: LiveTvGuideOptions.Action.Record, label: recordLabel, icon: "pkg:/images/icons/live-tv-record.png", focusedIcon: "pkg:/images/icons/live-tv-record-focused.png" })
+    else if m.top.recordingAction = LiveTvGuideOptions.Action.CancelRecording then
+        options.Push({ id: LiveTvGuideOptions.Action.CancelRecording, label: summary.isSeries = true ? "Cancel episode recording" : "Cancel recording", icon: "pkg:/images/icons/live-tv-cancel.png", destructive: true })
+    else if m.top.recordingAction = LiveTvGuideOptions.Action.StopRecording then
+        options.Push({ id: LiveTvGuideOptions.Action.StopRecording, label: "Stop recording", icon: "pkg:/images/icons/playback-controls/stop-unfocused.png", destructive: true })
+    end if
+    if summary.seriesAction = LiveTvGuideOptions.Action.RecordSeries then
+        options.Push({ id: LiveTvGuideOptions.Action.RecordSeries, label: "Record series", icon: "pkg:/images/icons/media-toolbar/series-tv-light.png", focusedIcon: "pkg:/images/icons/media-toolbar/series-tv-focused.png" })
+    else if summary.seriesAction = LiveTvGuideOptions.Action.CancelSeries then
+        options.Push({ id: LiveTvGuideOptions.Action.CancelSeries, label: "Cancel series recording", icon: "pkg:/images/icons/media-toolbar/series-tv-light.png", destructive: true })
+    end if
+    options.Push(LiveTvGuideOptions.FavoriteOption(m.top.channelFavorite))
+
+    content = m.top.callFunc("getContentComponent")
+    content.unobserveField("actionSelected")
+    content.observeField("actionSelected", "onActionSelected")
+    summary.defaultAction = LiveTvGuideOptions.Action.Watch
+    if summary.isFuture = true and m.top.recordingAction = LiveTvGuideOptions.Action.Record and summary.seriesAction <> LiveTvGuideOptions.Action.CancelSeries then summary.defaultAction = LiveTvGuideOptions.Action.Record
+    content.unobserveField("contentHeight")
+    content.observeField("contentHeight", "onContentHeightChanged")
+    content.callFunc("configureActions", m.top.programTitle, options, m.top.dialogWidth - 2 * m.top.contentMargin, summary)
+    m.top.callFunc("openDialog")
+end sub
+
+'-------------------------------------------------------------------------------
+' onContentHeightChanged
+'-------------------------------------------------------------------------------
+sub onContentHeightChanged(event as object)
+    m.top.callFunc("fitContentHeight", event.getData())
+end sub
+
+'-------------------------------------------------------------------------------
+' focusContent
+'-------------------------------------------------------------------------------
+function focusContent() as boolean
+    content = m.top.callFunc("getContentComponent")
+    content.callFunc("focusActions")
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' onActionSelected
+'-------------------------------------------------------------------------------
+sub onActionSelected(event as object)
+    action = event.getData()
+    if action = LiveTvGuideOptions.Action.RecordSeries then
+        showSeriesChoices()
+        return
+    end if
+    m.top.selectedAction = action
+    m.top.callFunc("closeDialog")
+end sub
+
+'-------------------------------------------------------------------------------
+' showSeriesChoices
+'-------------------------------------------------------------------------------
+sub showSeriesChoices()
+    m.top.dialogWidth = 720
+    options = LiveTvRecording.SeriesOptions()
+    content = m.top.callFunc("getContentComponent")
+    content.callFunc("configureActions", m.top.programTitle, options, m.top.dialogWidth - 2 * m.top.contentMargin, { seriesPicker: true })
+    content.callFunc("focusActions")
+end sub

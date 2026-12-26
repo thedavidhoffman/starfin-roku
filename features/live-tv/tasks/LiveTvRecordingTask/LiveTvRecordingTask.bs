@@ -1,0 +1,262 @@
+import "pkg:/source/tv/LiveTvRecording.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/task-lifecycle/TaskRequest.bs"
+import "pkg:/source/task-lifecycle/RequestFailure.bs"
+import "pkg:/source/Array.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/EventBus.bs"
+import "pkg:/source/Encode.bs"
+import "pkg:/source/Json.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/String.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    validationError = TaskRequest.ValidateRequest(request, "liveTvRecording")
+    if validationError <> invalid then
+        m.top.response = validationError
+        return
+    end if
+
+    if request.command = LiveTvRecording.Command.Folders then
+        response = sendTimerRequest(request, "/LiveTv/Recordings/Folders?userId=" + Encode.Url(request.userId), "GET")
+        if response.ok = true and not Arrays.IsArray(response.data?.Items) then response = { ok: false, errorMessage: "Invalid recording folder list." }
+        m.top.response = response
+    else if request.command = LiveTvRecording.Command.Schedule or request.command = LiveTvRecording.Command.Series then
+        m.top.response = loadScheduleEntries(request)
+    else if request.command = LiveTvRecording.Command.UpdateRule or request.command = LiveTvRecording.Command.RemoveRule then
+        publishScheduleResult(request, changeScheduledRule(request), true)
+    else if request.command = LiveTvRecording.Command.List then
+        m.top.response = loadRecordingTimers(request)
+    else if request.command = LiveTvRecording.Command.RecordSeries or request.command = LiveTvRecording.Command.CancelSeries then
+        m.top.response = changeSeriesRule(request)
+    else if request.fromSchedule = true and (request.command = LiveTvRecording.Command.Cancel or request.command = LiveTvRecording.Command.Stop) then
+        publishScheduleResult(request, changeScheduledAiring(request), false)
+    else if request.command = LiveTvRecording.Command.Record or request.command = LiveTvRecording.Command.Cancel or request.command = LiveTvRecording.Command.Stop then
+        m.top.response = changeRecordingTimer(request)
+    else
+        m.top.response = { ok: false, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid recording command." }
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' publishScheduleResult
+'-------------------------------------------------------------------------------
+sub publishScheduleResult(request as object, response as object, seriesChanged as boolean)
+    if response.ok = true and response.optionsChanged <> true and request.sessionGeneration <> invalid then
+        EventBus.Publish(Events.LiveTv.ScheduleChanged, { sessionGeneration: request.sessionGeneration, seriesChanged: seriesChanged })
+    end if
+    m.top.response = response
+end sub
+
+'-------------------------------------------------------------------------------
+' loadScheduleEntries
+'-------------------------------------------------------------------------------
+function loadScheduleEntries(request as object) as object
+    path = request.command = LiveTvRecording.Command.Series ? "/LiveTv/SeriesTimers" : "/LiveTv/Timers"
+    response = sendTimerRequest(request, path, "GET")
+    if response.ok <> true then return response
+    if not Arrays.IsArray(response.data?.Items) then return { ok: false, errorMessage: "Invalid recording list." }
+    return { ok: true, items: response.data.Items }
+end function
+
+'-------------------------------------------------------------------------------
+' changeScheduledRule
+'-------------------------------------------------------------------------------
+function changeScheduledRule(request as object) as object
+    if Strings.Trim(request.seriesTimerId) = "" then return { ok: false, errorMessage: "Missing series recording ID." }
+    path = "/LiveTv/SeriesTimers/" + Encode.Url(request.seriesTimerId)
+    response = sendTimerRequest(request, path, "GET")
+    if response.ok <> true then return response
+    rule = response.data
+    if not Arrays.IsAssocArray(rule) or rule.Id <> request.seriesTimerId then return { ok: false, errorMessage: "Series recording changed." }
+    if LiveTvRecording.RuleChoice(rule) <> request.expectedChoice then return { ok: false, errorMessage: "Series settings changed. Review the current settings." }
+    if request.command = LiveTvRecording.Command.RemoveRule then return sendTimerRequest(request, path, "DELETE")
+    if not LiveTvRecording.IsSeriesChoice(request.choice) then return { ok: false, errorMessage: "Invalid episode choice." }
+    LiveTvRecording.ApplyRuleChoice(rule, request.choice)
+    return sendTimerRequest(request, path, "POST", Json.Serialize(rule))
+end function
+
+'-------------------------------------------------------------------------------
+' changeScheduledAiring
+'-------------------------------------------------------------------------------
+function changeScheduledAiring(request as object) as object
+    if Strings.Trim(request.timerId) = "" then return { ok: false, errorMessage: "Missing recording ID." }
+    path = "/LiveTv/Timers/" + Encode.Url(request.timerId)
+    response = sendTimerRequest(request, path, "GET")
+    if response.ok <> true then return response
+    airing = response.data
+    if not Arrays.IsAssocArray(airing) or airing.Id <> request.timerId then return { ok: true, optionsChanged: true }
+    status = airing.Status
+    if status <> LiveTvRecording.Status.Recording and status <> LiveTvRecording.Status.Scheduled and status <> LiveTvRecording.Status.ConflictedOk and status <> LiveTvRecording.Status.ConflictedNotOk then return { ok: true, optionsChanged: true }
+    timer = { id: airing.Id, inProgress: status = LiveTvRecording.Status.Recording, prePaddingSeconds: airing.PrePaddingSeconds }
+    airingStart = DateTime.FromIsoSeconds(airing.StartDate)
+    airingEnd = DateTime.FromIsoSeconds(airing.EndDate)
+    if airingStart <> request.startTime or airingEnd <> request.endTime then return { ok: true, optionsChanged: true }
+    if LiveTvRecording.AvailableCommand(timer, airingStart, airingEnd, DateTime.NowSeconds()) <> request.command then return { ok: true, optionsChanged: true }
+    return sendTimerRequest(request, path, "DELETE")
+end function
+
+'-------------------------------------------------------------------------------
+' loadRecordingTimers
+'-------------------------------------------------------------------------------
+function loadRecordingTimers(request as object) as object
+    response = sendTimerRequest(request, "/LiveTv/Timers", "GET")
+    if response.ok <> true then return response
+    if not Arrays.IsAssocArray(response.data) or not Arrays.IsArray(response.data.Items) then
+        return { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "The server returned an invalid recording schedule." }
+    end if
+
+    timers = {}
+    for each item in response.data.Items
+        if not Arrays.IsAssocArray(item) then continue for
+        programId = LCase(Strings.ToString(item.ProgramId))
+        timerId = Strings.ToString(item.Id)
+        if programId = "" or timerId = "" then continue for
+        status = item.Status
+        if status = LiveTvRecording.Status.Scheduled or status = LiveTvRecording.Status.Recording or status = LiveTvRecording.Status.ConflictedOk or status = LiveTvRecording.Status.ConflictedNotOk then
+            timers[programId] = {
+                id: timerId
+                inProgress: status = LiveTvRecording.Status.Recording
+                startTime: DateTime.FromIsoSeconds(item.StartDate)
+                prePaddingSeconds: Number.ToInteger(item.PrePaddingSeconds, 0)
+            }
+        end if
+    end for
+    return { ok: true, timers: timers }
+end function
+
+'-------------------------------------------------------------------------------
+' changeSeriesRule
+'-------------------------------------------------------------------------------
+function changeSeriesRule(request as object) as object
+    creating = request.command = LiveTvRecording.Command.RecordSeries
+    if Strings.ToString(request.programId) = "" or request.seriesTimerId = invalid then
+        return { ok: false, errorMessage: "Missing series recording information." }
+    end if
+    if creating then
+        if request.seriesTimerId <> "" or not LiveTvRecording.IsSeriesChoice(request.choice) then return { ok: false, errorMessage: "Invalid series recording choice." }
+        defaults = sendTimerRequest(request, "/LiveTv/Timers/Defaults?ProgramId=" + Encode.Url(request.programId), "GET")
+        if defaults.ok <> true then return defaults
+        if not Arrays.IsAssocArray(defaults.data) then return { ok: false, errorMessage: "The server returned invalid recording defaults." }
+        payload = defaults.data
+        payload["ProgramId"] = request.programId
+        LiveTvRecording.ApplyRuleChoice(payload, request.choice)
+        body = Json.Serialize(payload)
+    else if request.seriesTimerId = "" then
+        return { ok: false, errorMessage: "Missing series recording ID." }
+    end if
+
+    ' A skipped episode can have a series rule even when it has no active episode timer.
+    airing = sendTimerRequest(request, "/LiveTv/Programs/" + Encode.Url(request.programId), "GET")
+    if airing.ok <> true then return airing
+    program = airing.data
+    if not Arrays.IsAssocArray(program) or LCase(Strings.ToString(program.Id)) <> LCase(request.programId) then return { ok: false, errorMessage: "Unable to verify the selected airing." }
+    if program.IsSeries <> true or DateTime.FromIsoSeconds(program.EndDate) <= DateTime.NowSeconds() or Strings.ToString(program.SeriesTimerId) <> request.seriesTimerId then
+        result = { ok: true, optionsChanged: true }
+    else if creating then
+        result = sendTimerRequest(request, "/LiveTv/SeriesTimers", "POST", body)
+    else
+        result = sendTimerRequest(request, "/LiveTv/SeriesTimers/" + Encode.Url(request.seriesTimerId), "DELETE")
+    end if
+
+    if result.authExpired = true then return result
+    ' A lost write response is ambiguous. Refresh listings and timers without replaying the write.
+    result.refreshSeriesListings = true
+    snapshot = loadRecordingTimers(request)
+    if snapshot.authExpired = true then return snapshot
+    if snapshot.ok = true then
+        result.timers = snapshot.timers
+    else
+        result.refreshPending = true
+    end if
+    return result
+end function
+
+'-------------------------------------------------------------------------------
+' changeRecordingTimer
+'-------------------------------------------------------------------------------
+function changeRecordingTimer(request as object) as object
+    if Strings.ToString(request.programId) = "" or request.startTime = invalid or request.endTime = invalid or request.timerId = invalid then
+        return { ok: false, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid recording airing." }
+    end if
+    if request.command = LiveTvRecording.Command.Record then
+        defaults = sendTimerRequest(request, "/LiveTv/Timers/Defaults?ProgramId=" + Encode.Url(request.programId), "GET")
+        if defaults.ok <> true then return defaults
+        if not Arrays.IsAssocArray(defaults.data) then
+            return { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "The server returned invalid recording defaults." }
+        end if
+        payload = defaults.data
+        payload.ProgramId = request.programId
+        body = Json.Serialize(payload)
+    end if
+
+    ' Read timer state after preparing the payload so this is the last request before the write.
+    snapshot = loadRecordingTimers(request)
+    if snapshot.ok <> true then return snapshot
+
+    programId = LCase(request.programId)
+    timer = snapshot.timers[programId]
+    actualTimerId = ""
+    if timer <> invalid then actualTimerId = timer.id
+    available = LiveTvRecording.AvailableCommand(timer, request.startTime, request.endTime, DateTime.NowSeconds())
+    if actualTimerId <> request.timerId or available <> request.command then
+        snapshot.optionsChanged = true
+        return snapshot
+    end if
+
+    if request.command = LiveTvRecording.Command.Record then
+        writeResponse = sendTimerRequest(request, "/LiveTv/Timers", "POST", body)
+    else
+        writeResponse = sendTimerRequest(request, "/LiveTv/Timers/" + Encode.Url(timer.id), "DELETE")
+    end if
+
+    return reconcileRecordingWrite(request, programId, timer <> invalid, snapshot.timers, writeResponse)
+end function
+
+'-------------------------------------------------------------------------------
+' reconcileRecordingWrite
+'-------------------------------------------------------------------------------
+function reconcileRecordingWrite(request as object, programId as string, cancelledTimer as boolean, timers as object, writeResponse as object) as object
+    if writeResponse.authExpired = true then return writeResponse
+    ' A timed-out write may have reached Jellyfin. Retry only the timer read.
+    refreshed = loadRecordingTimers(request)
+    if refreshed.ok <> true and refreshed.authExpired <> true then refreshed = loadRecordingTimers(request)
+    if refreshed.authExpired = true then return refreshed
+    if refreshed.ok = true then
+        writeResponse.timers = refreshed.timers
+        return writeResponse
+    end if
+
+    writeResponse.refreshPending = true
+    if writeResponse.ok <> true then return writeResponse
+
+    ' Acknowledged writes can update the dot before the server supplies the new timer ID.
+    if cancelledTimer then
+        timers.Delete(programId)
+    else
+        timers[programId] = { id: "" }
+    end if
+    writeResponse.timers = timers
+    return writeResponse
+end function
+
+'-------------------------------------------------------------------------------
+' sendTimerRequest
+'-------------------------------------------------------------------------------
+function sendTimerRequest(request as object, path as string, method as string, body = invalid as dynamic) as object
+    response = HttpClient.Request(request.server + path, method, invalid, body, JellyfinAuth.BuildTokenHeaders(request.token), true, LiveTvRecording.RequestTimeoutMs)
+    if response.authExpired = true then response.token = request.token
+    return response
+end function

@@ -1,0 +1,1282 @@
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Number.bs"
+
+namespace tests
+
+    @SGNode("LiveTV")
+    @suite("LiveTV component")
+    class LiveTVTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.node.liveTvState.request = { server: "http://server", token: "token", userId: "user", sessionGeneration: 5 }
+            m.node.liveTvState.isLoading = false
+            m.node.liveTvState.hasLoaded = false
+            m.node.liveTvState.genres = {}
+            m.node.liveTvState.guideContent = invalid
+            m.top.playSelected = invalid
+            m.global.mediaFavorite = invalid
+            m.global.mediaUnfavorite = invalid
+            m.top.fullscreenRequested = false
+            m.top.closeRequested = false
+            m.top.windowedPlayback = false
+            m.top.callFunc("handlePlaybackExitClosed", "")
+            m.top.overlayRequested = invalid
+            m.node.guideOptions.selection = invalid
+            m.top.findNode("guideGrid").content = CreateObject("roSGNode", "ContentNode")
+        end function
+
+        @describe("declarative component contract")
+
+        @it("leaves the preview background transparent")
+        function _()
+            m.assertInvalid(m.top.findNode("previewBg"))
+        end function
+
+        @it("declares the emptyPreviewGroup node")
+        function _()
+            m.assertNotInvalid(m.top.findNode("emptyPreviewGroup"))
+        end function
+
+        @it("declares the emptyPreviewTitle node")
+        function _()
+            m.assertNotInvalid(m.top.findNode("emptyPreviewTitle"))
+        end function
+
+        @it("declares the emptyPreviewMessage node")
+        function _()
+            m.assertNotInvalid(m.top.findNode("emptyPreviewMessage"))
+        end function
+
+        @it("declares the guideGrid node")
+        function _()
+            m.assertNotInvalid(m.top.findNode("guideGrid"))
+        end function
+
+        @it("declares the channelsTask node")
+        function _()
+            m.assertNotInvalid(m.top.findNode("channelsTask"))
+        end function
+
+        @it("declares the scheduleBatchTimer node")
+        function _()
+            m.assertNotInvalid(m.top.findNode("scheduleBatchTimer"))
+        end function
+
+        @describe("program options")
+
+        @it("offers Record on an unscheduled airing with management permission")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "record")
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("shows the series cancellation action even when the episode timer was skipped")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            program = m.createProgram("airing", "channel-1")
+            program.IsSeries = true
+            program.SeriesTimerId = "rule-1"
+            grid.content.getChild(0).guideScheduleReady = true
+            grid.callFunc("refreshSchedule", [0], [program])
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.programSummary.seriesAction, "cancelSeries")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "record")
+        end function
+
+        @it("hides series actions for a read-only viewer")
+        function _()
+            grid = m.prepareProgramOptions(false, false)
+            program = m.createProgram("airing", "channel-1")
+            program.IsSeries = true
+            grid.content.getChild(0).guideScheduleReady = true
+            grid.callFunc("refreshSchedule", [0], [program])
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.programSummary.seriesAction, "")
+        end function
+
+        @it("opens the menu without Record while a timer refresh is in flight")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            task = m.prepareRecordingResponse("list")
+            m.node.recording.timers = { airing: { id: "cached-timer" } }
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+            m.assertTrue(m.node.recording.task.isSameNode(task))
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
+            m.assertEqual(m.top.playSelected.itemId, "channel-1")
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(task, { ok: true, timers: {} }))
+        end function
+
+        @it("does not offer Record after the initial timer read fails")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            task = m.prepareRecordingResponse("list")
+            m.node.recording.timersConfirmed = false
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(task, { ok: false, status: 503 }))
+            ' Exercise the menu after failure without starting another HTTP task.
+            m.node.liveTvState.request = invalid
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+            m.assertFalse(m.node.recording.timersConfirmed)
+        end function
+
+        @it("releases the rejected recording task and publishes only its token fingerprint")
+        function _()
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+            task = m.prepareRecordingResponse("list")
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(task, { ok: false, status: 401, authExpired: true, token: "abc" }))
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertInvalid(task.getParent())
+            m.assertInvalid(m.node.recording.task)
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" })
+        end function
+
+        @it("reports a rejected recording request in the guide when fingerprinting fails")
+        function _()
+            m.node.recording.active = true
+            m.top.visible = true
+            task = m.prepareRecordingResponse("record")
+            m.stubCall(AuthToken.Fingerprint, function(token)
+                return ""
+            end function)
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(task, { ok: false, status: 401, authExpired: true, token: "abc" }))
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertEqual(getGlobalAa().requestFailureMessage, "Unable to update the recording.")
+            m.assertEqual(listener.deliveries, 0)
+            m.assertInvalid(m.node.recording.task)
+            getGlobalAa().Delete("requestFailureMessage")
+        end function
+
+        @it("does not replace the open program menu when timers are recovered")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            m.node.recording.timersConfirmed = false
+            task = m.prepareRecordingResponse("list")
+            grid.optionsRequested = grid.selection
+            requestId = m.top.overlayRequested.requestId
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } }))
+
+            m.assertTrue(m.node.recording.timersConfirmed)
+            m.assertEqual(grid.recordingTimers.airing.id, "timer-1")
+            m.assertEqual(m.top.overlayRequested.requestId, requestId)
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+        end function
+
+        @it("does not write if timer status becomes unconfirmed before Record is selected")
+        function _()
+            grid = m.prepareProgramOptions(true, false)
+            grid.optionsRequested = grid.selection
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            m.node.recording.timersConfirmed = false
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "record", true)
+
+            m.assertInvalid(m.node.recording.task)
+            m.assertTrue(grid.hasFocus())
+            m.assertEqual(getGlobalAa().requestFailureMessage, "Recording options changed. Press OK again to see the available actions.")
+            getGlobalAa().Delete("requestFailureMessage")
+        end function
+
+        @it("uses the selected program thumbnail for the dialog when primary artwork is missing")
+        function _()
+            grid = m.prepareProgramOptions(false, false)
+            program = m.createProgram("thumbnail-airing", "channel-1")
+            program.ImageTags = { Thumb: "guide-thumb" }
+            grid.callFunc("refreshSchedule", [0], [program])
+
+            grid.optionsRequested = grid.selection
+
+            artworkUri = m.top.overlayRequested.programSummary.artworkUri
+            m.assertTrue(Instr(1, artworkUri, "/Images/Thumb") > 0)
+            m.assertEqual(artworkUri, m.top.findNode("previewArtwork").uri)
+        end function
+
+        @it("opens the menu for a read-only viewer even when the airing has a timer")
+        function _()
+            grid = m.prepareProgramOptions(false, true)
+            m.node.recording.timers = { airing: { id: "timer-1" } }
+
+            grid.optionsRequested = grid.selection
+
+            m.assertEqual(m.top.overlayRequested.id, "liveTvProgramActions")
+            m.assertEqual(m.top.overlayRequested.recordingAction, "")
+            m.assertTrue(m.top.overlayRequested.channelFavorite)
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("Watch tunes the captured channel through the guide playback event")
+        function _()
+            grid = m.prepareProgramOptions(false, false)
+            grid.optionsRequested = grid.selection
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
+
+            m.assertEqual(m.top.playSelected.itemId, "channel-1")
+            m.assertEqual(m.top.playSelected.item.CurrentProgram.Id, "airing")
+        end function
+
+        @it("Favorite adds the selected program's channel without tuning it")
+        function _()
+            grid = m.prepareProgramOptions(false, false)
+            grid.optionsRequested = grid.selection
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "channelFavorite", true)
+
+            m.assertEqual(m.global.mediaFavorite.item.Id, "channel-1")
+            m.assertEqual(m.global.mediaFavorite.sessionGeneration, 5)
+            m.assertFalse(grid.content.getChild(0).guideIsFavorite)
+            m.assertInvalid(m.global.mediaFavorite.token)
+            m.assertInvalid(m.global.mediaUnfavorite)
+            m.assertInvalid(m.top.playSelected)
+        end function
+
+        @it("Unfavorite submits the captured channel to the existing favorite workflow")
+        function _()
+            grid = m.prepareProgramOptions(false, true)
+            grid.optionsRequested = grid.selection
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "channelFavorite", true)
+
+            m.assertEqual(m.global.mediaUnfavorite.item.Id, "channel-1")
+            m.assertEqual(m.global.mediaUnfavorite.sessionGeneration, 5)
+            m.assertTrue(m.node.guideGrid.content.getChild(0).guideIsFavorite)
+            m.assertInvalid(m.global.mediaUnfavorite.token)
+            m.assertInvalid(m.global.mediaFavorite)
+            m.assertTrue(grid.hasFocus())
+        end function
+
+        @describe("recording state")
+
+        @it("publishes an acknowledged recording while waiting for the timer ID")
+        function _()
+            task = m.prepareRecordingResponse("record")
+            m.node.recording.active = false
+            event = m.taskResponse(task, { ok: true, refreshPending: true, timers: { airing: { id: "" } } })
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+
+            m.assertFalse(m.node.recording.timersConfirmed)
+            m.assertNotInvalid(m.node.guideGrid.recordingTimers.airing)
+        end function
+
+        @it("publishes server timers even if the viewer left the guide while the request was pending")
+        function _()
+            task = m.prepareRecordingResponse("list")
+            m.node.recording.active = false
+            m.node.recording.timersConfirmed = false
+            event = m.taskResponse(task, { ok: true, timers: { airing: { id: "timer-1" } } })
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(event)
+
+            m.assertEqual(m.node.guideGrid.recordingTimers.airing.id, "timer-1")
+            m.assertTrue(m.node.recording.timersConfirmed)
+            m.assertInvalid(m.node.recording.task)
+            m.assertInvalid(m.top.overlayRequested)
+        end function
+
+        @it("keeps a scheduled recording when Options is repeated and the menu is dismissed")
+        function _()
+            m.openRecordingOptions(false, false)
+            requestId = m.top.overlayRequested.requestId
+            m.node.guideGrid.optionsRequested = m.node.guideGrid.selection
+
+            m.assertEqual(m.top.overlayRequested.requestId, requestId)
+            m.assertEqual(m.top.overlayRequested.recordingAction, "cancelRecording")
+            m.assertInvalid(m.node.recording.task)
+            m.top.callFunc("handleGuideOptionsClosed", requestId, "", true)
+
+            m.assertEqual(m.node.recording.timers.airing.id, "timer-1")
+            m.assertInvalid(m.node.recording.task)
+            m.assertInvalid(m.global.mediaFavorite)
+            m.assertInvalid(m.global.mediaUnfavorite)
+            m.assertInvalid(m.top.playSelected)
+            m.assertTrue(m.node.guideGrid.hasFocus())
+        end function
+
+        @it("offers Stop on an active recording without starting a recording task")
+        function _()
+            m.openRecordingOptions(false, true)
+
+            m.assertEqual(m.top.overlayRequested.recordingAction, "stopRecording")
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("still offers Stop when reopening an ended airing during post-padding")
+        function _()
+            now = DateTime.NowSeconds()
+            m.stubCall(DateTime.NowSeconds, now)
+            m.openRecordingOptions(false, true)
+            grid = m.node.guideGrid
+            target = grid.selection
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "", true)
+
+            m.stubCall(DateTime.NowSeconds, now + 1801)
+            grid.optionsRequested = target
+
+            m.assertEqual(m.top.overlayRequested.recordingAction, "stopRecording")
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("Watch tunes the captured airing without stopping its recording")
+        function _()
+            m.openRecordingOptions(false, false)
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "watch", true)
+
+            m.assertEqual(m.top.playSelected.itemId, "channel-1")
+            m.assertEqual(m.top.playSelected.item.CurrentProgram.Id, "airing")
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("Unfavorite uses the captured channel without stopping its recording")
+        function _()
+            m.openRecordingOptions(true, false)
+            m.assertTrue(m.top.overlayRequested.channelFavorite)
+
+            m.top.callFunc("handleGuideOptionsClosed", m.top.overlayRequested.requestId, "channelFavorite", true)
+
+            m.assertEqual(m.global.mediaUnfavorite.item.Id, "channel-1")
+            m.assertEqual(m.global.mediaUnfavorite.sessionGeneration, 5)
+            m.assertInvalid(m.global.mediaUnfavorite.token)
+            m.assertInvalid(m.global.mediaFavorite)
+            m.assertEqual(m.node.recording.timers.airing.id, "timer-1")
+            m.assertInvalid(m.node.recording.task)
+            m.assertTrue(m.node.guideGrid.hasFocus())
+        end function
+
+        @describe("guide rendering")
+
+        @it("resumes live rollover when the windowed guide opens on a live-edge airing")
+        function _()
+            grid = m.top.findNode("guideGrid")
+            now = DateTime.NowSeconds()
+            channel = grid.content.createChild("ContentNode")
+            channel.Id = "playing-channel"
+            channel.addFields({ guideIsFavorite: false, guideScheduleReady: true })
+            grid.scheduleWindow = { startTime: now - 3600, endTime: now + 10800 }
+            grid.callFunc("refreshSchedule", [0], [
+                { Id: "playing", ChannelId: channel.Id, Name: "Playing", guideStart: now - 900, guideEnd: now + 900 }
+            ])
+            m.node.liveTvState.channelIndex = { "playing-channel": 0 }
+            m.node.liveTvState.hasLoaded = true
+            m.top.windowedPlayback = true
+
+            m.top.callFunc("activate", { channelId: channel.Id, timestamp: now - 12, atLiveEdge: true })
+
+            m.assertEqual(grid.selection.programId, "playing")
+            m.assertEqual(grid.selection.anchorTime, now - 12)
+            m.assertEqual(grid.findNode("liveProgramTimer").control, "start")
+            m.top.callFunc("deactivate")
+        end function
+
+        @it("uses four full rows and a narrow preview during windowed playback")
+        function _()
+            guide = CreateObject("roSGNode", "LiveTV")
+            grid = guide.findNode("guideGrid")
+
+            guide.windowedPlayback = true
+
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 488.0)
+            m.assertEqual(grid.translation[1], 535.0)
+            m.assertEqual(guide.findNode("guideActions").translation, [1888.0, 466.0])
+            m.assertEqual(guide.findNode("previewTitle").width, 992.0)
+            m.assertEqual(guide.findNode("previewOverview").width, 992.0)
+            m.assertEqual(guide.findNode("previewOverview").maxLines, 6)
+            m.assertFalse(guide.findNode("previewArtwork").visible)
+        end function
+
+        @it("moves the toolbar and ruler together and restores full rows when preview closes")
+        function _()
+            guide = CreateObject("roSGNode", "LiveTV")
+            grid = guide.findNode("guideGrid")
+            toolbar = guide.findNode("guideActions")
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 520.0)
+            m.assertEqual(grid.translation, [0.0, 503.0])
+            m.assertEqual(toolbar.translation, [1888.0, 434.0])
+
+            guide.windowedPlayback = true
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 488.0)
+            m.assertEqual(grid.translation, [0.0, 535.0])
+            m.assertEqual(toolbar.translation, [1888.0, 466.0])
+
+            guide.windowedPlayback = false
+
+            m.assertEqual(grid.findNode("rowsViewport").clippingRect.height, 520.0)
+            m.assertEqual(grid.translation, [0.0, 503.0])
+            m.assertEqual(toolbar.translation, [1888.0, 434.0])
+        end function
+
+        @it("lays out the guide-only preview at the left margin when artwork is missing")
+        function _()
+            guide = CreateObject("roSGNode", "LiveTV")
+
+            m.assertFalse(guide.findNode("previewArtwork").visible)
+            m.assertEqual(guide.findNode("previewText").translation, [0.0, 0.0])
+            m.assertEqual(guide.findNode("previewTitle").width, 1120.0)
+            m.assertEqual(guide.findNode("previewOverview").width, 1120.0)
+            m.assertEqual(guide.findNode("previewOverview").maxLines, 6)
+        end function
+
+        @it("hides the guide clock during windowed playback and restores it on return")
+        function _()
+            guide = CreateObject("roSGNode", "LiveTV")
+            clock = guide.findNode("guideClock")
+            m.assertTrue(clock.visible)
+
+            guide.windowedPlayback = true
+            m.assertFalse(clock.visible)
+
+            guide.windowedPlayback = false
+            m.assertTrue(clock.visible)
+        end function
+
+        @it("places the playback window above the toolbar and keeps the summary on the left")
+        function _()
+            guide = CreateObject("roSGNode", "LiveTV")
+            guide.windowedPlayback = true
+
+            window = guide.callFunc("getPlaybackWindow")
+
+            m.assertEqual(window.translation, [1088.0, 8.0])
+            m.assertEqual(window.width, 800.0)
+            m.assertEqual(window.height, 450.0)
+            m.assertEqual(guide.findNode("programPreview").translation, [64.0, 42.0])
+            m.assertEqual(guide.findNode("emptyPreviewGroup").translation, [64.0, 204.0])
+            guide.windowedPlayback = false
+            m.assertEqual(guide.findNode("programPreview").translation, [64.0, 42.0])
+        end function
+
+        @it("preserves schedule demand and selection when playback windows the guide")
+        function _()
+            channels = []
+            for channelIndex = 1 to 20
+                channels.Push({ Id: "channel-" + channelIndex.ToStr(), Name: "Channel " + channelIndex.ToStr() })
+            end for
+            grid = m.top.findNode("guideGrid")
+            'bs:disable-next-line 1140
+            grid.content = buildGuideChannels(channels)
+            now = DateTime.NowSeconds()
+            grid.scheduleWindow = { startTime: now - 3600, endTime: now + 14400 }
+            selection = grid.selection
+            fullDemand = grid.callFunc("getScheduleDemand")
+
+            m.top.windowedPlayback = true
+
+            windowDemand = grid.callFunc("getScheduleDemand")
+            m.assertEqual(selection.channelId, "channel-1")
+            m.assertEqual(grid.selection, selection)
+            m.assertEqual(windowDemand.channelIndexes, fullDemand.channelIndexes)
+        end function
+
+        @it("provides the channel title and identity for a row without a logo")
+        function _()
+            'bs:disable-next-line 1140
+            content = buildGuideChannels([m.createChannel("channel-1", "7", "News")])
+
+            m.assertEqual(content.getChildCount(), 1)
+            m.assertEqual(content.getChild(0).Title, "7 News")
+            m.assertEqual(content.getChild(0).id, "channel-1")
+            m.assertEqual(content.getChild(0).HDPosterUrl, "")
+        end function
+
+        @it("publishes the original channel-list token fingerprint and ends loading on a 401")
+        function _()
+            AsyncLifecycle.Begin(m.node.liveTvState.lifecycle, "user")
+            m.node.liveTvState.isLoading = true
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            m.node.channelsTask.response = { action: "liveTvChannels", userId: "user", ok: false, authExpired: true, token: "rejected-channel-token" }
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertFalse(m.node.liveTvState.isLoading)
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "d2aa81489dcfa64d82b29920f36dd7a473567d15c8381315516d32e6082b6137" })
+        end function
+
+        @it("detaches a rejected schedule batch and publishes its fingerprint")
+        function _()
+            task = CreateObject("roSGNode", "LiveTvScheduleTask")
+            m.top.appendChild(task)
+            m.node.scheduleTask = task
+            m.node.liveTvState.schedule.initialDisplayed = true
+            AsyncLifecycle.Begin(m.node.liveTvState.scheduleLifecycle, AsyncLifecycle.BuildKey(["channel", "start", "end"]))
+            response = { action: "liveTvSchedule", channelIds: "channel", startTime: "start", endTime: "end", ok: false, authExpired: true, token: "rejected-schedule-token" }
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("startListening", "authTokenRejected")
+
+            'bs:disable-next-line 1140
+            onScheduleResponse(m.taskResponse(task, response))
+            listener.callFunc("stopListening", "authTokenRejected")
+
+            m.assertInvalid(task.getParent())
+            m.assertTrue(m.node.liveTvState.schedule.loadFailed)
+            m.assertEqual(listener.deliveries, 1)
+            m.assertEqual(listener.lastPayload, { tokenFingerprint: "721392ac1bfaeea38faced7d2f95aa617ab069319e59d047a0c1fcc95aedd879" })
+        end function
+
+        @it("ignores channels without an id")
+        function _()
+            'bs:disable-next-line 1140
+            content = buildGuideChannels([{ Name: "Invalid" }])
+
+            m.assertEqual(content.getChildCount(), 0)
+        end function
+
+        @it("uses the primary channel image for the grid logo")
+        function _()
+            channel = m.createChannel("channel-1", "7", "News")
+            channel.ImageTags = { Primary: "tag" }
+
+            'bs:disable-next-line 1140
+            content = buildGuideChannels([channel])
+
+            guideChannel = content.getChild(0)
+            m.assertTrue(Instr(1, guideChannel.HDPosterUrl, "/Items/channel-1/Images/Primary") > 0)
+        end function
+
+        @it("ignores schedule programs for unknown channels")
+        function _()
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
+
+            grid.callFunc("refreshSchedule", [0], [m.createProgram("program-1", "missing")])
+
+            m.assertEqual(grid.selection.channelId, "channel-1")
+            m.assertEqual(grid.selection.programId, "")
+            m.assertTrue(grid.selection.isScheduleGap)
+        end function
+
+        @describe("preview rendering")
+
+        @it("keeps the portrait poster in place and resizes the text through both playback transitions")
+        function _()
+            originalArtwork = m.node.preview.artwork
+            artwork = { uri: "artwork", loadStatus: "ready", bitmapWidth: 400, bitmapHeight: 600 }
+            m.node.preview.artwork = artwork
+
+            'bs:disable-next-line 1140
+            updatePreviewArtworkLayout()
+
+            m.assertTrue(artwork.visible)
+            m.assertEqual(Number.ToFloat(artwork.width, -1), 288.0)
+            m.assertEqual(Number.ToFloat(artwork.height, -1), 432.0)
+            m.assertEqual(artwork.translation, [0, -12])
+            m.assertEqual(m.top.findNode("previewText").translation[0], 312.0)
+            m.assertEqual(m.top.findNode("previewOverview").width, 1120.0)
+
+            m.top.windowedPlayback = true
+
+            m.assertEqual(Number.ToFloat(artwork.width, -1), 288.0)
+            m.assertEqual(Number.ToFloat(artwork.height, -1), 432.0)
+            m.assertEqual(m.top.findNode("previewText").translation[0], 312.0)
+            m.assertEqual(m.top.findNode("previewTitle").width, 680.0)
+            m.assertEqual(m.top.findNode("previewEpisode").width, 680.0)
+            m.assertEqual(m.top.findNode("previewMetadata").width, 680.0)
+            m.assertEqual(m.top.findNode("previewOverview").width, 680.0)
+
+            m.top.windowedPlayback = false
+
+            m.assertEqual(Number.ToFloat(artwork.width, -1), 288.0)
+            m.assertEqual(Number.ToFloat(artwork.height, -1), 432.0)
+            m.assertEqual(m.top.findNode("previewOverview").width, 1120.0)
+            m.node.preview.artwork = originalArtwork
+        end function
+
+        @it("fits landscape artwork at the top left and keeps the title clear of the clock")
+        function _()
+            originalArtwork = m.node.preview.artwork
+            artwork = { uri: "artwork", loadStatus: "ready", bitmapWidth: 1600, bitmapHeight: 900 }
+            m.node.preview.artwork = artwork
+
+            'bs:disable-next-line 1140
+            updatePreviewArtworkLayout()
+
+            m.assertTrue(artwork.visible)
+            m.assertEqual(Number.ToFloat(artwork.width, -1), 576.0)
+            m.assertEqual(Number.ToFloat(artwork.height, -1), 324.0)
+            m.assertEqual(artwork.translation, [0, -12])
+            m.assertEqual(m.top.findNode("previewText").translation[0], 600.0)
+            m.assertEqual(m.top.findNode("previewTitle").width, 1016.0)
+
+            m.top.windowedPlayback = true
+
+            m.assertEqual(artwork.translation, [0, -12])
+            m.assertEqual(Number.ToFloat(artwork.width, -1), 576.0)
+            m.assertEqual(Number.ToFloat(artwork.height, -1), 324.0)
+            m.assertEqual(m.top.findNode("previewTitle").width, 392.0)
+            m.top.windowedPlayback = false
+            m.node.preview.artwork = originalArtwork
+        end function
+
+        @it("keeps a full overview above the timeline when a windowed episode title wraps")
+        function _()
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
+            program = m.createProgram("long-episode", "channel-1")
+            program.Name = "A Journey Across the Continent and Through the Mountains in Search of a Forgotten Railway"
+            program.IsSeries = true
+            program.EpisodeTitle = "The last station"
+            for paragraph = 1 to 12
+                program.Overview += " The crew follows the old railway across the valley and into the mountains."
+            end for
+
+            m.top.windowedPlayback = true
+            grid.callFunc("refreshSchedule", [0], [program])
+
+            title = m.top.findNode("previewTitle")
+            episode = m.top.findNode("previewEpisode")
+            overview = m.top.findNode("previewOverview")
+            bounds = overview.sceneBoundingRect()
+            timeline = grid.findNode("scheduleDate").sceneBoundingRect()
+            m.assertTrue(title.boundingRect().height > 52)
+            m.assertTrue(episode.visible)
+            m.assertEqual(overview.maxLines, 5)
+            m.assertTrue(bounds.height > 4 * episode.height)
+            m.assertTrue(bounds.y + bounds.height <= timeline.y)
+        end function
+
+        @it("updates the compact preview when focus moves to another channel")
+        function _()
+            grid = m.prepareGuide([{ Id: "news", Name: "News" }, { Id: "sport", Name: "Sport" }])
+            m.top.windowedPlayback = true
+            anchorTime = grid.selection.anchorTime
+
+            grid.callFunc("highlightAiring", 1, anchorTime)
+
+            title = m.top.findNode("previewTitle")
+            m.assertEqual(title.text, "Sport")
+            m.assertEqual(title.width, 992.0)
+        end function
+
+        @it("renders the selected listing title, episode, airtime, channel and synopsis")
+        function _()
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
+            program = m.createProgram("program-1", "channel-1")
+            program.IsSeries = true
+            program.ParentIndexNumber = 2
+            program.IndexNumber = 3
+            program.EpisodeTitle = "Pilot"
+
+            grid.callFunc("refreshSchedule", [0], [program])
+
+            m.assertEqual(grid.selection.programId, "program-1")
+            m.assertTrue(m.top.findNode("programPreview").visible)
+            m.assertEqual(m.top.findNode("previewTitle").text, "Program")
+            m.assertEqual(m.top.findNode("previewEpisode").text, "Pilot  |  S2 E3")
+            m.assertEqual(m.top.findNode("previewMetadata").text, DateTime.ToLocalTimeRange(program.StartDate, program.EndDate) + "  |  7 News")
+            m.assertEqual(m.top.findNode("previewOverview").text, "Overview")
+        end function
+
+        @it("updates the preview when the guide advances to the next airing")
+        function _()
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            currentProgram = m.createProgram("current", "channel-1")
+            nextProgram = m.createProgram("next", "channel-1")
+            nextProgram.Name = "Next broadcast"
+            nextProgram.guideStart = currentProgram.guideEnd
+            nextProgram.guideEnd = nextProgram.guideStart + 1800
+            nextProgram.StartDate = DateTime.SecondsToIso(nextProgram.guideStart)
+            nextProgram.EndDate = DateTime.SecondsToIso(nextProgram.guideEnd)
+            grid.callFunc("refreshSchedule", [0], [currentProgram, nextProgram])
+            m.assertEqual(m.top.findNode("previewTitle").text, "Program")
+
+            grid.callFunc("highlightAiring", 0, nextProgram.guideStart, true)
+
+            m.assertEqual(grid.selection.programId, "next")
+            m.assertEqual(m.top.findNode("previewTitle").text, "Next broadcast")
+        end function
+
+        @it("falls back to channel details when the selected time has no listing")
+        function _()
+            grid = m.prepareGuide([m.createChannel("channel-1", "7", "News")])
+            grid.content.getChild(0).guideScheduleReady = true
+
+            grid.callFunc("refreshSchedule", [0], [])
+
+            m.assertTrue(m.top.findNode("programPreview").visible)
+            m.assertEqual(m.top.findNode("previewTitle").text, "7 News")
+            m.assertEqual(m.top.findNode("previewMetadata").text, "No program data")
+            m.assertFalse(m.top.findNode("previewEpisode").visible)
+            m.assertEqual(m.top.findNode("previewOverview").text, "")
+            m.assertFalse(m.top.findNode("previewArtwork").visible)
+        end function
+
+        @it("renders an empty preview message")
+        function _()
+            'bs:disable-next-line 1140
+            showEmptyPreview("No channels", "Nothing available")
+
+            m.assertFalse(m.top.findNode("programPreview").visible)
+            m.assertTrue(m.top.findNode("emptyPreviewGroup").visible)
+            m.assertEqual(m.top.findNode("emptyPreviewTitle").text, "No channels")
+            m.assertEqual(m.top.findNode("emptyPreviewMessage").text, "Nothing available")
+        end function
+
+        @describe("playback payloads")
+
+        @it("builds program playback data")
+        function _()
+            program = CreateObject("roSGNode", "ContentNode")
+            program.Title = "Program"
+            program.AddFields({ channelName: "News", raw: { Id: "program-1" } })
+
+            'bs:disable-next-line 1140
+            item = buildPlaybackItem(program, "channel-1")
+
+            m.assertEqual(item.Id, "channel-1")
+            m.assertEqual(item.Name, "News")
+            m.assertEqual(item.Type, "TvChannel")
+            m.assertEqual(item.CurrentProgram.Id, "program-1")
+        end function
+
+        @it("builds channel playback data without a program")
+        function _()
+            channel = CreateObject("roSGNode", "ContentNode")
+            channel.Title = "News"
+            channel.AddFields({ raw: { Id: "channel-1" } })
+
+            'bs:disable-next-line 1140
+            item = buildChannelPlaybackItem(channel, "channel-1")
+
+            m.assertEqual(item.Id, "channel-1")
+            m.assertInvalid(item.CurrentProgram)
+        end function
+
+        @it("joins valid channel ids")
+        function _()
+            'bs:disable-next-line 1140
+            ids = getChannelIds([m.createChannel("one", "1", "One"), { Name: "Missing" }, m.createChannel("two", "2", "Two")])
+
+            m.assertEqual(ids, "one,two")
+        end function
+
+        @describe("lifecycle and keyboard behavior")
+
+        @it("focuses the guide when loaded")
+        function _()
+            m.node.liveTvState.hasLoaded = true
+
+            m.top.callFunc("activate")
+
+            m.assertTrue(m.top.findNode("guideGrid").hasFocus())
+        end function
+
+        @it("deactivation stops loading and batching")
+        function _()
+            m.node.liveTvState.isLoading = true
+            m.node.liveTvState.schedule.prefetchQueued = true
+            m.top.findNode("scheduleBatchTimer").control = "start"
+
+            m.top.callFunc("deactivate")
+
+            m.assertFalse(m.node.liveTvState.isLoading)
+            m.assertFalse(m.node.liveTvState.schedule.prefetchQueued)
+            m.assertEqual(m.top.findNode("scheduleBatchTimer").control, "stop")
+        end function
+
+        @it("removes an owned dynamic schedule task when stopped")
+        function _()
+            task = CreateObject("roSGNode", "LiveTvScheduleTask")
+            task.id = "ownedScheduleTask"
+            m.top.appendChild(task)
+            m.node.scheduleTask = task
+
+            'bs:disable-next-line 1140
+            stopScheduleTask()
+
+            m.assertInvalid(m.node.scheduleTask)
+            m.assertInvalid(m.top.findNode("ownedScheduleTask"))
+        end function
+
+        @it("Back deactivates and requests close")
+        function _()
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+
+            m.assertTrue(handled)
+            m.assertTrue(m.top.closeRequested)
+        end function
+
+        @it("keeps the active filter visible at the same width when Browse gains and loses focus")
+        function _()
+            m.top.findNode("guideActions").visible = true
+            browse = m.top.findNode("browseButton")
+            label = browse.findNode("textLabel")
+            background = browse.findNode("background")
+            m.assertEqual(label.text, "Browse: All")
+            m.assertTrue(label.visible)
+            restingWidth = background.width
+
+            browse.setFocus(true)
+
+            m.assertTrue(browse.hasFocusVisual)
+            m.assertEqual(label.text, "Browse: All")
+            m.assertEqual(background.width, restingWidth)
+
+            m.top.findNode("scheduledButton").setFocus(true)
+
+            m.assertFalse(browse.hasFocusVisual)
+            m.assertTrue(label.visible)
+            m.assertEqual(background.width, restingWidth)
+            m.assertEqual(browse.translation[0] + restingWidth + 12, m.top.findNode("scheduledButton").translation[0])
+        end function
+
+        @it("opens Scheduled over the current guide with the session recording permission")
+        function _()
+            m.node.recording.canManage = false
+            m.top.findNode("scheduledButton").buttonSelected = true
+
+            request = m.top.overlayRequested
+            m.assertEqual(request.componentName, "LiveTvScheduledDialog")
+            m.assertEqual(request.guideId, m.top.guideId)
+            m.assertEqual(request.dialogFields.session.canManage, false)
+            m.assertEqual(request.dialogFields.session.server, "http://server")
+        end function
+
+        @it("requests the recordings library when the recordings button is selected")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", m.node.liveTvState.request)
+            m.top.recordingFolders = resolver
+            m.top.findNode("recordingsButton").buttonSelected = true
+
+            task = resolver.getChild(0)
+            m.assertEqual(task.request.command, "folders")
+            task.response = { ok: true, data: { Items: [{ Id: "dvr-library", Name: "Family DVR" }] } }
+            m.assertEqual(m.top.recordingsRequested.folder.Id, "dvr-library")
+        end function
+
+        @it("requests the combined grid when Jellyfin returns no recording folders")
+        function _()
+            m.top.recordingsRequested = invalid
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", m.node.liveTvState.request)
+            m.top.recordingFolders = resolver
+            m.top.findNode("recordingsButton").buttonSelected = true
+            resolver.getChild(0).response = { ok: true, data: { Items: [] } }
+
+            m.assertNotInvalid(m.top.recordingsRequested)
+            m.assertInvalid(m.top.recordingsRequested.folder)
+        end function
+
+        @it("requests the combined grid for multiple recording libraries")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", m.node.liveTvState.request)
+            m.top.recordingFolders = resolver
+            m.top.findNode("recordingsButton").buttonSelected = true
+            resolver.getChild(0).response = { ok: true, data: { Items: [{ Id: "movies" }, { Id: "shows" }] } }
+
+            m.assertNotInvalid(m.top.recordingsRequested)
+            m.assertInvalid(m.top.recordingsRequested.folder)
+            m.assertFalse(m.node.recording.awaitingFolders)
+        end function
+
+        @it("ignores a recording destination after opening Scheduled")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", m.node.liveTvState.request)
+            m.top.recordingFolders = resolver
+            m.top.recordingsRequested = invalid
+            m.top.findNode("recordingsButton").buttonSelected = true
+            task = resolver.getChild(0)
+
+            m.top.findNode("scheduledButton").buttonSelected = true
+            task.response = { ok: true, data: { Items: [{ Id: "late" }] } }
+
+            m.assertInvalid(m.top.recordingsRequested)
+            m.assertEqual(m.top.overlayRequested.componentName, "LiveTvScheduledDialog")
+        end function
+
+        @it("suppresses a folder error after the viewer switches to Scheduled")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", m.node.liveTvState.request)
+            m.top.recordingFolders = resolver
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            getGlobalAa().requestFailureMessage = ""
+            m.top.findNode("recordingsButton").buttonSelected = true
+            task = resolver.getChild(0)
+
+            m.top.findNode("scheduledButton").buttonSelected = true
+            task.response = { ok: false, status: 503 }
+
+            m.assertEqual(getGlobalAa().requestFailureMessage, "")
+        end function
+
+        @it("coalesces schedule edits during a timer read and rejects the obsolete snapshot")
+        function _()
+            m.node.recording.active = true
+            m.node.recording.canManage = true
+            'bs:disable-next-line 1140
+            refreshGuideRecordings()
+            first = m.node.recording.task
+            m.global.liveTvScheduleChanged = { sessionGeneration: 5, seriesChanged: false }
+            m.global.liveTvScheduleChanged = { sessionGeneration: 5, seriesChanged: false }
+
+            first.response = { ok: true, timers: { obsolete: { id: "old" } } }
+
+            m.assertInvalid(m.node.recording.timers.obsolete)
+            m.assertFalse(m.node.recording.timersConfirmed)
+            m.node.recording.task.response = { ok: true, timers: {} }
+            m.assertTrue(m.node.recording.timersConfirmed)
+            m.assertInvalid(m.node.recording.task)
+        end function
+
+        @it("keeps recording actions unconfirmed after a failed follow-up read")
+        function _()
+            m.node.recording.active = true
+            m.node.recording.canManage = true
+            first = m.prepareRecordingResponse("list")
+            m.global.liveTvScheduleChanged = { sessionGeneration: 5, seriesChanged: false }
+
+            'bs:disable-next-line 1140
+            onGuideRecordingResponse(m.taskResponse(first, { ok: true, timers: { obsolete: { id: "old" } } }))
+            m.node.recording.task.response = { ok: false, status: 503 }
+
+            m.assertFalse(m.node.recording.timersConfirmed)
+            m.assertInvalid(m.node.recording.task)
+            m.assertInvalid(m.node.recording.timers.obsolete)
+        end function
+
+        @it("shows all guide action labels at stable positions through focus changes")
+        function _()
+            toolbar = m.top.findNode("guideActions")
+            toolbar.visible = true
+            grid = m.top.findNode("guideGrid")
+            grid.visible = true
+            grid.setFocus(true)
+            buttons = [toolbar.findNode("browseButton"), toolbar.findNode("scheduledButton"), toolbar.findNode("recordingsButton")]
+            positions = []
+            for each button in buttons
+                positions.Push(button.translation[0])
+                m.assertTrue(button.findNode("textLabel").visible)
+            end for
+
+            for each focusedButton in buttons
+                focusedButton.setFocus(true)
+                m.assertTrue(focusedButton.hasFocusVisual)
+                for i = 0 to 2
+                    m.assertEqual(buttons[i].translation[0], positions[i])
+                    m.assertTrue(buttons[i].findNode("textLabel").visible)
+                end for
+            end for
+            m.assertEqual(positions[2] + buttons[2].preferredWidth, 0.0)
+        end function
+
+        @it("reserves space for Browse Favorites beside a long guide overview")
+        function _()
+            originalArtwork = m.node.preview.artwork
+            m.node.preview.artwork = { uri: "wide", loadStatus: "ready", bitmapWidth: 1600, bitmapHeight: 900 }
+            overview = m.top.findNode("previewOverview")
+            synopsis = ""
+            for i = 1 to 60
+                synopsis += "A long program overview. "
+            end for
+            overview.text = synopsis
+            'bs:disable-next-line 1140
+            updatePreviewArtworkLayout()
+            browse = m.top.findNode("browseButton")
+            originalText = browse.text
+
+            browse.text = "Browse: Favorites"
+
+            textLeft = m.node.preview.group.translation[0] + m.node.preview.text.translation[0]
+            toolbarLeft = m.top.findNode("guideActions").translation[0] + browse.translation[0]
+            m.assertEqual(textLeft + overview.width + 24, toolbarLeft)
+            m.node.preview.artwork = originalArtwork
+            overview.text = ""
+            browse.text = originalText
+        end function
+
+        @it("moves focus from Browse to the highlighted video window")
+        function _()
+            m.top.windowedPlayback = true
+            button = m.top.findNode("browseButton")
+            m.top.findNode("guideActions").visible = true
+            button.setFocus(true)
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("up", true)
+
+            m.assertTrue(handled)
+            m.assertTrue(m.top.findNode("playbackWindowFocus").hasFocus())
+            m.assertTrue(m.top.findNode("playbackWindowHighlight").visible)
+        end function
+
+        @it("clears the video highlight on the first Down back to Browse")
+        function _()
+            m.top.windowedPlayback = true
+            m.top.findNode("guideActions").visible = true
+            browse = m.top.findNode("browseButton")
+            browse.setFocus(true)
+            'bs:disable-next-line 1140
+            onKeyEvent("up", true)
+            highlight = m.top.findNode("playbackWindowHighlight")
+            m.assertTrue(highlight.visible)
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("down", true)
+
+            m.assertTrue(handled)
+            m.assertTrue(browse.hasFocus())
+            m.assertFalse(highlight.visible)
+        end function
+
+        @it("requests fullscreen when OK is pressed on the video window")
+        function _()
+            m.top.windowedPlayback = true
+            m.top.findNode("playbackWindowFocus").setFocus(true)
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("OK", true)
+
+            m.assertTrue(handled)
+            m.assertTrue(m.top.fullscreenRequested)
+            m.assertInvalid(m.top.playSelected)
+        end function
+
+        @it("opens the playback exit dialog when Back has no earlier listing")
+        function _()
+            m.top.windowedPlayback = true
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+
+            m.assertTrue(handled)
+            m.assertFalse(m.top.closeRequested)
+            m.assertEqual(m.top.overlayRequested.id, "liveTvPlaybackExit")
+            m.assertEqual(m.top.overlayRequested.componentName, "LiveTvPlaybackExitDialog")
+            m.assertEqual(m.top.overlayRequested.openFunction, "openPlaybackExit")
+        end function
+
+        @it("restores the video window focus when the playback exit dialog is canceled")
+        function _()
+            m.top.windowedPlayback = true
+            target = m.top.findNode("playbackWindowFocus")
+            target.setFocus(true)
+            m.assertTrue(target.hasFocus())
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+            m.assertEqual(m.top.overlayRequested.id, "liveTvPlaybackExit")
+            m.top.setFocus(true)
+
+            m.top.callFunc("handlePlaybackExitClosed", "")
+
+            m.assertTrue(target.hasFocus())
+            m.assertFalse(m.top.closeRequested)
+            m.assertFalse(m.top.fullscreenRequested)
+        end function
+
+        @it("requests guide close only after Stop Watching and Exit is selected")
+        function _()
+            m.top.windowedPlayback = true
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.top.callFunc("handlePlaybackExitClosed", "stopAndExit")
+
+            m.assertTrue(m.top.closeRequested)
+            m.assertFalse(m.top.fullscreenRequested)
+        end function
+
+        @it("ignores unrelated pressed keys")
+        function _()
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("up", true)
+
+            m.assertFalse(handled)
+        end function
+
+        @it("ignores released keys")
+        function _()
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", false)
+
+            m.assertFalse(handled)
+        end function
+
+        private function prepareProgramOptions(canManage as boolean, isFavorite as boolean) as object
+            m.prepareFavoriteChannel(isFavorite)
+            m.top.visible = true
+            m.node.recording.active = true
+            m.node.recording.canManage = canManage
+            m.node.recording.timers = {}
+            m.node.recording.timersConfirmed = true
+            grid = m.node.guideGrid
+            grid.callFunc("refreshSchedule", [0], [m.createProgram("airing", "channel-1")])
+            grid.setFocus(true)
+            return grid
+        end function
+
+        private sub openRecordingOptions(isFavorite as boolean, inProgress as boolean)
+            grid = m.prepareProgramOptions(true, isFavorite)
+            program = m.createProgram("airing", "channel-1")
+            if not inProgress then
+                program.guideStart = DateTime.NowSeconds() + 1800
+                program.guideEnd = program.guideStart + 1800
+                program.StartDate = DateTime.SecondsToIso(program.guideStart)
+                program.EndDate = DateTime.SecondsToIso(program.guideEnd)
+            end if
+            grid.callFunc("refreshSchedule", [0], [program])
+            grid.callFunc("highlightAiring", 0, program.guideStart + 1)
+            m.node.recording.timers = { airing: { id: "timer-1", inProgress: inProgress, startTime: program.guideStart } }
+
+            grid.optionsRequested = grid.selection
+        end sub
+
+        private function prepareRecordingResponse(command as string) as object
+            task = CreateObject("roSGNode", "LiveTvRecordingTask")
+            task.request = { command: command }
+            m.top.appendChild(task)
+            m.node.recording.task = task
+            return task
+        end function
+
+        private function taskResponse(task as object, response as object) as object
+            return {
+                task: task
+                response: response
+                getRoSGNode: function()
+                    return m.task
+                end function
+                getData: function()
+                    return m.response
+                end function
+            }
+        end function
+
+        private sub prepareFavoriteChannel(isFavorite as boolean)
+            channel = m.createChannel("channel-1", "7", "News")
+            channel.UserData = { IsFavorite: isFavorite }
+            m.prepareGuide([channel])
+        end sub
+
+        private function prepareGuide(channels as object) as object
+            'bs:disable-next-line 1140
+            content = buildGuideChannels(channels)
+            m.node.liveTvState.guideContent = content
+            grid = m.node.guideGrid
+            grid.visible = true
+            grid.content = content
+            now = DateTime.NowSeconds()
+            grid.scheduleWindow = { startTime: now - 3600, endTime: now + 10800 }
+            return grid
+        end function
+
+        function createChannel(id as string, channelNumber as string, name as string) as object
+            return { Id: id, Number: channelNumber, Name: name, ImageTags: {} }
+        end function
+
+        function createProgram(id as string, channelId as string) as object
+            now = DateTime.NowSeconds()
+            guideStart = now - 1800
+            guideEnd = now + 1800
+            return {
+                Id: id
+                ChannelId: channelId
+                Name: "Program"
+                Overview: "Overview"
+                StartDate: DateTime.SecondsToIso(guideStart)
+                EndDate: DateTime.SecondsToIso(guideEnd)
+                guideStart: guideStart
+                guideEnd: guideEnd
+                IsLive: false
+                IsRepeat: false
+                Genres: []
+                GenreItems: []
+                Tags: []
+                ImageTags: {}
+                BackdropImageTags: []
+            }
+        end function
+
+        @it("shows a contextual initial guide failure without leaving loading active")
+        function _()
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            m.node.liveTvState.schedule.initialDisplayed = false
+            m.node.liveTvState.isLoading = true
+
+            'bs:disable-next-line 1140
+            handleScheduleLoadError({ ok: false, failureKind: "timeout", errorMessage: "technical timeout" })
+
+            m.assertFalse(m.node.liveTvState.isLoading)
+            m.assertTrue(m.node.liveTvState.hasLoaded)
+            m.assertEqual(getGlobalAa().requestFailureMessage, "Unable to load the Live TV guide. The server took too long to respond.")
+        end function
+
+        @describe("empty guide presentation")
+
+        @it("shows the existing preview for an empty channel response without a dialog")
+        function _()
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            AsyncLifecycle.Begin(m.node.liveTvState.lifecycle, "user")
+            m.node.liveTvState.isLoading = true
+
+            m.node.channelsTask.response = { ok: true, action: "liveTvChannels", userId: "user", payload: { Items: [] } }
+
+            m.assertFalse(m.node.liveTvState.isLoading)
+            m.assertTrue(m.node.emptyPreviewGroup.visible)
+            m.assertEqual(m.node.emptyPreviewMessage.text, "No Live TV channels were found.")
+            m.assertEqual(getGlobalAa().requestFailureMessage, "")
+        end function
+
+        @it("shows the existing preview when no channel ids are available for scheduling")
+        function _()
+            getGlobalAa().requestFailureMessage = ""
+            m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
+            m.node.liveTvState.channels = []
+            m.node.liveTvState.isLoading = true
+
+            'bs:disable-next-line 1140
+            loadSchedule()
+
+            m.assertFalse(m.node.liveTvState.isLoading)
+            m.assertTrue(m.node.emptyPreviewGroup.visible)
+            m.assertEqual(m.node.emptyPreviewMessage.text, "No Live TV channels were found.")
+            m.assertEqual(getGlobalAa().requestFailureMessage, "")
+        end function
+
+        private sub captureRequestFailureMessage(message as string, title = "Message" as string)
+            getGlobalAa().requestFailureMessage = message
+        end sub
+
+    end class
+
+end namespace

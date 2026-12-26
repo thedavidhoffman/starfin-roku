@@ -1,0 +1,83 @@
+import "pkg:/source/tv/LiveTvRecording.bs"
+import "pkg:/source/api/AuthToken.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.discovery = { session: invalid, task: invalid, cached: invalid }
+end sub
+
+'-------------------------------------------------------------------------------
+' initFromMainScene
+'-------------------------------------------------------------------------------
+sub initFromMainScene(authController as object)
+    m.authController = authController
+    m.authController.observeFieldScoped("sessionGeneration", "onSessionGenerationChanged")
+    onSessionGenerationChanged()
+end sub
+
+'-------------------------------------------------------------------------------
+' onSessionGenerationChanged
+'-------------------------------------------------------------------------------
+sub onSessionGenerationChanged()
+    session = m.discovery.session
+    if session <> invalid and session.sessionGeneration <> m.authController.sessionGeneration then setSession(invalid)
+end sub
+
+'-------------------------------------------------------------------------------
+' setSession
+'-------------------------------------------------------------------------------
+sub setSession(session as dynamic)
+    previous = m.discovery.session
+    if session <> invalid and previous <> invalid then
+        sameUser = session.server = previous.server and session.userId = previous.userId
+        sameCredentials = session.token = previous.token and session.sessionGeneration = previous.sessionGeneration
+        if sameUser and sameCredentials and session.permissions?.canAccessLiveTv = previous.permissions?.canAccessLiveTv then return
+    end if
+    if m.discovery.task <> invalid then
+        task = m.discovery.task
+        task.unobserveField("response")
+        task.control = TaskControl.Command.Stop
+        m.top.removeChild(task)
+    end if
+    m.discovery = { session: session, task: invalid, cached: invalid }
+    m.top.result = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' resolve
+'-------------------------------------------------------------------------------
+function resolve() as dynamic
+    session = m.discovery.session
+    if session = invalid or session.permissions?.canAccessLiveTv = false then return { ok: true, data: { Items: [] } }
+    if m.discovery.cached <> invalid then return m.discovery.cached
+    if m.discovery.task = invalid then
+        task = m.top.createChild("LiveTvRecordingTask")
+        m.discovery.task = task
+        task.request = { server: session.server, userId: session.userId, token: session.token, command: LiveTvRecording.Command.Folders }
+        task.observeField("response", "onFoldersLoaded")
+        task.control = TaskControl.Command.Run
+    end if
+    return invalid
+end function
+
+'-------------------------------------------------------------------------------
+' onFoldersLoaded
+'-------------------------------------------------------------------------------
+sub onFoldersLoaded(event as object)
+    task = event.getRoSGNode()
+    if m.discovery.task = invalid or not task.isSameNode(m.discovery.task) then return
+    response = event.getData()
+    task.unobserveField("response")
+    m.top.removeChild(task)
+    m.discovery.task = invalid
+    if response.authExpired = true then
+        m.top.result = { ok: false, authExpired: true }
+        AuthToken.PublishRejection(response.token)
+    else
+        if response.ok = true then m.discovery.cached = response
+        m.top.result = response
+    end if
+end sub

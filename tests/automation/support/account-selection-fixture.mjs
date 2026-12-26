@@ -70,6 +70,20 @@ export async function startAccountSelectionFixture(rokuHost) {
       kind = 'home';
       body = { Items: [{ Id: `${id}-library`, Name: `Library ${id}`, Type: 'CollectionFolder', CollectionType: 'movies' }] };
       if (state.liveTv) body.Items.push({ Id: 'fixture-live-tv', Name: 'Live TV', Type: 'CollectionFolder', CollectionType: 'livetv' });
+      if (state.liveTv?.recordings) body.Items.push({ Id: 'fixture-dvr', Name: 'Family TV', Type: 'CollectionFolder', CollectionType: 'tvshows' });
+    } else if (state.liveTv && path === '/livetv/recordings/folders') {
+      kind = 'folders';
+      body = { Items: state.liveTv.recordings ? [{ Id: 'fixture-dvr', Name: 'Family TV', CollectionType: 'tvshows' }] : [] };
+    } else if (state.liveTv?.recordings && path === '/users/u0/items' && query.get('parentid') === 'fixture-dvr') {
+      body = { Items: state.liveTv.recordings, TotalRecordCount: state.liveTv.recordings.length };
+    } else if (state.liveTv?.recordings && path === '/items/filters') {
+      body = { Years: [], Genres: [] };
+    } else if (state.liveTv?.recordings && path === '/items/fixture-series') {
+      body = { Id: 'fixture-series', Name: 'Fixture Series', Type: 'Series' };
+    } else if (state.liveTv?.recordings && path === '/shows/fixture-series/episodes') {
+      body = { Items: state.liveTv.recordings };
+    } else if (state.liveTv?.recordings?.some(item => path === '/items/' + item.Id)) {
+      body = state.liveTv.recordings.find(item => path === '/items/' + item.Id);
     } else if (state.liveTv && path === '/items' && query.get('includeitemtypes') === 'LiveTvChannel') {
       kind = 'guideChannels';
       status = state.liveTv.channelStatus ?? 200;
@@ -81,6 +95,23 @@ export async function startAccountSelectionFixture(rokuHost) {
       body = { Items: state.liveTv.programs };
     } else if (state.liveTv && path === '/livetv/programs/recommended') {
       body = { Items: state.liveTv.programs.slice(0, 1) };
+    } else if (state.liveTv && path.startsWith('/livetv/programs/') && req.method === 'GET') {
+      body = state.liveTv.programs.find(item => path === '/livetv/programs/' + item.Id.toLowerCase());
+      status = body ? 200 : 404;
+    } else if (state.liveTv && path === '/livetv/seriestimers' && req.method === 'POST') {
+      const rule = JSON.parse(Buffer.concat(chunks).toString());
+      const program = state.liveTv.programs.find(item => item.Id === rule.ProgramId);
+      status = program?.IsSeries && !program.SeriesTimerId ? 204 : 409;
+      if (status === 204) {
+        program.SeriesTimerId = 'fixture-series-rule';
+        state.liveTv.seriesRule = rule;
+      }
+    } else if (state.liveTv && path === '/livetv/seriestimers/fixture-series-rule' && req.method === 'DELETE') {
+      status = state.liveTv.seriesRule ? 204 : 404;
+      if (status === 204) {
+        for (const program of state.liveTv.programs) delete program.SeriesTimerId;
+        delete state.liveTv.seriesRule;
+      }
     } else if (state.liveTv && path.startsWith('/livetv/timers')) {
       const recording = state.liveTv;
       if (path === '/livetv/timers' && req.method === 'GET') {
@@ -104,6 +135,8 @@ export async function startAccountSelectionFixture(rokuHost) {
           recording.timer = { Id: 'fixture-timer', ProgramId: program.Id, StartDate: program.StartDate, Status: 'New' };
           recording.failedReads = 1;
         }
+      } else if (path === '/livetv/timers/fixture-timer' && req.method === 'GET' && recording.timer) {
+        body = recording.timer;
       } else if (path === '/livetv/timers/fixture-timer' && req.method === 'DELETE' && recording.timer) {
         delete recording.timer;
         status = 204;
@@ -126,6 +159,7 @@ export async function startAccountSelectionFixture(rokuHost) {
     if ((kind === 'auth' && state.holdAuth) || (kind === 'home' && state.holdHome)
       || (kind === 'quickConnectAuthentication' && state.holdQuickConnectAuthentication)
       || (kind === 'guideChannels' && state.liveTv?.holdChannelReads)
+      || (kind === 'folders' && state.liveTv?.holdFolders)
       || (kind === 'timers' && state.liveTv?.holdTimerReads)) {
       pending.push({ id, kind, res, status, body });
     } else send(res, status, body);

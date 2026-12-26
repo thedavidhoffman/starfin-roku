@@ -1,0 +1,402 @@
+import "pkg:/source/tv/LiveTvScheduleRows.bs"
+import "pkg:/source/tv/LiveTvRecording.bs"
+import "pkg:/source/ui/Remote.bs"
+import "pkg:/source/api/AuthToken.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/Format.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    m.scheduleState = { tab: LiveTvRecording.Command.Schedule, view: LiveTvRecording.ScheduleView.List, selected: invalid, dayGroups: [], groupIndex: 0, task: invalid, focusEntriesOnLoad: true, writing: false }
+    initHandlers()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.nodes = {}
+    for each nodeId in ["tabs", "dayHeading", "schedule", "series", "entries", "heading", "summary", "recordingButtons", "returnButton", "recordingAction", "notice", "seriesEditor"]
+        m.nodes[nodeId] = m.top.findNode(nodeId)
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
+    m.nodes.tabs.observeField("focusedChild", "renderViewSwitch")
+    m.nodes.entries.observeField("itemSelected", "openEntry")
+    m.nodes.seriesEditor.observeField("actionSelected", "onSeriesActionSelected")
+    for each button in [m.nodes.returnButton, m.nodes.recordingAction]
+        button.observeField("buttonSelected", "chooseRecordingButton")
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' start
+'-------------------------------------------------------------------------------
+sub start(session as object)
+    m.session = session
+    loadList()
+end sub
+
+'-------------------------------------------------------------------------------
+' deactivate
+'-------------------------------------------------------------------------------
+sub deactivate()
+    task = m.scheduleState.task
+    if task = invalid then return
+    task.unobserveField("response")
+    if not m.scheduleState.writing then task.control = TaskControl.Command.Stop
+    m.scheduleState.task = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' renderViewSwitch
+'-------------------------------------------------------------------------------
+sub renderViewSwitch()
+    for each viewId in [LiveTvRecording.Command.Schedule, LiveTvRecording.Command.Series]
+        selected = viewId = m.scheduleState.tab
+        focused = m.nodes[viewId].hasFocus()
+        segmentFill = m.nodes[viewId].findNode(viewId + "Fill")
+        segmentLabel = m.nodes[viewId].findNode(viewId + "Label")
+        segmentFill.visible = selected
+        segmentFill.blendColor = focused ? &hFFFFFFFF : &h424B56FF
+        segmentLabel.color = focused ? &h0F1A2AFF : &hF3F7FBFF
+        segmentLabel.font = selected ? "font:SmallerBoldSystemFont" : "font:SmallerSystemFont"
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' loadList
+'-------------------------------------------------------------------------------
+sub loadList(focusEntriesOnLoad = true as boolean)
+    m.scheduleState.focusEntriesOnLoad = focusEntriesOnLoad
+    m.scheduleState.view = LiveTvRecording.ScheduleView.List
+    m.top.detailContentHeight = 0
+    m.nodes.tabs.visible = true
+    renderViewSwitch()
+    m.nodes.heading.visible = false
+    m.nodes.summary.visible = false
+    m.nodes.recordingButtons.visible = false
+    m.nodes.dayHeading.visible = false
+    m.nodes.entries.visible = false
+    m.nodes[m.scheduleState.tab].setFocus(true)
+    runRequest({ command: m.scheduleState.tab }, false)
+end sub
+
+'-------------------------------------------------------------------------------
+' runRequest
+'-------------------------------------------------------------------------------
+sub runRequest(request as object, writing as boolean)
+    if m.scheduleState.task <> invalid then
+        previous = m.scheduleState.task
+        previous.unobserveField("response")
+        previous.control = TaskControl.Command.Stop
+        m.top.removeChild(previous)
+    end if
+    m.scheduleState.writing = writing
+    m.nodes.notice.visible = true
+    m.nodes.notice.text = writing ? "Updating recording..." : "Loading..."
+    if writing then
+        m.nodes.heading.visible = false
+        m.nodes.seriesEditor.visible = false
+        m.nodes.recordingButtons.visible = false
+        m.nodes.summary.visible = false
+        m.top.setFocus(true)
+    end if
+    request.server = m.session.server
+    request.token = m.session.token
+    request.sessionGeneration = m.session.sessionGeneration
+    task = m.top.createChild("LiveTvRecordingTask")
+    m.scheduleState.task = task
+    task.observeField("response", "onResponse")
+    task.request = request
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onResponse
+'-------------------------------------------------------------------------------
+sub onResponse(event as object)
+    task = event.getRoSGNode()
+    if m.scheduleState.task = invalid or not task.isSameNode(m.scheduleState.task) then return
+    response = event.getData()
+    wasWriting = m.scheduleState.writing
+    task.unobserveField("response")
+    m.top.removeChild(task)
+    m.scheduleState.task = invalid
+    m.scheduleState.writing = false
+    if response.authExpired = true then AuthToken.PublishRejection(response.token)
+    if response.ok <> true or response.optionsChanged = true then
+        m.scheduleState.view = LiveTvRecording.ScheduleView.List
+        m.top.detailContentHeight = 0
+        m.nodes.heading.visible = false
+        m.nodes.tabs.visible = true
+        message = wasWriting ? "Recording may have changed." : "Unable to load recordings."
+        if wasWriting and response.ok <> true then message = Format.FirstNonEmpty([response.errorMessage], message)
+        m.nodes.notice.text = message + " Press OK to refresh."
+        m.nodes[m.scheduleState.tab].setFocus(true)
+        return
+    end if
+    if wasWriting then
+        loadList()
+        return
+    end if
+    renderEntries(response.items)
+end sub
+
+'-------------------------------------------------------------------------------
+' renderEntries
+'-------------------------------------------------------------------------------
+sub renderEntries(items as object)
+    rules = m.scheduleState.tab = LiveTvRecording.Command.Series
+    rows = LiveTvScheduleRows.Build(items, rules, DateTime.NowSeconds())
+    groups = []
+    groupRoot = invalid
+    selectedGroup = 0
+    focusIndex = 0
+    for each row in rows
+        if groupRoot = invalid or groupRoot.title <> row.presentation.day then
+            groupRoot = CreateObject("roSGNode", "ContentNode")
+            groupRoot.title = row.presentation.day
+            groups.Push(groupRoot)
+        end if
+        if row.raw.Id = m.scheduleState.selected?.Id then
+            selectedGroup = groups.Count() - 1
+            focusIndex = groupRoot.getChildCount()
+        end if
+        entry = groupRoot.createChild("ContentNode")
+        entry.addFields({ raw: row.raw, presentation: row.presentation })
+    end for
+    m.scheduleState.dayGroups = groups
+    m.nodes.entries.visible = rows.Count() > 0
+    m.nodes.notice.visible = rows.Count() = 0
+    m.nodes.notice.text = rules ? "No series recordings." : "No scheduled recordings."
+    if rows.Count() > 0 then
+        showDayGroup(selectedGroup, focusIndex)
+        if m.scheduleState.focusEntriesOnLoad then m.nodes.entries.setFocus(true)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' showDayGroup
+'-------------------------------------------------------------------------------
+sub showDayGroup(groupIndex as integer, focusIndex as integer)
+    groupRoot = m.scheduleState.dayGroups[groupIndex]
+    m.scheduleState.groupIndex = groupIndex
+    m.nodes.dayHeading.text = groupRoot.title
+    m.nodes.dayHeading.visible = groupRoot.title <> ""
+    m.nodes.entries.translation = m.nodes.dayHeading.visible ? [0,14] : [0,-26]
+    m.nodes.entries.content = groupRoot
+    m.nodes.entries.jumpToItem = focusIndex
+end sub
+
+'-------------------------------------------------------------------------------
+' openEntry
+'-------------------------------------------------------------------------------
+sub openEntry()
+    entry = m.nodes.entries.content.getChild(m.nodes.entries.itemSelected)
+    m.scheduleState.selected = entry.raw
+    showDetails()
+end sub
+
+'-------------------------------------------------------------------------------
+' showDetails
+'-------------------------------------------------------------------------------
+sub showDetails()
+    item = m.scheduleState.selected
+    rules = m.scheduleState.tab = LiveTvRecording.Command.Series
+    m.scheduleState.view = LiveTvRecording.ScheduleView.Details
+    m.nodes.tabs.visible = false
+    m.nodes.dayHeading.visible = false
+    m.nodes.entries.visible = false
+    m.nodes.recordingButtons.visible = false
+    m.nodes.heading.text = Format.FirstNonEmpty([item.Name], "Recording")
+    m.nodes.heading.visible = not rules
+    m.nodes.summary.visible = not rules
+    if rules then
+        showSeriesEditor()
+        return
+    end if
+    episodeTitle = Format.FirstNonEmpty([item.ProgramInfo?.EpisodeTitle, item.EpisodeTitle], "")
+    if episodeTitle <> "" then m.nodes.heading.text = m.nodes.heading.text + ": " + episodeTitle
+    airingSummary = DateTime.ToLocalTimeRange(item.StartDate, item.EndDate) + "  " + Strings.ToString(item.ChannelName)
+    overview = Format.FirstNonEmpty([item.Overview, item.ProgramInfo?.Overview], "")
+    if overview <> "" then airingSummary += Chr(10) + overview
+    m.nodes.summary.text = airingSummary
+    timer = { id: item.Id, inProgress: item.Status = LiveTvRecording.Status.Recording, prePaddingSeconds: item.PrePaddingSeconds }
+    action = LiveTvRecording.AvailableCommand(timer, DateTime.FromIsoSeconds(item.StartDate), DateTime.FromIsoSeconds(item.EndDate), DateTime.NowSeconds())
+    label = ""
+    if m.session.canManage and action <> "" then
+        label = action = LiveTvRecording.Command.Stop ? "Stop recording" : "Cancel recording"
+        if action = LiveTvRecording.Command.Cancel and Strings.Trim(item.SeriesTimerId) <> "" then label = "Cancel this episode"
+    end if
+    showRecordingButtons(action, label)
+end sub
+
+'-------------------------------------------------------------------------------
+' showSeriesEditor
+'-------------------------------------------------------------------------------
+sub showSeriesEditor()
+    savedChoice = LiveTvRecording.RuleChoice(m.scheduleState.selected)
+    summary = { seriesPicker: true, seriesCaption: "Series recording:", defaultAction: savedChoice }
+    options = []
+    for each rule in LiveTvRecording.SeriesOptions()
+        if m.session.canManage then
+            label = rule.label
+            if rule.id = savedChoice then label = Chr(10003) + "  " + label
+            options.Push({ id: rule.id, label: label })
+        else if rule.id = savedChoice then
+            summary.overview = rule.label
+        end if
+    end for
+    if m.session.canManage then
+        options.Push({ id: LiveTvRecording.Command.RemoveRule, label: "Cancel series recording", destructive: true })
+    end if
+    m.nodes.seriesEditor.visible = true
+    m.top.detailContentHeight = m.nodes.seriesEditor.callFunc("configureActions", m.nodes.heading.text, options, 616, summary)
+    m.nodes.seriesEditor.callFunc("focusActions")
+end sub
+
+'-------------------------------------------------------------------------------
+' onSeriesActionSelected
+'-------------------------------------------------------------------------------
+sub onSeriesActionSelected(event as object)
+    if not m.nodes.seriesEditor.visible or not m.session.canManage then return
+    choice = event.getData()
+    item = m.scheduleState.selected
+    savedChoice = LiveTvRecording.RuleChoice(item)
+    if choice = LiveTvRecording.Command.RemoveRule then
+        runRequest({ command: choice, seriesTimerId: item.Id, expectedChoice: savedChoice }, true)
+        return
+    end if
+    if not LiveTvRecording.IsSeriesChoice(choice) then return
+    if choice = savedChoice then
+        restoreList()
+        return
+    end if
+    runRequest({ command: LiveTvRecording.Command.UpdateRule, seriesTimerId: item.Id, expectedChoice: savedChoice, choice: choice }, true)
+end sub
+
+'-------------------------------------------------------------------------------
+' showRecordingButtons
+'-------------------------------------------------------------------------------
+sub showRecordingButtons(command as string, actionTitle as string)
+    m.scheduleState.actionCommand = command
+    rightButton = m.nodes.recordingAction
+    rightButton.visible = actionTitle <> ""
+    rightButton.text = actionTitle
+    returnRight = rightButton.visible ? rightButton.translation[0] - 20 : m.nodes.summary.width
+    m.nodes.returnButton.translation = [returnRight - m.nodes.returnButton.buttonWidth, 0]
+    m.nodes.recordingButtons.translation = [0, m.nodes.summary.translation[1] + m.nodes.summary.boundingRect().height + 32]
+    m.top.detailContentHeight = m.nodes.recordingButtons.translation[1] + m.nodes.returnButton.buttonHeight
+    m.nodes.recordingButtons.visible = true
+    focusRecordingButton(m.nodes.returnButton)
+end sub
+
+'-------------------------------------------------------------------------------
+' focusRecordingButton
+'-------------------------------------------------------------------------------
+sub focusRecordingButton(target as object)
+    for each button in [m.nodes.returnButton, m.nodes.recordingAction]
+        button.hasFocusVisual = button.isSameNode(target)
+    end for
+    target.setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' chooseRecordingButton
+'-------------------------------------------------------------------------------
+sub chooseRecordingButton(event as object)
+    button = event.getRoSGNode()
+    if m.scheduleState.writing or not m.nodes.recordingButtons.visible or not button.visible then return
+    if button.isSameNode(m.nodes.returnButton) then
+        restoreList()
+        return
+    end if
+    if not m.session.canManage then return
+    command = m.scheduleState.actionCommand
+    item = m.scheduleState.selected
+    runRequest({ command: command, timerId: item.Id, programId: item.ProgramId, startTime: DateTime.FromIsoSeconds(item.StartDate), endTime: DateTime.FromIsoSeconds(item.EndDate), fromSchedule: true }, true)
+end sub
+
+'-------------------------------------------------------------------------------
+' restoreList
+'-------------------------------------------------------------------------------
+sub restoreList()
+    m.nodes.seriesEditor.visible = false
+    m.scheduleState.view = LiveTvRecording.ScheduleView.List
+    m.top.detailContentHeight = 0
+    m.nodes.heading.visible = false
+    m.nodes.summary.visible = false
+    m.nodes.recordingButtons.visible = false
+    m.nodes.tabs.visible = true
+    m.nodes.entries.visible = true
+    m.nodes.dayHeading.visible = m.scheduleState.tab = LiveTvRecording.Command.Schedule
+    m.nodes.entries.setFocus(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if m.scheduleState.writing then return true
+    if key = Remote.Key.Back then
+        if m.scheduleState.view = LiveTvRecording.ScheduleView.Details then
+            restoreList()
+        else
+            return false
+        end if
+        return true
+    end if
+    if m.nodes.recordingButtons.visible and (key = Remote.Key.Left or key = Remote.Key.Right) then
+        target = m.nodes.returnButton
+        if key = Remote.Key.Right and m.nodes.recordingAction.visible then target = m.nodes.recordingAction
+        focusRecordingButton(target)
+        return true
+    end if
+    if m.nodes.tabs.isInFocusChain() then
+        if key = Remote.Key.Left or key = Remote.Key.Right then
+            targetView = key = Remote.Key.Left ? LiveTvRecording.Command.Schedule : LiveTvRecording.Command.Series
+            if targetView <> m.scheduleState.tab then
+                m.scheduleState.tab = targetView
+                m.scheduleState.selected = invalid
+                loadList(false)
+            end if
+        else if key = Remote.Key.Down or key = Remote.Key.OK or key = Remote.Key.Select then
+            if m.nodes.entries.visible then
+                m.nodes.entries.setFocus(true)
+            else if key <> Remote.Key.Down and m.scheduleState.task = invalid then
+                loadList()
+            end if
+        else
+            return false
+        end if
+        return true
+    end if
+    if m.nodes.entries.hasFocus() then
+        groupIndex = m.scheduleState.groupIndex
+        if key = Remote.Key.Up and m.nodes.entries.itemFocused = 0 then
+            if groupIndex > 0 then
+                previousDay = m.scheduleState.dayGroups[groupIndex - 1]
+                showDayGroup(groupIndex - 1, previousDay.getChildCount() - 1)
+            else
+                m.nodes[m.scheduleState.tab].setFocus(true)
+            end if
+            return true
+        end if
+        if key = Remote.Key.Down and m.nodes.entries.itemFocused = m.nodes.entries.content.getChildCount() - 1 and groupIndex + 1 < m.scheduleState.dayGroups.Count() then
+            showDayGroup(groupIndex + 1, 0)
+            return true
+        end if
+    end if
+    return false
+end function

@@ -1,0 +1,191 @@
+import "pkg:/source/tv/LiveTvGuideOptions.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/ui/Remote.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    m.actions = []
+    m.actionLayout = { width: 0, height: 58, collapsedWidth: 64, spacing: 12, stacked: false }
+    m.nodes.artwork.observeField("loadStatus", "layoutProgramSummary")
+    m.nodes.cards.observeField("focusedChild", "layoutActionButtons")
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.nodes = { title: m.top.findNode("programName"), cards: m.top.findNode("actionCards"), artwork: m.top.findNode("artwork") }
+end sub
+
+'-------------------------------------------------------------------------------
+' configureActions
+'-------------------------------------------------------------------------------
+function configureActions(programTitle as string, options as object, rowWidth as float, summary = {} as object) as float
+    ' Keep the remote focus path inside this dialog while replacing its focused button.
+    if m.nodes.cards.isInFocusChain() then m.top.setFocus(true)
+    m.nodes.title.text = programTitle
+    m.actions = []
+    m.actionLayout.width = rowWidth
+    m.actionLayout.stacked = summary.seriesPicker = true
+    m.top.findNode("seriesCaption").text = summary.seriesCaption ?? "Record series:"
+    m.top.findNode("seriesCaption").visible = m.actionLayout.stacked
+    m.nodes.title.wrap = not m.actionLayout.stacked
+    m.nodes.title.maxLines = m.actionLayout.stacked ? 1 : 2
+    childCount = m.nodes.cards.getChildCount()
+    if childCount > 0 then m.nodes.cards.removeChildrenIndex(childCount, 0)
+    for each summaryField in ["episode", "metadata", "overview"]
+        detailLabel = m.top.findNode(summaryField)
+        detailLabel.text = Strings.ToString(summary[summaryField])
+        detailLabel.visible = detailLabel.text <> ""
+    end for
+    m.actionLayout.focusIndex = 0
+    for index = 0 to options.Count() - 1
+        option = options[index]
+        if m.actionLayout.stacked then
+            button = m.nodes.cards.createChild(option.destructive = true ? "DialogDangerOptionButton" : "DialogOptionButton")
+            if option.id = summary.defaultAction then m.actionLayout.focusIndex = index
+            button.focusable = true
+            button.id = option.id
+            button.callFunc("configureOption", option, rowWidth)
+            m.actions.Push(button)
+            continue for
+        end if
+        button = m.nodes.cards.createChild("DynamicButton")
+        button.id = option.id
+        button.destructive = option.destructive = true
+        button.text = option.label
+        button.alwaysShowText = option.alwaysShowText = true
+        button.icon = Strings.ToString(option.icon)
+        button.focusedIcon = Strings.ToString(option.focusedIcon)
+        button.focusable = option.disabled <> true
+        if button.focusable then
+            button.observeField("buttonSelected", "onButtonSelected")
+            if option.id = summary.defaultAction then m.actionLayout.focusIndex = index
+        else
+            button.opacity = 0.45
+        end if
+        m.actions.Push(button)
+    end for
+    layoutActionButtons()
+    m.nodes.artwork.uri = Strings.ToString(summary.artworkUri)
+    layoutProgramSummary()
+    return m.top.contentHeight
+end function
+
+'-------------------------------------------------------------------------------
+' layoutActionButtons
+'-------------------------------------------------------------------------------
+sub layoutActionButtons()
+    if m.actionLayout.stacked then
+        nextY = 0
+        for each button in m.actions
+            button.translation = [0, nextY]
+            button.callFunc("setFocusVisual", button.isSameNode(m.actions[m.actionLayout.focusIndex]) and m.nodes.cards.isInFocusChain())
+            nextY += button.rowHeight + m.actionLayout.spacing
+        end for
+        return
+    end if
+    rightEdge = m.actionLayout.width
+    for index = m.actions.Count() - 1 to 0 step -1
+        button = m.actions[index]
+        button.hasFocusVisual = button.hasFocus()
+        width = (button.hasFocusVisual or button.alwaysShowText) ? button.preferredWidth : m.actionLayout.collapsedWidth
+        button.translation = [rightEdge - width, 0]
+        rightEdge -= width + m.actionLayout.spacing
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' layoutProgramSummary
+'-------------------------------------------------------------------------------
+sub layoutProgramSummary()
+    if m.actionLayout.width <= 0 then return
+    artwork = m.nodes.artwork
+    artwork.visible = artwork.uri <> "" and LCase(artwork.loadStatus) = "ready" and artwork.bitmapWidth > 0 and artwork.bitmapHeight > 0
+    textLeft = 0
+    summaryHeight = 0
+    if artwork.visible then
+        fitScale = LiveTvGuideOptions.ArtworkMaxWidth / artwork.bitmapWidth
+        if artwork.bitmapHeight * fitScale > LiveTvGuideOptions.ArtworkMaxHeight then fitScale = LiveTvGuideOptions.ArtworkMaxHeight / artwork.bitmapHeight
+        artwork.width = artwork.bitmapWidth * fitScale
+        artwork.height = artwork.bitmapHeight * fitScale
+        textLeft = artwork.width + 24
+        summaryHeight = artwork.height
+    end if
+
+    nextY = 0
+    for each labelId in ["seriesCaption", "programName", "episode", "metadata", "overview"]
+        detailLabel = m.top.findNode(labelId)
+        if not detailLabel.visible then continue for
+        if nextY > 0 then nextY += (labelId = "overview" ? 24 : 8)
+        detailLabel.width = m.actionLayout.width - textLeft
+        detailLabel.translation = [textLeft, nextY]
+        nextY += detailLabel.boundingRect().height
+    end for
+    if nextY > summaryHeight then summaryHeight = nextY
+    m.nodes.cards.translation = [0, summaryHeight + 32]
+    if m.actions.Count() = 0 then
+        m.top.contentHeight = summaryHeight
+        return
+    end if
+    buttonsHeight = m.actionLayout.height
+    if m.actionLayout.stacked then
+        lastOption = m.actions.Peek()
+        buttonsHeight = lastOption.translation[1] + lastOption.rowHeight
+    end if
+    m.top.contentHeight = summaryHeight + 32 + buttonsHeight
+end sub
+
+'-------------------------------------------------------------------------------
+' focusActions
+'-------------------------------------------------------------------------------
+sub focusActions()
+    if m.actions.Count() = 0 then
+        m.top.setFocus(true)
+        return
+    end if
+    focusAction(m.actionLayout.focusIndex)
+end sub
+
+'-------------------------------------------------------------------------------
+' focusAction
+'-------------------------------------------------------------------------------
+sub focusAction(index as integer)
+    m.actionLayout.focusIndex = index
+    m.actions[index].setFocus(true)
+    layoutActionButtons()
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press or m.actions.Count() = 0 then return false
+    if m.actionLayout.stacked and (key = Remote.Key.OK or key = Remote.Key.Select) then
+        m.top.actionSelected = m.actions[m.actionLayout.focusIndex].id
+        return true
+    end if
+    previousKey = m.actionLayout.stacked ? Remote.Key.Up : Remote.Key.Left
+    nextKey = m.actionLayout.stacked ? Remote.Key.Down : Remote.Key.Right
+    if key <> previousKey and key <> nextKey then return false
+    direction = key = previousKey ? -1 : 1
+    target = m.actionLayout.focusIndex + direction
+    while target >= 0 and target < m.actions.Count()
+        if m.actions[target].focusable then
+            focusAction(target)
+            exit while
+        end if
+        target += direction
+    end while
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' onButtonSelected
+'-------------------------------------------------------------------------------
+sub onButtonSelected(event as object)
+    m.top.actionSelected = event.getRoSGNode().id
+end sub

@@ -19,6 +19,7 @@ function canPersistVideoLibraryViewState(request as dynamic) as boolean
         return false
     end if
     collectionType = LCase(Strings.ToString(request.collectionType))
+    if request.groupRecordings = true then return collectionType <> LibraryBrowse.Mode.Recordings
     if collectionType = LibraryBrowse.Mode.Collection then return true
     if collectionType = LibraryBrowse.Mode.Playlist or collectionType = JellyfinLibrary.CollectionType.Playlists then return false
     if collectionType = JellyfinLibrary.CollectionType.Movies or collectionType = JellyfinLibrary.CollectionType.TvShows then return true
@@ -46,7 +47,7 @@ sub persistVideoLibraryViewState()
         selectedDecade: m.pageState.filterSelection.decade
         selectedGenre: m.pageState.filterSelection.genre
         libraryTitle: Strings.ToString(request.title)
-        collectionType: Strings.ToString(request.collectionType)
+        collectionType: Strings.ToString(request.libraryCollectionType, Strings.ToString(request.collectionType))
     }
     accountKey = Strings.ToString(request.accountKey)
     libraryId = Strings.ToString(request.libraryId)
@@ -195,8 +196,18 @@ sub updateTitleLabel(itemCount = invalid as dynamic)
     if startsWith <> "" and startsWith <> "ALL" then
         title = title + " (" + startsWith + ")"
     end if
+    unit = " items"
+    if request?.groupRecordings = true then
+        if m.pageState.recordingView.seriesId <> "" then
+            title = m.pageState.recordingView.seriesName
+            itemCount = m.pageState.items.Count()
+        else if itemCount <> invalid then
+            itemCount = m.pageState.allItems.Count()
+        end if
+        unit = itemCount = 1 ? " recording" : " recordings"
+    end if
     if itemCount <> invalid then
-        title = title + MediaMetadataFormatting.BulletSeparator() + Number.FormatWithThousandsSeparator(itemCount) + " items"
+        title = title + MediaMetadataFormatting.BulletSeparator() + Number.FormatWithThousandsSeparator(itemCount) + unit
     end if
     m.titleLabel.text = title
 end sub
@@ -562,11 +573,15 @@ end sub
 ' rollbackVideoFilterRefresh
 '-------------------------------------------------------------------------------
 sub rollbackVideoFilterRefresh(message as string)
+    m.pageState.groupedPages = []
     LibraryBrowseRefresh.Rollback(m.pageState.filterRefresh)
     m.pageState.paging.queryId = m.pageState.filterRefresh.queryId
     m.pageState.isLoading = false
     m.pageState.paging.requestInFlight = false
     restoreCommittedVideoFilterView(m.pageState.committedFilterView)
+    if m.pageState.committedFilterView <> invalid then m.pageState.watchRefresh.loaded = true
+    if m.chromeLayout.deferProgressSync then commitVideoLibraryChromeLayout()
+    Spinner.Hide()
     AppMessage.Show(message)
     focusRestoredVideoFilterView()
     m.log.error("Filter refresh rolled back libraryId=" + getVideoLibraryId() + " mediaType=video message=" + message)
@@ -705,11 +720,18 @@ sub reloadVideoLibraryForSort(refocusTarget = invalid as dynamic)
     m.pageState.paging.totalCount = -1
     m.pageState.paging.hasMore = false
     m.pageState.paging.requestInFlight = false
-    m.pageState.paging.queryId = m.pageState.paging.queryId + 1
-    m.pageState.allItems = []
+    if request.groupRecordings = true and m.pageState.committedFilterView <> invalid then
+        m.pageState.paging.queryId = LibraryBrowseRefresh.Queue(m.pageState.filterRefresh, m.pageState.paging.queryId)
+        LibraryBrowseRefresh.Begin(m.pageState.filterRefresh)
+        m.filterRefreshTimer.duration = LibraryBrowseRefresh.RequestTimeoutSeconds()
+        m.filterRefreshTimer.control = TimerControl.Command.Start
+    else
+        m.pageState.paging.queryId++
+        m.pageState.allItems = []
+        renderItems([])
+    end if
     Spinner.Show(0)
     m.pageState.watchRefresh.loaded = false
-    renderItems([])
     m.itemsGrid.jumpToItem = 0
     m.itemsGrid.itemFocused = 0
     loadVideoLibraryPage(0)

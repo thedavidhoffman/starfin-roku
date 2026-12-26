@@ -105,7 +105,11 @@ sub onVideoLibraryResponse()
         handleWatchStatusRefreshResponse(response)
         return
     end if
+    if response.ok = true and response.hasMore = true and response.nextStartIndex <> invalid and Number.ToInteger(response.nextStartIndex, -1) <= Number.ToInteger(response.startIndex, -1) then
+        response = { ok: false, errorMessage: "Library returned a page without advancing." }
+    end if
     if response.ok <> true then
+        m.pageState.groupedPages = []
         if m.pageState.filterRefresh.phase = "loading" then
             m.filterRefreshTimer.control = TimerControl.Command.Stop
             m.filterRefreshTimer.duration = 0.2
@@ -144,7 +148,6 @@ sub onVideoLibraryResponse()
     m.pageState.isLoading = false
     m.pageState.paging.requestInFlight = false
     pageItems = ApiPayload.GetItems(response.payload)
-    m.pageState.watchRefresh.loaded = true
     if startIndex = 0 and m.pageState.letterFilter.pending <> "" and pageItems.Count() = 0 then
         rejectedLetter = m.pageState.letterFilter.pending
         restorePagingAfterRejectedLetterSelection()
@@ -160,15 +163,29 @@ sub onVideoLibraryResponse()
         beginBrowseTransition("items", true)
         closeLetterGrid(false)
     end if
-    if startIndex = 0 then
-        m.pageState.allItems = []
+    grouped = m.pageState.request.groupRecordings = true
+    if grouped then
+        if startIndex = 0 then m.pageState.groupedPages = []
+        collected = m.pageState.groupedPages
+    else
+        if startIndex = 0 then m.pageState.allItems = []
+        collected = m.pageState.allItems
     end if
-    for each item in pageItems
-        m.pageState.allItems.Push(item)
-    end for
+    collected.Append(pageItems)
     m.pageState.paging.nextStartIndex = Number.ToInteger(response.nextStartIndex, startIndex + pageItems.Count())
-    m.pageState.paging.totalCount = Number.ToInteger(response.totalRecordCount, m.pageState.allItems.Count())
+    m.pageState.paging.totalCount = Number.ToInteger(response.totalRecordCount, collected.Count())
     m.pageState.paging.hasMore = response.hasMore = true
+    if grouped then
+        if m.pageState.paging.hasMore then
+            m.pageState.isLoading = true
+            continueVideoPageLoad(m.pageState.paging.nextStartIndex, m.pageState.filterRefresh.phase = "loading")
+            return
+        end if
+        m.pageState.allItems = collected
+        m.pageState.groupedPages = []
+        startIndex = 0
+    end if
+    m.pageState.watchRefresh.loaded = true
     if isPlaylistsView() and m.top.callFunc("specializationItemsLoaded") then
         if startIndex = 0 and m.chromeLayout.deferProgressSync = true then commitVideoLibraryChromeLayout()
         return
@@ -398,4 +415,15 @@ sub advanceVideoLibraryProgressForKey(key as string)
     end if
     m.pageState.progressFocusedIndex = focusedIndex
     m.videoLibraryProgressIndicator.focusedIndex = focusedIndex
+end sub
+
+'-------------------------------------------------------------------------------
+' continueVideoPageLoad
+'-------------------------------------------------------------------------------
+sub continueVideoPageLoad(nextStartIndex as integer, renewTimeout as boolean)
+    loadVideoLibraryPage(nextStartIndex)
+    if renewTimeout then
+        m.filterRefreshTimer.control = TimerControl.Command.Stop
+        m.filterRefreshTimer.control = TimerControl.Command.Start
+    end if
 end sub

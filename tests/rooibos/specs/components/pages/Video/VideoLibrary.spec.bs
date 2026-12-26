@@ -68,6 +68,198 @@ namespace tests
             cancelWatchStatusRefresh()
         end function
 
+        @describe("recording series")
+
+        @it("opens only the recorded episodes in season order and restores the show card on Back")
+        function _()
+            m.node.pageState.request = { groupRecordings: true, title: "Recordings", collectionType: "mixed", server: "http://server" }
+            m.node.pageState.recordingView = { seriesId: "", seriesName: "", parentIndex: 0 }
+            items = [
+                { Id: "movie", Type: "Movie", Name: "Movie" }
+                { Id: "later", Type: "Episode", SeriesId: "show", SeriesName: "Show", ParentIndexNumber: 2, IndexNumber: 1 }
+                { Id: "earlier", Type: "Episode", SeriesId: "show", SeriesName: "Show", ParentIndexNumber: 1, IndexNumber: 2 }
+            ]
+            m.node.pageState.allItems = items
+            m.node.pageState.paging.totalCount = 3
+            'bs:disable-next-line 1140
+            renderItems(items)
+            grid = m.node.itemsGrid
+            m.assertEqual(grid.content.getChildCount(), 2)
+            m.assertEqual(grid.content.getChild(1).line2.text, "2 recorded episodes")
+
+            grid.itemSelected = 1
+            m.assertEqual(grid.content.getChild(0).raw.Id, "earlier")
+            m.assertEqual(grid.content.getChild(1).raw.Id, "later")
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+            m.assertTrue(handled)
+            m.assertEqual(grid.itemFocused, 1)
+            m.assertEqual(grid.content.getChild(1).raw.Id, "show")
+            m.assertTrue(Instr(1, m.node.titleLabel.text, "3 recordings") > 0)
+        end function
+
+        @it("persists sort direction under the real recording library ID")
+        function _()
+            m.prepareWatchRefresh("Title")
+            request = m.node.pageState.request
+            request.groupRecordings = true
+            request.libraryCollectionType = "tvshows"
+            request.collectionType = "mixed"
+            request.includeItemTypes = "Movie,Episode,Video"
+            request.accountKey = m.restoreAccountKey
+            m.node.pageState.selectedSort.sortOrder = "Descending"
+
+            'bs:disable-next-line 1140
+            persistVideoLibraryViewState()
+
+            'bs:disable-next-line 1140
+            restored = loadSavedVideoLibraryViewState(request)
+            m.assertEqual(restored.sortOrder, "Descending")
+            m.assertEqual(restored.collectionType, "tvshows")
+        end function
+
+        @it("keeps the previous recordings visible while a filtered page is outstanding")
+        function _()
+            m.prepareWatchRefresh("Title")
+            m.node.pageState.request.groupRecordings = true
+            m.node.pageState.paging.nextStartIndex = 0
+            m.node.pageState.filterRefresh.phase = "loading"
+            m.node.filterRefreshTimer.duration = 45
+
+            m.deliverWatchPage([{ Id: "new", Type: "Movie" }], 0, 1, true, 2)
+
+            m.assertEqual(m.node.pageState.allItems[0].Id, "0")
+            m.assertEqual(m.node.itemsGrid.content.getChild(0).raw.Id, "0")
+            m.assertEqual(m.node.filterRefreshTimer.control, "start")
+            m.assertEqual(m.node.videoLibraryTask.request.pageStartIndex, 1)
+            m.node.filterRefreshTimer.control = "stop"
+        end function
+
+        @it("restores the committed recordings after a stalled page and ignores its late response")
+        function _()
+            m.prepareWatchRefresh("Title")
+            m.node.pageState.request.groupRecordings = true
+            'bs:disable-next-line 1140
+            rememberCommittedVideoFilterView()
+            m.node.pageState.filterRefresh.queryId = m.node.pageState.paging.queryId
+            m.node.pageState.filterRefresh.phase = "loading"
+            m.node.pageState.paging.nextStartIndex = 0
+            m.deliverWatchPage([{ Id: "new", Type: "Movie" }], 0, 1, true, 2)
+            late = m.node.videoLibraryTask.response
+            late.startIndex = 1
+            late.hasMore = false
+            late.payload = { Items: [{ Id: "late", Type: "Movie" }] }
+            'bs:disable-next-line 1140
+            onVideoFilterRefreshTimerFired()
+            m.node.videoLibraryTask.response = late
+            'bs:disable-next-line 1140
+            onVideoLibraryResponse()
+
+            m.assertEqual(m.node.itemsGrid.content.getChildCount(), 3)
+            m.assertEqual(m.node.pageState.allItems[0].Id, "0")
+        end function
+
+        @it("updates a grouped poster when the series artwork changes")
+        function _()
+            m.prepareRecordedFavorites()
+            request = m.node.pageState.request
+
+            EventBus.Publish(Events.Media.ArtworkChanged, { server: request.server, userId: request.userId, itemId: "show", imageType: "Primary", imageTag: "replacement" })
+
+            card = m.node.itemsGrid.content.getChild(0)
+            m.assertEqual(card.raw.ImageTags.Primary, "replacement")
+            m.assertTrue(Instr(1, card.HDPosterUrl, "tag=replacement") > 0)
+        end function
+
+        @it("restores the remaining favorites count after leaving a recorded show")
+        function _()
+            m.prepareRecordedFavorites()
+            m.node.itemsGrid.itemSelected = 0
+            m.top.mediaStateChange = { itemId: "first", action: "favorite", value: false }
+
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.assertTrue(Instr(1, m.node.titleLabel.text, "2 recordings") > 0)
+            m.assertEqual(m.node.itemsGrid.content.getChildCount(), 2)
+        end function
+
+        @it("returns to the parent card position after the last favorite episode is removed")
+        function _()
+            m.prepareRecordedFavorites()
+            m.node.itemsGrid.itemSelected = 0
+            m.top.mediaStateChange = { itemId: "first", action: "favorite", value: false }
+
+            m.top.mediaStateChange = { itemId: "second", action: "favorite", value: false }
+
+            m.assertEqual(m.node.pageState.recordingView.seriesId, "")
+            m.assertEqual(m.node.itemsGrid.content.getChild(0).raw.Id, "movie")
+            m.assertTrue(Instr(1, m.node.titleLabel.text, "1 recording") > 0)
+        end function
+
+        @it("restores the parent grid when a deletion refresh removes the last episode")
+        function _()
+            m.prepareRecordedFavorites()
+            m.node.itemsGrid.itemSelected = 0
+            m.node.pageState.watchRefresh.afterDeletion = true
+            'bs:disable-next-line 1140
+            refreshLoadedLibraryRange()
+
+            m.deliverWatchPage([{ Id: "movie", Type: "Movie", Name: "Movie" }], 0, 1, false, 1)
+
+            m.assertEqual(m.node.pageState.recordingView.seriesId, "")
+            m.assertEqual(m.node.itemsGrid.content.getChild(0).raw.Id, "movie")
+            m.assertTrue(Instr(1, m.node.titleLabel.text, "1 recording") > 0)
+        end function
+
+        private sub prepareRecordedFavorites()
+            m.prepareWatchRefresh("Favorites")
+            m.node.pageState.request.groupRecordings = true
+            m.node.pageState.request.title = "Family TV"
+            m.node.pageState.request.collectionType = "mixed"
+            m.node.pageState.recordingView = { seriesId: "", seriesName: "", parentIndex: 0 }
+            m.node.pageState.allItems = [
+                { Id: "first", Type: "Episode", SeriesId: "show", SeriesName: "Family", IndexNumber: 1 }
+                { Id: "second", Type: "Episode", SeriesId: "show", SeriesName: "Family", IndexNumber: 2 }
+                { Id: "movie", Type: "Movie", Name: "Movie" }
+            ]
+            'bs:disable-next-line 1140
+            renderItems(m.node.pageState.allItems)
+        end sub
+
+        @it("combines episodes on separate result pages and counts the individual recordings")
+        function _()
+            m.prepareWatchRefresh("Title")
+            m.node.pageState.request.groupRecordings = true
+            m.node.pageState.request.collectionType = "mixed"
+            m.node.pageState.paging.nextStartIndex = 0
+            m.deliverWatchPage([{ Id: "first", Type: "Episode", SeriesId: "show", SeriesName: "Show" }], 0, 1, true, 2)
+
+            m.assertEqual(m.node.videoLibraryTask.request.pageStartIndex, 1)
+            m.deliverWatchPage([{ Id: "second", Type: "Episode", SeriesId: "show", SeriesName: "Show" }], 1, 2, false, 2)
+
+            m.assertEqual(m.node.itemsGrid.content.getChildCount(), 1)
+            m.assertEqual(m.node.itemsGrid.content.getChild(0).line2.text, "2 recorded episodes")
+            m.assertTrue(Instr(1, m.node.titleLabel.text, "2 recordings") > 0)
+        end function
+
+        @it("opens a single recorded episode directly even when another series has the same name")
+        function _()
+            m.node.pageState.request = { groupRecordings: true, collectionType: "mixed" }
+            items = [
+                { Id: "one", Type: "Episode", SeriesId: "first", SeriesName: "Show", Name: "Pilot" }
+                { Id: "two", Type: "Episode", SeriesId: "second", SeriesName: "Show", Name: "Finale" }
+            ]
+            m.node.pageState.allItems = items
+            'bs:disable-next-line 1140
+            renderItems(items)
+
+            m.assertEqual(m.node.itemsGrid.content.getChild(0).line2.text, "Pilot")
+            m.node.itemsGrid.itemSelected = 0
+            m.assertEqual(m.top.selectedEpisode.itemId, "one")
+        end function
+
         @describe("item selection")
 
         @it("prefers the movie thumb to its backdrop and focused poster")
@@ -299,6 +491,18 @@ namespace tests
             loadVideoFilterOptions()
 
             m.assertEqual(m.top.findNode("videoFilterOptionsTask").request.libraryId, "library-1")
+        end function
+
+        @it("hides unsupported library controls for server-ordered recordings")
+        function _()
+            m.node.pageState.request = { collectionType: "recordings" }
+
+            'bs:disable-next-line 1140
+            syncSortControls()
+
+            m.assertFalse(m.node.browseByButton.visible)
+            m.assertFalse(m.node.sortButton.visible)
+            m.assertFalse(m.node.letterGutterButton.visible)
         end function
 
         @it("shows browse and sort controls for collection content")

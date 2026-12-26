@@ -1,7 +1,8 @@
+import "pkg:/source/api/JellyfinLibrary.bs"
 import "pkg:/source/String.bs"
+import "pkg:/source/library-browse/LibraryBrowse.bs"
 import "pkg:/source/LiveTvBrowse.bs"
 import "pkg:/source/tv/LiveTvGuideOptions.bs"
-import "pkg:/source/MediaItem.bs"
 '-------------------------------------------------------------------------------
 ' liveTvHandleHomeSelected
 '-------------------------------------------------------------------------------
@@ -24,13 +25,15 @@ sub liveTvShow(item as dynamic)
     page = CreateObject("roSGNode", "LiveTV")
     m.liveTvGuideId++
     page.guideId = m.liveTvGuideId
+    page.recordingFolders = m.recordingFolders
     page.observeField("closeRequested", "liveTvHandleCloseRequested")
     page.observeField("playSelected", "liveTvHandlePlaySelected")
     page.observeField("fullscreenRequested", "liveTvHandleFullscreenRequested")
-    page.observeField("favoriteRequested", "liveTvHandleFavoriteRequested")
+    page.observeField("recordingsRequested", "liveTvOpenRecordings")
     page.observeField("overlayRequested", "liveTvHandleOverlayRequested")
 
     loadRequest = buildSessionLoadRequest()
+    loadRequest.sessionGeneration = m.sessionGeneration
     loadRequest.item = item
 
     resetDynamicPages()
@@ -43,29 +46,28 @@ sub liveTvShow(item as dynamic)
 end sub
 
 '-------------------------------------------------------------------------------
-' liveTvHandleFavoriteRequested
+' liveTvOpenRecordings
 '-------------------------------------------------------------------------------
-sub liveTvHandleFavoriteRequested(event as object)
-    if m.liveTvPage = invalid or m.session = invalid then return
-    if not event.getRoSGNode().isSameNode(m.liveTvPage) then return
-    guideRequest = m.liveTvPage.loadRequest
-    if guideRequest = invalid or guideRequest.accountKey <> m.session.accountKey then return
-    selection = event.getData()
-    if selection = invalid then return
-    if selection.action <> LiveTvBrowse.ChannelAction.Favorite and selection.action <> LiveTvBrowse.ChannelAction.Unfavorite then return
-    channelId = Strings.ToString(selection.channelId)
-    if channelId = "" then return
-    if m.mediaActionsController.callFunc("hasPendingFavorite", m.session.server, m.session.userId, channelId) then return
+sub liveTvOpenRecordings(event as object)
+    guide = m.liveTvPage
+    if guide = invalid or not guide.visible then return
+    if not event.getRoSGNode().isSameNode(guide) then return
+    destination = event.getData()
+    if destination = invalid then return
+    folder = destination.folder
+    if folder <> invalid then
+        collectionType = LCase(Strings.Trim(folder.CollectionType))
+        if collectionType = "" or collectionType = JellyfinLibrary.CollectionType.Unknown then collectionType = LibraryBrowse.Mode.Mixed
+        videoLibraryShow({ groupRecordings: true, libraryId: folder.Id, collectionType: collectionType, title: Strings.ToString(folder.Name, "Recordings"), item: folder }, false)
+        return
+    end if
 
-    m.mediaActionsController.callFunc("executeAction", {
-        action: selection.action
-        itemId: channelId
-        item: { Id: channelId, Type: MediaItem.Type.TvChannel, Name: selection.channelName }
-        server: m.session.server
-        token: m.session.token
-        userId: m.session.userId
-        sessionGeneration: m.sessionGeneration
-    })
+    videoLibraryShow({
+        libraryId: LibraryBrowse.Mode.Recordings
+        collectionType: LibraryBrowse.Mode.Recordings
+        title: "Recordings"
+        item: { Name: "Recordings" }
+    }, false)
 end sub
 
 '-------------------------------------------------------------------------------
@@ -87,7 +89,9 @@ sub liveTvHandleOverlayRequested(event as object)
     end if
     overlay = m.overlayHost.callFunc("openOverlay", request)
     if overlay = invalid then
-        if request.id = LiveTvBrowse.Overlay.PlaybackExit then
+        if request.id = LiveTvBrowse.Overlay.Scheduled then
+            page.callFunc("handleScheduledClosed")
+        else if request.id = LiveTvBrowse.Overlay.PlaybackExit then
             page.callFunc("handlePlaybackExitClosed", "")
         else if request.id = LiveTvGuideOptions.Overlay.ProgramActions then
             page.callFunc("handleGuideOptionsClosed", request.requestId, "", true)

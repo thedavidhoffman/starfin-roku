@@ -44,14 +44,27 @@ describe('Live TV guide playback', function () {
     }, 'a focused Live TV channel', 60000);
     assert.equal(await value(environment, grid + '.#rowsViewport.clippingRect.height'), 520);
     assert.deepEqual(await value(environment, grid + '.translation'), [0, 503]);
-    assert.deepEqual(await value(environment, guide + '.#browseButton.translation'), [1692, 499]);
+    assert.deepEqual(await value(environment, guide + '.#guideActions.translation'), [1888, 434]);
 
     const player = '#playbackController.0';
     const playSession = player + '.#playbackInfoTask.response.playSessionId';
     const isPlaying = async () => (await value(environment, player + '.playRequest.itemId')) === channelId
       && (await value(environment, '#videoPlayer.state')) === 'playing';
 
+    const programId = await value(environment, grid + '.selection.programId');
     await press(environment, 'Ok');
+    if (programId) {
+      const watch = '#overlayHost.0.#watch';
+      const initialAction = await waitFor(async () => {
+        if (await hasFocus(watch)) return 'watch';
+        if (await hasFocus('#overlayHost.0.#record')) return 'record';
+      }, 'initial focus in the program actions dialog');
+      if (initialAction === 'record') {
+        await press(environment, 'Left');
+        await waitFor(() => hasFocus(watch), 'Watch channel now to receive focus');
+      }
+      await press(environment, 'Ok');
+    }
     await waitFor(isPlaying, 'fullscreen Live TV playback', 60000);
     assert.equal(await value(environment, player + '.subtype()'), 'LiveTvPlayer');
     const sessionId = await value(environment, playSession);
@@ -66,18 +79,18 @@ describe('Live TV guide playback', function () {
     await press(environment, 'Back');
     await waitFor(async () => (await value(environment, guide + '.windowedPlayback')) === true
       && await hasFocus(grid), 'the windowed guide with schedule focus');
-    assert.equal(await value(environment, grid + '.#rowsViewport.clippingRect.height'), 520);
-    assert.deepEqual(await value(environment, grid + '.translation'), [0, 503]);
+    assert.equal(await value(environment, grid + '.#rowsViewport.clippingRect.height'), 488);
+    assert.deepEqual(await value(environment, grid + '.translation'), [0, 535]);
     assert.equal(await value(environment, selectedChannel), channelId);
     assert.equal(await value(environment, '#videoPlayer.width'), 800);
     assert.equal(await value(environment, '#videoPlayer.height'), 450);
-    assert.deepEqual(await value(environment, '#videoPlayer.translation'), [1112, 8]);
-    assert.deepEqual(await value(environment, guide + '.#browseButton.translation'), [1692, 499]);
+    assert.deepEqual(await value(environment, '#videoPlayer.translation'), [1088, 8]);
+    assert.deepEqual(await value(environment, guide + '.#guideActions.translation'), [1888, 466]);
     assert.equal(await value(environment, guide + '.#guideClock.visible'), false);
     await waitFor(async () => {
       const position = await value(environment, guide + '.#previewText.translation');
       const titleWidth = await value(environment, guide + '.#previewTitle.width');
-      return Math.abs(position[0] + titleWidth - 960) < 1;
+      return Math.abs(position[0] + titleWidth - 992) < 1;
     }, 'program text to fit the left overview with or without artwork');
     assert.equal(await isPlaying(), true);
     assert.equal(await value(environment, playSession), sessionId);
@@ -89,22 +102,46 @@ describe('Live TV guide playback', function () {
     await waitFor(async () => (await value(environment, '#overlayHost.0.subtype()')) === 'LiveTvBrowseDialog',
       'the Live TV Browse dialog');
     await press(environment, 'Back');
-    await waitFor(() => hasFocus(grid), 'focus returned to the guide after closing Browse');
+    await waitFor(() => hasFocus(grid), 'focus returned to the selected airing after Browse');
+    await press(environment, 'Up');
+    await waitFor(() => hasFocus(browse), 'toolbar ready for navigation');
+    for (const button of ['scheduledButton', 'recordingsButton']) {
+      await press(environment, 'Right');
+      const target = guide + '.#' + button;
+      await waitFor(() => hasFocus(target), 'focused ' + button);
+      if (button === 'scheduledButton') {
+        await press(environment, 'Ok');
+        await waitFor(async () => (await value(environment, '#overlayHost.0.subtype()')) === 'LiveTvScheduledDialog',
+          'the scheduled recordings dialog');
+        assert.equal(await isPlaying(), true);
+        assert.equal(await value(environment, playSession), sessionId);
+        await press(environment, 'Back');
+        await waitFor(() => hasFocus(target), 'focus returned to Scheduled');
+      }
+      assert.equal(await isPlaying(), true);
+    }
+    await press(environment, 'Down');
+    await waitFor(() => hasFocus(grid), 'focus returned to the guide');
     assert.equal(await value(environment, selectedChannel), channelId);
 
     const playbackWindow = guide + '.#playbackWindowFocus';
     await press(environment, 'Up');
     await waitFor(() => hasFocus(browse), 'remote focus on Browse after returning to the guide');
-    await press(environment, 'Right');
+    await press(environment, 'Up');
     await waitFor(() => hasFocus(playbackWindow), 'remote focus on the video window');
     assert.equal(await value(environment, guide + '.#playbackWindowHighlight.visible'), true);
+    assert.equal(await value(environment, '#guideWindowHint.visible'), true);
     await press(environment, 'Down');
-    await waitFor(() => hasFocus(grid), 'remote focus returned from the video to the schedule');
+    await waitFor(() => hasFocus(browse), 'remote focus returned from the video to Browse');
+    assert.equal(await value(environment, guide + '.#playbackWindowHighlight.visible'), false);
+    assert.equal(await value(environment, '#guideWindowHint.visible'), false);
+    await press(environment, 'Down');
+    await waitFor(() => hasFocus(grid), 'remote focus returned to the schedule');
     assert.equal(await value(environment, selectedChannel), channelId);
 
     await press(environment, 'Up');
     await waitFor(() => hasFocus(browse), 'remote focus on Browse again');
-    await press(environment, 'Right');
+    await press(environment, 'Up');
     await waitFor(() => hasFocus(playbackWindow), 'remote focus on the video window again');
     await press(environment, 'Ok');
     await waitFor(async () => (await value(environment, guide + '.visible')) === false

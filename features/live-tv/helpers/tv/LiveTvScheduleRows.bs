@@ -1,0 +1,48 @@
+import "pkg:/source/tv/LiveTvRecording.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/Format.bs"
+import "pkg:/source/media-presentation/MediaMetadataFormatting.bs"
+
+namespace LiveTvScheduleRows
+
+    '---------------------------------------------------------------------------
+    ' LiveTvScheduleRows.Build
+    '---------------------------------------------------------------------------
+    function Build(items as object, rules as boolean, now as integer) as object
+        rows = []
+        for each item in items
+            if Strings.Trim(item?.Id) = "" then continue for
+            display = { isRule: rules, day: "", airtime: "", status: "", detail: "", program: Format.FirstNonEmpty([item.Name], "Untitled") }
+            channelLabel = Strings.Trim(item.ChannelName)
+            secondary = ""
+            if rules then
+                if item.RecordAnyChannel = true then channelLabel = "All channels"
+                for each choice in LiveTvRecording.SeriesOptions()
+                    if choice.id = LiveTvRecording.RuleChoice(item) then secondary = choice.label
+                end for
+                sortKey = LCase(display.program)
+            else
+                startTime = DateTime.FromIsoSeconds(item.StartDate)
+                if item.Status <> LiveTvRecording.Status.Recording then
+                    if DateTime.FromIsoSeconds(item.EndDate) <= now then continue for
+                    if item.Status <> LiveTvRecording.Status.Scheduled and item.Status <> LiveTvRecording.Status.ConflictedOk and item.Status <> LiveTvRecording.Status.ConflictedNotOk then continue for
+                end if
+                sortKey = startTime
+                display.airtime = DateTime.ToLocalTimeRange(item.StartDate, item.EndDate)
+                secondary = Strings.Trim(item.ProgramInfo?.EpisodeTitle)
+                display.day = DateTime.SecondsToLocalShortDate(startTime)
+                if item.Status = LiveTvRecording.Status.Recording then display.status = "Recording now"
+                if item.Status = LiveTvRecording.Status.ConflictedOk or item.Status = LiveTvRecording.Status.ConflictedNotOk then display.status = "Recording conflict"
+            end if
+            parts = []
+            if channelLabel <> "" then parts.Push(channelLabel)
+            if secondary <> "" then parts.Push(secondary)
+            display.detail = parts.Join(MediaMetadataFormatting.BulletSeparator())
+            rows.Push({ sortKey: sortKey, presentation: display, raw: item })
+        end for
+        rows.SortBy("sortKey")
+        return rows
+    end function
+
+end namespace

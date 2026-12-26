@@ -1,0 +1,196 @@
+namespace tests
+
+    @SGNode("LiveTvGuideActionsContent")
+    @suite("Live TV guide action pills")
+    class LiveTvGuideActionsContentTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.top.actionSelected = ""
+            m.top.callFunc("configureActions", "Evening News", [
+                { id: "watch", label: "Watch", icon: "pkg:/images/icons/playback-controls/play-dialog.png" }
+                { id: "record", label: "Record", icon: "pkg:/images/icons/live-tv-record.png" }
+                { id: "channelFavorite", label: "Favorite channel", icon: "pkg:/images/media-actions/favorite.png" }
+            ], 720.0, {})
+            m.top.callFunc("focusActions")
+        end function
+
+        @describe("series recording picker")
+
+        @it("truncates a long series title below the recording caption")
+        function _()
+            m.openSeriesPicker("A Long Series Title That Extends Well Beyond The Width Of The Recording Picker")
+            title = m.top.findNode("programName")
+            caption = m.top.findNode("seriesCaption")
+
+            m.assertTrue(caption.visible)
+            m.assertEqual(caption.text, "Record series:")
+            m.assertTrue(title.translation[1] >= caption.boundingRect().height)
+            m.assertEqual(title.maxLines, 1)
+            m.assertTrue(title.isTextEllipsized)
+        end function
+
+        @it("displays all episode choices in equal-width rows")
+        function _()
+            m.openSeriesPicker("Frasier")
+            expectedY = 0.0
+            for each choiceId in ["allEpisodes", "missingEpisodes", "newEpisodesOnly"]
+                button = m.top.findNode(choiceId)
+                m.assertTrue(button.findNode("actionLabel").visible)
+                m.assertFalse(button.findNode("actionIcon").visible)
+                m.assertEqual(button.findNode("actionSurface").width, 616.0)
+                m.assertEqual(button.translation[1], expectedY)
+                expectedY += button.rowHeight + 12
+            end for
+        end function
+
+        @it("moves focus down and up between rules before selection")
+        function _()
+            m.openSeriesPicker("Frasier")
+            m.assertTrue(m.top.findNode("allEpisodes").hasFocus())
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            m.assertTrue(m.top.findNode("missingEpisodes").hasFocus())
+            m.assertTrue(m.top.findNode("missingEpisodes").findNode("focusSurface").visible)
+            m.assertFalse(m.top.findNode("allEpisodes").findNode("focusSurface").visible)
+            'bs:disable-next-line 1140
+            onKeyEvent("up", true)
+            m.assertTrue(m.top.findNode("allEpisodes").hasFocus())
+            m.assertEqual(m.top.actionSelected, "")
+        end function
+
+        @it("selects the focused episode rule on OK")
+        function _()
+            m.openSeriesPicker("Frasier")
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.assertEqual(m.top.actionSelected, "missingEpisodes")
+        end function
+
+        @it("moves from the saved rule to the series cancellation option")
+        function _()
+            m.top.callFunc("configureActions", "Frasier", [
+                { id: "allEpisodes", label: "All episodes" }
+                { id: "missingEpisodes", label: "Episodes missing from library" }
+                { id: "newEpisodesOnly", label: "New episodes only" }
+                { id: "removeRule", label: "Cancel series recording", destructive: true }
+            ], 616.0, { seriesPicker: true, seriesCaption: "Series recording:", defaultAction: "newEpisodesOnly" })
+            m.top.callFunc("focusActions")
+            m.assertTrue(m.top.findNode("newEpisodesOnly").hasFocus())
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            m.assertTrue(m.top.findNode("removeRule").hasFocus())
+            m.assertEqual(m.top.actionSelected, "")
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.assertEqual(m.top.actionSelected, "removeRule")
+        end function
+
+        private sub openSeriesPicker(seriesTitle as string)
+            m.top.callFunc("configureActions", seriesTitle, [
+                { id: "allEpisodes", label: "All episodes" }
+                { id: "missingEpisodes", label: "Episodes missing from library" }
+                { id: "newEpisodesOnly", label: "New episodes only" }
+            ], 616.0, { seriesPicker: true })
+            m.top.callFunc("focusActions")
+        end sub
+
+        @describe("remote navigation")
+
+        @it("moves the pill highlight right and back left")
+        function _()
+            watchCard = m.top.findNode("watch")
+            recordCard = m.top.findNode("record")
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            m.assertTrue(recordCard.findNode("textLabel").visible)
+            m.assertFalse(watchCard.findNode("textLabel").visible)
+            m.assertTrue(recordCard.hasFocusVisual)
+            m.assertFalse(watchCard.hasFocusVisual)
+
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+            m.assertTrue(watchCard.findNode("textLabel").visible)
+            m.assertFalse(recordCard.findNode("textLabel").visible)
+            m.assertTrue(watchCard.hasFocusVisual)
+            m.assertFalse(recordCard.hasFocusVisual)
+            m.assertEqual(m.top.actionSelected, "")
+        end function
+
+        @it("selects the focused Record card on OK")
+        function _()
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            m.top.findNode("record").buttonSelected = true
+
+            m.assertEqual(m.top.actionSelected, "record")
+        end function
+
+        @it("displays a portrait poster at the full guide height")
+        function _()
+            m.assertArtworkFitsGuide(600, 900, 288.0, 432.0)
+        end function
+
+        @it("displays landscape artwork at the full guide width")
+        function _()
+            m.assertArtworkFitsGuide(1920, 1080, 576.0, 324.0)
+        end function
+
+        private sub assertArtworkFitsGuide(bitmapWidth as integer, bitmapHeight as integer, expectedWidth as float, expectedHeight as float)
+            poster = m.node.nodes.artwork
+            readyArtwork = { uri: "poster", loadStatus: "ready", bitmapWidth: bitmapWidth, bitmapHeight: bitmapHeight }
+            m.node.nodes.artwork = readyArtwork
+
+            'bs:disable-next-line 1140
+            layoutProgramSummary()
+            m.node.nodes.artwork = poster
+
+            m.assertEqual(readyArtwork.width, expectedWidth)
+            m.assertEqual(readyArtwork.height, expectedHeight)
+            m.assertEqual(m.top.findNode("programName").translation[0], expectedWidth + 24)
+        end sub
+
+        @it("uses the full summary width without artwork and separates the overview")
+        function _()
+            m.top.callFunc("configureActions", "Movie", [{ id: "watch", label: "Watch" }], 900.0, { metadata: "Channel 15", overview: "A synopsis." })
+
+            metadata = m.top.findNode("metadata")
+            overview = m.top.findNode("overview")
+            m.assertFalse(m.top.findNode("artwork").visible)
+            m.assertEqual(overview.width, 900.0)
+            m.assertEqual(overview.translation[1], metadata.translation[1] + metadata.boundingRect().height + 24)
+        end function
+
+        @it("moves horizontally past a disabled series action")
+        function _()
+            m.top.callFunc("configureActions", "Series", [
+                { id: "watch", label: "Watch channel now" }
+                { id: "series", label: "Record series", disabled: true }
+                { id: "favorite", label: "Favorite channel" }
+            ], 720.0, {})
+            m.top.callFunc("focusActions")
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            m.assertTrue(m.top.findNode("favorite").hasFocus())
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+            m.assertTrue(m.top.findNode("watch").hasFocus())
+        end function
+
+        @it("lets the parent dialog handle Back without choosing an action")
+        function _()
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+
+            m.assertFalse(handled)
+            m.assertEqual(m.top.actionSelected, "")
+        end function
+
+    end class
+
+end namespace

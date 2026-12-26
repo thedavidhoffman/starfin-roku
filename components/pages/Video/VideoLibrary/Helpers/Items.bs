@@ -4,6 +4,7 @@ import "pkg:/source/media-presentation/MediaCardContent.bs"
 import "pkg:/source/Format.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/MediaItem.bs"
+import "pkg:/source/tv/EpisodeSort.bs"
 '-------------------------------------------------------------------------------
 ' onItemSelected
 '-------------------------------------------------------------------------------
@@ -20,6 +21,15 @@ sub onItemSelected()
         return
     end if
     item = node.raw
+    if item.recordedEpisodeCount <> invalid then
+        m.pageState.recordingView = { seriesId: item.Id, seriesName: item.Name, parentIndex: selected }
+        syncSortControls()
+        hideFilterButtonRow()
+        renderItems(m.pageState.allItems)
+        updateTitleLabel()
+        focusFirstItem()
+        return
+    end if
     if isPlaylistsView() and m.top.callFunc("specializationHandleItemSelected", selected, item) then
         return
     end if
@@ -162,6 +172,10 @@ sub renderItems(items as object, refreshCounts = true as boolean)
     if items = invalid then
         items = []
     end if
+    if m.pageState.request?.groupRecordings = true then
+        items = buildRecordingCards(items)
+        clearVideoLibraryItemNodeCache()
+    end if
     m.pageState.items = items
     detachVideoLibraryGridContent()
     content = buildVideoLibraryContent(items)
@@ -175,6 +189,58 @@ sub renderItems(items as object, refreshCounts = true as boolean)
     updateVideoLibraryProgressItemCount(content.getChildCount())
     refreshEpisodeCounts(invalid, refreshCounts <> true)
 end sub
+
+'-------------------------------------------------------------------------------
+' buildRecordingCards
+'-------------------------------------------------------------------------------
+function buildRecordingCards(recordings as object) as object
+    cards = []
+    seriesPositions = {}
+    openSeries = m.pageState.recordingView.seriesId
+    for each recording in recordings
+        seriesId = Strings.ToString(recording.SeriesId)
+        if openSeries <> "" then
+            if recording.Type = MediaItem.Type.Episode and seriesId = openSeries then cards.Push(recording)
+        else if recording.Type <> MediaItem.Type.Episode or seriesId = "" then
+            cards.Push(recording)
+        else if seriesPositions.DoesExist(seriesId) then
+            position = seriesPositions[seriesId]
+            card = cards[position]
+            if card.recordedEpisodeCount = invalid then
+                group = {
+                    Id: seriesId
+                    Name: Format.FirstNonEmpty([card.SeriesName, recording.SeriesName], "Recorded series")
+                    Type: MediaItem.Type.Series
+                    ImageTags: {}
+                    recordedEpisodeCount: 1
+                }
+                posterTag = Format.FirstNonEmpty([card.SeriesPrimaryImageTag, recording.SeriesPrimaryImageTag], "")
+                if posterTag <> "" then group.ImageTags.Primary = posterTag
+                cards[position] = group
+            end if
+            cards[position].recordedEpisodeCount++
+        else
+            seriesPositions[seriesId] = cards.Count()
+            cards.Push(recording)
+        end if
+    end for
+    if openSeries <> "" then return EpisodeSort.BySeriesSeasonEpisode(cards)
+    request = m.pageState.request
+    if request.collectionType <> LibraryBrowse.Mode.Recordings and request.sortBy = LibraryBrowse.SortKey.Title then
+        entries = []
+        for each card in cards
+            title = Format.FirstNonEmpty([card.SeriesName, card.SortName, card.Name], "")
+            entries.Push({ title: title, item: card })
+        end for
+        flags = request.sortOrder = LibraryBrowse.SortOrder.Descending ? "ri" : "i"
+        entries.SortBy("title", flags)
+        cards = []
+        for each entry in entries
+            cards.Push(entry.item)
+        end for
+    end if
+    return cards
+end function
 
 '-------------------------------------------------------------------------------
 ' onMediaStateChange
@@ -196,8 +262,14 @@ sub onMediaStateChange()
     end if
     if isFavoriteBrowseActive() and action = "favorite" and change.value <> true then
         m.pageState.allItems = getItemsExcludingId(m.pageState.allItems, itemId)
+        if m.pageState.request?.groupRecordings = true then
+            m.pageState.paging.totalCount = m.pageState.allItems.Count()
+            m.pageState.paging.nextStartIndex = m.pageState.paging.totalCount
+        end if
         renderItems(m.pageState.allItems, false)
+        if m.pageState.recordingView.seriesId <> "" and m.pageState.items.Count() = 0 then leaveRecordingSeries(m.top.visible and m.top.isInFocusChain())
         updateTitleLabel(m.pageState.allItems.Count())
+        if m.pageState.request?.groupRecordings = true and m.pageState.filterRefresh.phase = "idle" then rememberCommittedVideoFilterView()
         return
     end if
     notifyVideoLibraryItemsChanged(itemId)
@@ -402,7 +474,21 @@ function createVideoLibraryItemNode(item as dynamic) as dynamic
     node = CreateObject("roSGNode", "ContentNode")
     node.HDPosterUrl = getItemImageUrl(item, imageAspect)
     lines = MediaCardContent.Build(item, getVideoLibraryItemMetadataVisibility(item), imageAspect = VideoCardPresentation.Type.Detailed)
-    if isGroupedCollectionCard(item) then
+    if item.recordedEpisodeCount <> invalid then
+        lines.line2 = { text: item.recordedEpisodeCount.ToStr() + " recorded episodes", style: MediaCard.TextStyle.Muted }
+        lines.Delete("detailMetadata")
+    else if m.pageState.request?.groupRecordings = true and item.Type = MediaItem.Type.Episode then
+        if m.pageState.recordingView.seriesId = "" then
+            lines.line1.text = Format.FirstNonEmpty([item.SeriesName, item.Name], "Untitled")
+            lines.line2 = { text: Strings.ToString(item.Name), style: MediaCard.TextStyle.Muted }
+        else
+            lines.line1.text = Format.FirstNonEmpty([item.Name], "Untitled")
+            lines.Delete("line2")
+            if item.ParentIndexNumber <> invalid and item.IndexNumber <> invalid then
+                lines.line2 = { text: "Season " + Strings.ToString(item.ParentIndexNumber) + MediaMetadataFormatting.BulletSeparator() + "Episode " + Strings.ToString(item.IndexNumber), style: MediaCard.TextStyle.Muted }
+            end if
+        end if
+    else if isGroupedCollectionCard(item) then
         lines.line2 = { text: "Collection", style: MediaCard.TextStyle.Muted }
         lines.Delete("detailMetadata")
     end if
@@ -476,6 +562,9 @@ function getItemImageUrl(item as dynamic, imageAspect as string) as string
     layoutSpec = VideoCardGridLayout.GetSpec(imageAspect, "items", m.pageState.layoutColumns)
     artworkWidth = Number.ToInteger(layoutSpec.artworkSize[0], 0)
     artworkHeight = Number.ToInteger(layoutSpec.artworkSize[1], 0)
+    if request.groupRecordings = true and item.Type = MediaItem.Type.Episode and m.pageState.recordingView.seriesId = "" and Strings.Trim(item.SeriesPrimaryImageTag) <> "" and Strings.Trim(item.SeriesId) <> "" then
+        return Url.BuildImageUrl(request.server, item.SeriesId, JellyfinImage.Type.Primary, item.SeriesPrimaryImageTag, artworkWidth, artworkHeight)
+    end if
     if imageAspect = VideoCardPresentation.Type.Thumbnail then
         return ItemImage.GetThumbnailUrl(request.server, item, artworkWidth, artworkHeight)
     end if
@@ -564,6 +653,7 @@ function openMediaActions() as boolean
         return false
     end if
     item = focusedNode.raw
+    if item.recordedEpisodeCount <> invalid then return true
     imageUrl = focusedNode.HDPosterUrl
     collectionType = m.pageState.request.collectionType
     preferLandscape = (collectionType = JellyfinLibrary.CollectionType.Movies or collectionType = JellyfinLibrary.CollectionType.TvShows) and (item.Type = MediaItem.Type.Movie or item.Type = MediaItem.Type.Series)

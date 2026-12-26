@@ -822,6 +822,25 @@ namespace tests
             m.assertEqual(page.loadRequest.includeItemTypes, "Movie,Episode,Video")
         end function
 
+        @it("opens a renamed Home recording library using the cached folder ID")
+        function _()
+            resolver = m.node.recordingFolders
+            session = { server: "http://server", token: "token", userId: "viewer" }
+            resolver.callFunc("setSession", session)
+            resolver.callFunc("resolve")
+            resolver.getChild(0).response = { ok: true, data: { Items: [{ Id: "dvr", Name: "Family TV", CollectionType: "tvshows" }] } }
+
+            m.node.homePage.selectedLibrary = { libraryId: "dvr", collectionType: "tvshows", item: { Id: "dvr", Name: "Family TV" } }
+
+            page = m.node.videoLibraryPage
+            request = page.findNode("videoLibraryTask").request
+            m.assertEqual(request.libraryId, "dvr")
+            m.assertTrue(request.groupRecordings)
+            m.assertEqual(request.libraryCollectionType, "tvshows")
+            m.assertEqual(request.includeItemTypes, "Movie,Episode,Video")
+            m.assertEqual(resolver.getChildCount(), 0)
+        end function
+
         @it("logs a grouped collection opened through the shared library boundary")
         function _()
             collector = CreateObject("roSGNode", "LogService")
@@ -2764,6 +2783,36 @@ namespace tests
             m.assertFalse(m.node.playbackController.callFunc("hasPlayer"))
             m.assertInvalid(m.node.liveTvPage)
             m.assertInvalid(m.node.playbackReturn.context)
+        end function
+
+        @it("stops windowed playback and removes the guide when Recordings opens")
+        function _()
+            player = m.openWindowedLiveTv()
+            guide = m.node.liveTvPage
+
+            guide.recordingsRequested = {}
+
+            m.assertEqual(player.findNode("videoPlayer").control, "stop")
+            m.assertFalse(m.node.playbackController.callFunc("hasPlayer"))
+            m.assertInvalid(m.node.playbackReturn.context)
+            m.assertInvalid(guide.getParent())
+            m.assertEqual(m.node.videoLibraryPage.loadRequest.collectionType, "recordings")
+            m.assertTrue(m.node.videoLibraryPage.isInFocusChain())
+        end function
+
+        @it("opens the recordings grid directly from an idle guide")
+        function _()
+            'bs:disable-next-line 1140
+            liveTvShow(invalid)
+            guide = m.node.liveTvPage
+            guide.recordingsRequested = { folder: { Id: "dvr-library", Name: "Family DVR" } }
+
+            request = m.node.videoLibraryPage.loadRequest
+            m.assertEqual(request.libraryId, "dvr-library")
+            m.assertTrue(request.groupRecordings)
+            m.assertEqual(request.title, "Family DVR")
+            m.assertEqual(request.collectionType, "mixed")
+            m.assertInvalid(guide.getParent())
         end function
 
         @it("ignores a program action from a previous Live TV guide")

@@ -66,6 +66,7 @@ sub init()
             focusId: ""
             focusIndex: 0
         }
+        recordingView: { seriesId: "", seriesName: "", parentIndex: 0 }
         allItems: []
         items: []
         imageAspect: VideoCardPresentation.Type.Poster
@@ -90,6 +91,8 @@ sub init()
         }
         filterOptions: LibraryBrowse.NormalizeFilterOptions(invalid)
         filterRefresh: LibraryBrowseRefresh.Create()
+        awaitingFolders: false
+        groupedPages: []
         committedFilterView: invalid
         itemNodeCache: {}
         itemNodeCacheLayout: ""
@@ -198,6 +201,54 @@ sub onLoadRequestChanged()
     if request = invalid then
         return
     end if
+    resolver = m.top.recordingFolders
+    if resolver <> invalid then
+        if not m.pageState.awaitingFolders then resolver.observeFieldScoped("result", "onLibraryFoldersLoaded")
+        m.pageState.awaitingFolders = true
+        response = resolver.callFunc("resolve")
+        if response = invalid then
+            m.titleLabel.text = request.title
+            Spinner.Show(0)
+            return
+        end if
+        loadClassifiedLibrary(response)
+        return
+    end if
+    startLibraryLoad(request)
+end sub
+
+'-------------------------------------------------------------------------------
+' onLibraryFoldersLoaded
+'-------------------------------------------------------------------------------
+sub onLibraryFoldersLoaded(event as object)
+    if m.pageState.awaitingFolders then loadClassifiedLibrary(event.getData())
+end sub
+
+'-------------------------------------------------------------------------------
+' loadClassifiedLibrary
+'-------------------------------------------------------------------------------
+sub loadClassifiedLibrary(response as dynamic)
+    m.top.recordingFolders.unobserveFieldScoped("result")
+    m.pageState.awaitingFolders = false
+    if response = invalid or response.authExpired = true then return
+    request = m.top.loadRequest
+    if response.ok = true then
+        for each folder in response.data.Items
+            if folder.Id = request.libraryId then request.groupRecordings = true
+        end for
+    end if
+    startLibraryLoad(request)
+end sub
+
+'-------------------------------------------------------------------------------
+' startLibraryLoad
+'-------------------------------------------------------------------------------
+sub startLibraryLoad(request as object)
+    if request.groupRecordings = true and request.collectionType <> LibraryBrowse.Mode.Recordings then
+        if request.libraryCollectionType = invalid then request.libraryCollectionType = request.collectionType
+        request.collectionType = LibraryBrowse.Mode.Mixed
+        request.includeItemTypes = LibraryBrowse.MixedVideoItemTypes
+    end if
     cancelWatchStatusRefresh()
     m.pageState.watchRefresh.loaded = false
     m.filterRefreshTimer.control = TimerControl.Command.Stop
@@ -207,6 +258,7 @@ sub onLoadRequestChanged()
     m.pageState.letterFilter.selected = "ALL"
     m.pageState.letterFilter.pending = ""
     m.pageState.letterFilter.previousPaging = invalid
+    m.pageState.recordingView = { seriesId: "", seriesName: "", parentIndex: 0 }
     prepareLoadRequest(request)
     resetVideoLibraryForLoad()
     loadVideoFilterOptions()
@@ -286,6 +338,7 @@ end sub
 ' resetVideoLibraryItemsState
 '-------------------------------------------------------------------------------
 sub resetVideoLibraryItemsState()
+    m.pageState.groupedPages = []
     cancelMusicVideoRandomPlayback()
     m.pageState.allItems = []
     m.pageState.items = []
@@ -338,6 +391,9 @@ function getVideoLibraryBrowseCapabilities() as object
         return m.top.callFunc("specializationBrowseCapabilities")
     end if
     request = m.pageState.request
+    if m.pageState.recordingView.seriesId <> "" or (request <> invalid and request.collectionType = LibraryBrowse.Mode.Recordings) then
+        return { browse: false, sort: false, letter: false, filters: false }
+    end if
     if isCollectionContentRequest(request) then
         return { browse: true, sort: true, letter: false, filters: false }
     end if
@@ -416,14 +472,25 @@ end sub
 sub onArtworkChanged(event as object)
     change = event.getData()
     if not ItemImage.MatchesSession(change, m.pageState.request) then return
+    rebuildGroups = false
     for index = 0 to m.pageState.allItems.Count() - 1
         item = m.pageState.allItems[index]
         if ItemImage.ApplyArtworkChange(item, change) then
             if m.pageState.watchRefresh.active then m.pageState.watchRefresh.pending = true
+            if m.pageState.request.groupRecordings = true and m.pageState.recordingView.seriesId = "" then
+                rebuildGroups = true
+                continue for
+            end if
             node = m.pageState.itemNodeCache[getVideoLibraryItemCacheKey(item, index)]
             if node = invalid then continue for
             node.HDPosterUrl = getItemImageUrl(item, m.pageState.imageAspect)
             node.raw = item
         end if
     end for
+    if rebuildGroups then
+        focusIndex = getCurrentVideoLibraryFocusedIndex()
+        gridFocused = m.itemsGrid.isInFocusChain()
+        renderItems(m.pageState.allItems, false)
+        if gridFocused then focusVideoLibraryItem(focusIndex)
+    end if
 end sub

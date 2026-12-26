@@ -1,0 +1,98 @@
+namespace tests
+
+    @SGNode("RecordingFolderResolver")
+    @suite("Recording folder discovery")
+    class RecordingFolderResolverTests extends rooibos.BaseTestSuite
+
+        @describe("session discovery")
+
+        @it("shares an in-flight Home lookup and caches a successful empty list")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a" })
+            resolver.callFunc("resolve")
+            first = resolver.getChild(0)
+
+            resolver.callFunc("resolve")
+            m.assertEqual(resolver.getChildCount(), 1)
+            first.response = { ok: true, data: { Items: [] } }
+
+            result = resolver.callFunc("resolve")
+            m.assertEqual(result.data.Items.Count(), 0)
+            m.assertEqual(resolver.getChildCount(), 0)
+        end function
+
+        @it("retries a failed lookup on demand")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a" })
+            resolver.callFunc("resolve")
+            first = resolver.getChild(0)
+            first.response = { ok: false, status: 503 }
+
+            resolver.callFunc("resolve")
+
+            m.assertFalse(first.isSameNode(resolver.getChild(0)))
+        end function
+
+        @it("ignores a pending result from a previous account")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a" })
+            resolver.callFunc("resolve")
+            first = resolver.getChild(0)
+
+            resolver.callFunc("setSession", { server: "http://server", userId: "b", token: "b" })
+            first.response = { ok: true, data: { Items: [{ Id: "old" }] } }
+
+            m.assertInvalid(resolver.callFunc("resolve"))
+            m.assertEqual(resolver.getChild(0).request.userId, "b")
+        end function
+
+        @it("publishes the rejected session when folder discovery returns 401")
+        function _()
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "expired" })
+            resolver.callFunc("resolve")
+            m.global.authTokenRejected = invalid
+
+            resolver.getChild(0).response = { ok: false, authExpired: true, token: "expired" }
+
+            m.assertNotInvalid(m.global.authTokenRejected.tokenFingerprint)
+        end function
+
+        @it("discards cached recording folders when the session generation advances")
+        function _()
+            auth = CreateObject("roSGNode", "MediaActionsSessionFixture")
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("initFromMainScene", auth)
+            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a", sessionGeneration: auth.sessionGeneration })
+            resolver.callFunc("resolve")
+            resolver.getChild(0).response = { ok: true, data: { Items: [{ Id: "old" }] } }
+
+            auth.sessionGeneration++
+
+            m.assertInvalid(resolver.result)
+            result = resolver.callFunc("resolve")
+            m.assertEqual(result.data.Items.Count(), 0)
+        end function
+
+        @it("detaches a pending lookup before a previous session can publish its result")
+        function _()
+            auth = CreateObject("roSGNode", "MediaActionsSessionFixture")
+            resolver = CreateObject("roSGNode", "RecordingFolderResolver")
+            resolver.callFunc("initFromMainScene", auth)
+            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a", sessionGeneration: auth.sessionGeneration })
+            resolver.callFunc("resolve")
+            pending = resolver.getChild(0)
+
+            auth.sessionGeneration++
+            pending.response = { ok: true, data: { Items: [{ Id: "old" }] } }
+
+            m.assertEqual(resolver.getChildCount(), 0)
+            m.assertInvalid(resolver.result)
+        end function
+
+    end class
+
+end namespace

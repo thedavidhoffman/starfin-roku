@@ -1,0 +1,143 @@
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/String.bs"
+import "pkg:/source/diagnostics/Logger.bs"
+import "pkg:/source/Encode.bs"
+import "pkg:/source/Json.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/task-lifecycle/TaskRequest.bs"
+import "pkg:/source/task-lifecycle/RequestFailure.bs"
+import "pkg:/source/api/ApiPayload.bs"
+import "pkg:/source/Array.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/Format.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    validationError = validateRequest(request)
+    if validationError <> invalid then
+        if request <> invalid then
+            validationError.AddReplace("channelIds", Strings.ToString(request.channelIds))
+            validationError.AddReplace("startTime", Strings.ToString(request.startTime))
+            validationError.AddReplace("endTime", Strings.ToString(request.endTime))
+        end if
+        m.top.response = validationError
+        return
+    end if
+
+    body = Json.Object([
+        Json.Pair("UserId", Strings.ToString(request.userId))
+        Json.Pair("ChannelIds", Strings.ToString(request.channelIds))
+        Json.Pair("MinEndDate", Strings.ToString(request.startTime))
+        Json.Pair("MaxStartDate", Strings.ToString(request.endTime))
+        Json.Pair("SortBy", "StartDate")
+        Json.Pair("Fields", "Genres,Overview")
+        Json.BooleanPair("EnableImages", true)
+        Json.NumberPair("ImageTypeLimit", 1)
+        Json.Pair("EnableImageTypes", Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb]))
+        Json.BooleanPair("EnableTotalRecordCount", false)
+        Json.BooleanPair("EnableUserData", false)
+    ])
+
+    requestUrl = request.server + "/LiveTv/Programs"
+    response = HttpClient.Request(requestUrl, "POST", invalid, body, JellyfinAuth.BuildTokenHeaders(request.token))
+    if response.ok = true and not Arrays.IsArray(response.data) then
+        if not Arrays.IsAssocArray(response.data) or not Arrays.IsArray(response.data.Items) then
+            response = {
+                ok: false
+                failureKind: RequestFailure.Kind.UnexpectedResponse
+                errorMessage: "The server returned an invalid Live TV schedule."
+            }
+        end if
+    end if
+    if response.ok <> true then
+        if response.authExpired = true then response.token = request.token
+        response.AddReplace("action", "liveTvSchedule")
+        response.AddReplace("channelIds", Strings.ToString(request.channelIds))
+        response.AddReplace("startTime", Strings.ToString(request.startTime))
+        response.AddReplace("endTime", Strings.ToString(request.endTime))
+        m.top.response = response
+        return
+    end if
+
+    m.top.response = {
+        ok: true
+        action: "liveTvSchedule"
+        channelIds: Strings.ToString(request.channelIds)
+        startTime: Strings.ToString(request.startTime)
+        endTime: Strings.ToString(request.endTime)
+        payload: prepareSchedulePayload(response.data)
+    }
+end sub
+
+'-------------------------------------------------------------------------------
+' prepareSchedulePayload
+'-------------------------------------------------------------------------------
+function prepareSchedulePayload(payload as dynamic) as object
+    items = []
+    genres = {}
+    programFields = [
+        "ChannelName", "Type", "Overview", "StartDate", "EndDate"
+        "EpisodeTitle", "ParentIndexNumber", "IndexNumber", "ImageTags", "BackdropImageTags"
+        "SeriesTimerId", "IsMovie", "IsSeries", "IsSports", "IsNews", "IsKids", "IsPremiere"
+    ]
+    for each program in ApiPayload.GetItems(payload)
+        if Arrays.IsAssocArray(program) = false then continue for
+        collectScheduleGenres(genres, program)
+
+        item = {
+            Id: Strings.ToString(program.Id)
+            ChannelId: Strings.ToString(program.ChannelId)
+            Name: Format.FirstNonEmpty([program.Name], "Program")
+            guideStart: DateTime.FromIsoSeconds(program.StartDate)
+            guideEnd: DateTime.FromIsoSeconds(program.EndDate)
+        }
+        for each fieldName in programFields
+            if program.DoesExist(fieldName) then item[fieldName] = program[fieldName]
+        end for
+        items.Push(item)
+    end for
+    items.SortBy("guideStart")
+    return { Items: items, genres: genres }
+end function
+
+'-------------------------------------------------------------------------------
+' collectScheduleGenres
+'-------------------------------------------------------------------------------
+sub collectScheduleGenres(genres as object, program as object)
+    for each values in [program.Genres, program.Tags]
+        if Type(values) <> "roArray" then continue for
+        for each value in values
+            genreName = Strings.Trim(value)
+            if genreName <> "" and not genres.DoesExist(LCase(genreName)) then genres[LCase(genreName)] = genreName
+        end for
+    end for
+    if Type(program.GenreItems) <> "roArray" then return
+    for each item in program.GenreItems
+        if Arrays.IsAssocArray(item) = false then continue for
+        genreName = Strings.Trim(item.Name)
+        if genreName <> "" and not genres.DoesExist(LCase(genreName)) then genres[LCase(genreName)] = genreName
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' validateRequest
+'-------------------------------------------------------------------------------
+function validateRequest(request as dynamic) as dynamic
+    validationError = TaskRequest.ValidateRequest(request, "liveTvSchedule", ["channelIds"])
+    if validationError <> invalid then return validationError
+
+    if Strings.ToString(request.startTime) = "" or Strings.ToString(request.endTime) = "" then return { ok: false, action: "liveTvSchedule", errorMessage: "Invalid Live TV guide window." }
+
+    return invalid
+end function

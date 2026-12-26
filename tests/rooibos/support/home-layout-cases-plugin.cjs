@@ -39,6 +39,12 @@ module.exports = () => {
     name: 'home-layout-exhaustive-cases',
     afterProgramCreate(value) { program = value; },
     beforeFileParse(source) {
+      // Rooibos injects its reporter into component scopes, including components with a start() method.
+      if (source.srcPath.replace(/\\/g, '/').endsWith('/rooibos/MochaTestReporter.bs')) {
+        source.source = source.source.replace(/function arraySplice\([^]*?end function/i,
+          declaration => declaration.replace(/\bstart\b/gi, 'spliceStart'));
+        return;
+      }
       if (!source.srcPath.replace(/\\/g, '/').endsWith('/tests/rooibos/specs/source/HomeLayout.spec.bs')) return;
       const marker = "        ' HOME_LAYOUT_ORDERED_SUBSET_CASES";
       if (!source.source.includes(marker)) throw new Error('Home layout matrix marker is missing');
