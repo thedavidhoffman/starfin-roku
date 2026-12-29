@@ -3963,6 +3963,53 @@ namespace tests
             m.assertInvalid(m.node.tvSeasonPage)
         end function
 
+        @describe("Recently Added season navigation")
+
+        private sub selectLatestTVSeason()
+            home = m.node.homePage
+            m.node.authenticatedContent.visible = true
+            home.visible = true
+            home.callFunc("activate", true)
+            home.callFunc("deliverSection", "libraries", [{ Id: "tv", Name: "TV", Type: "CollectionFolder", CollectionType: "tvshows" }])
+            home.callFunc("deliverSection", "continueWatching", [])
+            home.callFunc("deliverSection", "continueListening", [])
+            home.callFunc("deliverSection", "nextUp", [])
+            home.callFunc("deliverSection", "latest:tv", [
+                { Id: "episode-1", Type: "Episode", Name: "Pilot" }
+                { Id: "season-2", Type: "Season", Name: "Season 2", SeriesId: "series-1", SeriesName: "Series" }
+            ])
+
+            shelf = home.findNode("shelvesGroup").getChild(1)
+            shelf.callFunc("activate", "season-2")
+            shelf.findNode("items").rowItemSelected = [0, 1]
+        end sub
+
+        @it("loads the selected season directly from its Recently Added card")
+        function _()
+            m.selectLatestTVSeason()
+
+            request = m.node.tvSeasonPage.findNode("tvSeasonTask").request
+            m.assertEqual(request.seasonId, "season-2")
+            m.assertEqual(request.season.Name, "Season 2")
+            m.assertEqual(request.seriesId, "series-1")
+            m.assertTrue(request.seriesMetadataPending)
+            m.assertInvalid(m.node.tvShowPage)
+        end function
+
+        @it("returns from the season page to the same Recently Added card")
+        function _()
+            m.selectLatestTVSeason()
+
+            m.node.tvSeasonPage.closeRequested = true
+
+            home = m.node.homePage
+            shelf = home.findNode("shelvesGroup").getChild(1)
+            m.assertTrue(home.visible)
+            m.assertInvalid(m.node.tvSeasonPage)
+            m.assertTrue(shelf.isInFocusChain())
+            m.assertEqual(shelf.callFunc("getFocusedItem").Id, "season-2")
+        end function
+
         @describe("Live TV authentication ownership")
 
         @it("leaves guide, player and durable Live TV report tasks to their event publishers")

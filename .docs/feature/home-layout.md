@@ -19,6 +19,8 @@ presentation. Resume, resumeaudio, nextup and livetv map to Continue Watching,
 Continue Listening, Next Up and On Now. Latest Media expands into eligible
 per-library Recently Added shelves in the library response order. Existing
 LatestItemsExcludes remain applied before scheduling those library requests.
+Selecting a season in Recently Added opens its episode list directly. Back returns
+to the selected season card on the same shelf.
 My Media can be hidden. The library lookup still runs if Recently Added needs it.
 Live TV permission gating and omission of empty shelves remain unchanged.
 
