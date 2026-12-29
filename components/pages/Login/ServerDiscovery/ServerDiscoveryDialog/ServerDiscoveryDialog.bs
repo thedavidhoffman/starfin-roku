@@ -27,14 +27,30 @@ end sub
 ' startDiscovery
 '-------------------------------------------------------------------------------
 sub startDiscovery()
+    runTask("ServerDiscoveryTask", {}, "onDiscoveryTaskState", "Searching for Jellyfin servers...")
+end sub
+
+'-------------------------------------------------------------------------------
+' checkManualAddress
+'-------------------------------------------------------------------------------
+sub checkManualAddress(address as string)
+    closeOwnedKeyboard()
+    runTask("ServerAddressTask", { address: address }, "onAddressTaskState", "Checking for a secure connection...")
+end sub
+
+'-------------------------------------------------------------------------------
+' runTask
+'-------------------------------------------------------------------------------
+sub runTask(componentName as string, request as object, stateHandler as string, message as string)
     if m.discovery.closed or m.discovery.task <> invalid then return
     m.discovery.generation++
     AsyncLifecycle.Begin(m.discovery.lifecycle, m.discovery.generation.ToStr())
-    m.top.callFunc("getContentComponent").viewState = { searching: true, servers: [], message: "Searching for Jellyfin servers..." }
-    task = CreateObject("roSGNode", "ServerDiscoveryTask")
+    m.top.callFunc("getContentComponent").viewState = { searching: true, servers: [], message: message }
+    task = CreateObject("roSGNode", componentName)
     m.discovery.task = task
-    task.request = { generation: m.discovery.generation }
-    task.observeField("state", "onDiscoveryTaskState")
+    request.generation = m.discovery.generation
+    task.request = request
+    task.observeField("state", stateHandler)
     m.top.appendChild(task)
     task.control = TaskControl.Command.Run
 end sub
@@ -43,19 +59,38 @@ end sub
 ' onDiscoveryTaskState
 '-------------------------------------------------------------------------------
 sub onDiscoveryTaskState()
-    task = m.discovery.task
-    if task = invalid then return
-    if task.state <> TaskControl.State.Stopped and task.state <> TaskControl.State.Done then return
-    response = task.response
-    task.unobserveField("state")
-    m.top.removeChild(task)
-    m.discovery.task = invalid
-    if not AsyncLifecycle.IsCurrentResponse(m.discovery.lifecycle, response, "generation") then return
+    response = takeTaskResponse()
+    if response = invalid then return
     message = "Select a server..."
     if response.servers.Count() = 0 then message = "No Jellyfin servers found. Try again or enter the server address manually."
     if not response.ok then message = response.message
     m.top.callFunc("getContentComponent").viewState = { searching: false, servers: response.servers, message: message }
 end sub
+
+'-------------------------------------------------------------------------------
+' onAddressTaskState
+'-------------------------------------------------------------------------------
+sub onAddressTaskState()
+    response = takeTaskResponse()
+    if response <> invalid then commitServer({ address: response.address })
+end sub
+
+'-------------------------------------------------------------------------------
+' takeTaskResponse
+'-------------------------------------------------------------------------------
+' Retires a finished task. Returns invalid while it runs or if its response is stale.
+'-------------------------------------------------------------------------------
+function takeTaskResponse() as dynamic
+    task = m.discovery.task
+    if task = invalid then return invalid
+    if task.state <> TaskControl.State.Stopped and task.state <> TaskControl.State.Done then return invalid
+    response = task.response
+    task.unobserveField("state")
+    m.top.removeChild(task)
+    m.discovery.task = invalid
+    if not AsyncLifecycle.IsCurrentResponse(m.discovery.lifecycle, response, "generation") then return invalid
+    return response
+end function
 
 '-------------------------------------------------------------------------------
 ' onServerSelected
@@ -112,7 +147,11 @@ sub onManualKeyboardButtonSelected(event as object)
             keyboard.message = ["Server address is required"]
             return
         end if
-        commitServer({ address: address })
+        if Url.HasScheme(address) then
+            commitServer({ address: address })
+        else
+            checkManualAddress(address)
+        end if
     else
         closeOwnedKeyboard()
         restoreManualEntryFocus()

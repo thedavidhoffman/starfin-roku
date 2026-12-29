@@ -18,6 +18,10 @@ async function openPicker(environment) {
   assert.equal(await value(environment, `${contentPath}.#cancel.hasFocusVisual`), true);
 }
 
+async function waitForPickerToClose(environment) {
+  await waitFor(async () => (await value(environment, '#overlayHost.getChildCount()')) === 0, 'address check to finish', 12000);
+}
+
 async function openManualEntry(environment) {
   await openPicker(environment);
   await waitFor(async () => (await value(environment, `${contentPath}.viewState.searching`)) === false, 'scan completion before manual entry', 12000);
@@ -116,10 +120,10 @@ describe('Starfin server discovery', function () {
     await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.text', value: '   ' });
     await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.buttonSelected', value: 0 });
     assert.deepEqual(await value(environment, 'dialog.message'), ['Server address is required']);
-    await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.text', value: ' nas:8097/jellyfin/ ' });
+    await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.text', value: ' nas.invalid:8097/jellyfin/ ' });
     await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.buttonSelected', value: 0 });
-    assert.equal(await value(environment, '#overlayHost.getChildCount()'), 0);
-    assert.equal(await value(environment, '#login.serverValue'), 'http://nas:8097/jellyfin');
+    await waitForPickerToClose(environment);
+    assert.equal(await value(environment, '#login.serverValue'), 'http://nas.invalid:8097/jellyfin');
     assert.equal(await value(environment, '#login.usernameValue'), '');
     assert.equal(await value(environment, '#login.passwordValue'), '');
     assert.equal(await value(environment, '#usernameInput.hasFocusVisual'), true);
@@ -129,12 +133,13 @@ describe('Starfin server discovery', function () {
 
   it('preserves credentials when manual entry keeps the same normalized address', async function () {
     const environment = await getAutomationEnvironment();
-    await environment.odc.setValue({ base: 'scene', keyPath: '#login.serverValue', value: 'http://nas:8097/base' });
+    await environment.odc.setValue({ base: 'scene', keyPath: '#login.serverValue', value: 'http://nas.invalid:8097/base' });
     await environment.odc.setValue({ base: 'scene', keyPath: '#login.usernameValue', value: 'existing-user' });
     await environment.odc.setValue({ base: 'scene', keyPath: '#login.passwordValue', value: 'existing-password' });
     await openManualEntry(environment);
-    await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.text', value: ' nas:8097/base/ ' });
+    await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.text', value: ' nas.invalid:8097/base/ ' });
     await environment.odc.setValue({ base: 'scene', keyPath: 'dialog.buttonSelected', value: 0 });
+    await waitForPickerToClose(environment);
     assert.equal(await value(environment, '#login.usernameValue'), 'existing-user');
     assert.equal(await value(environment, '#login.passwordValue'), 'existing-password');
     assert.equal(await value(environment, '#usernameInput.hasFocusVisual'), true);

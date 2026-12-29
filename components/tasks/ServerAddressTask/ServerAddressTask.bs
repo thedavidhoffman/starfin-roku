@@ -1,0 +1,35 @@
+import "pkg:/source/String.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/api/HttpClient.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "execute"
+end sub
+
+'-------------------------------------------------------------------------------
+' execute
+'-------------------------------------------------------------------------------
+sub execute()
+    request = m.top.request
+    if request = invalid then return
+    httpsAddress = Url.NormalizeServer("https://" + request.address)
+    ' Servers without HTTPS normally refuse at once; add a 5 second timeout for ones that may be dropping 443 traffic.
+    result = HttpClient.Request(httpsAddress + "/System/Info/Public", "GET", invalid, invalid, invalid, true, 5000)
+    address = httpsAddress
+    ' No scheme was typed, so normalizing yields the HTTP address.
+    if not isJellyfinServer(result) then address = Url.NormalizeServer(request.address)
+    if not m.top.cancelRequested then m.top.response = { generation: request.generation, address: address }
+end sub
+
+'-------------------------------------------------------------------------------
+' isJellyfinServer
+'-------------------------------------------------------------------------------
+' Another service, such as a router's admin page, may answer HTTPS on this host.
+'-------------------------------------------------------------------------------
+function isJellyfinServer(result as object) as boolean
+    if result.ok <> true or type(result.data) <> "roAssociativeArray" then return false
+    return Strings.ToString(result.data.Id) <> "" and Strings.ToString(result.data.Version) <> ""
+end function

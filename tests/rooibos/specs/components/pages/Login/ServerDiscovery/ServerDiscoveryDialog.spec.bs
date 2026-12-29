@@ -159,12 +159,67 @@ namespace tests
             content.viewState = { searching: false, servers: [], message: "Select a server..." }
             content.manualEntryRequested = true
             keyboard = m.node.discovery.keyboard
-            keyboard.text = " nas:8097/jellyfin/ "
+            keyboard.text = " http://nas:8097/jellyfin/ "
             keyboard.buttonSelected = 0
 
             m.assertEqual(m.top.selectedServer.address, "http://nas:8097/jellyfin")
             m.assertTrue(m.top.closeRequested)
             m.assertInvalid(m.node.discovery.keyboard)
+            m.assertInvalid(m.node.discovery.task)
+        end function
+
+        @it("checks a manual address without a scheme before selecting it")
+        function _()
+            m.prepareManualEntry()
+            content = m.top.callFunc("getContentComponent")
+            keyboard = m.node.discovery.keyboard
+            keyboard.text = " 127.0.0.1:1/jellyfin/ "
+            m.top.selectedServer = { address: "unset" }
+            keyboard.buttonSelected = 0
+            task = m.node.discovery.task
+
+            m.assertEqual(task.subtype(), "ServerAddressTask")
+            m.assertEqual(task.request.address, "127.0.0.1:1/jellyfin/")
+            m.assertInvalid(m.node.discovery.keyboard)
+            m.assertEqual(m.top.selectedServer.address, "unset")
+            m.assertEqual(content.viewState.message, "Checking for a secure connection...")
+            m.assertTrue(content.findNode("cancel").hasFocus())
+            m.top.callFunc("cancelDiscovery")
+        end function
+
+        @it("selects the checked address and closes")
+        function _()
+            m.prepareCompletion({ generation: 1, address: "https://nas:8097/jellyfin" })
+
+            'bs:disable-next-line 1140
+            onAddressTaskState()
+
+            m.assertEqual(m.top.selectedServer.address, "https://nas:8097/jellyfin")
+            m.assertTrue(m.node.discovery.closed)
+            m.assertInvalid(m.node.discovery.task)
+        end function
+
+        @it("ignores a checked address from another generation")
+        function _()
+            m.prepareCompletion({ generation: 9, address: "https://nas" })
+            m.top.selectedServer = { address: "unset" }
+
+            'bs:disable-next-line 1140
+            onAddressTaskState()
+
+            m.assertEqual(m.top.selectedServer.address, "unset")
+        end function
+
+        @it("cancels an address check when closed")
+        function _()
+            m.prepareManualEntry()
+            m.node.discovery.keyboard.text = "127.0.0.1:1"
+            m.node.discovery.keyboard.buttonSelected = 0
+            task = m.node.discovery.task
+
+            m.top.callFunc("closeDialog")
+
+            m.assertTrue(task.cancelRequested)
             m.assertInvalid(m.node.discovery.task)
         end function
 
@@ -300,6 +355,19 @@ namespace tests
             content.viewState = { searching: false, servers: [{ id: "one", name: "One", address: "http://one:8096" }], message: "Select a server..." }
             m.assertEqual(m.top.dialogHeight, content.preferredHeight + 230)
             m.top.callFunc("cancelDiscovery")
+        end function
+
+        function prepareManualEntry()
+            m.top.callFunc("openDiscovery")
+            ' Finish the opening scan; manual entry is only reachable afterwards.
+            scan = m.node.discovery.task
+            scan.unobserveField("state")
+            scan.cancelRequested = true
+            m.top.removeChild(scan)
+            m.node.discovery.task = invalid
+            content = m.top.callFunc("getContentComponent")
+            content.viewState = { searching: false, servers: [], message: "Select a server..." }
+            content.manualEntryRequested = true
         end function
 
         function prepareCompletion(response as object)
