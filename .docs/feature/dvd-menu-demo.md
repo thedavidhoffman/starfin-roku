@@ -170,8 +170,8 @@ loading/errors, playback return, absence of sort API calls, and 1080p/720p layou
 ## Native DVD sessions (plugin 0.1.22)
 
 This is a breaking client/server migration. The client accepts only
-`starfin-dvd-disc/2`, `mode: native-session`, and `session.schemaVersion:
-starfin-dvd-session/1`. The catalog, metadata, poster sizing, and retained library
+`starbase-dvd-disc/1`, `mode: native-session`, and `session.schemaVersion:
+starbase-dvd-session/1`. The catalog, metadata, poster sizing, and retained library
 browser stay unchanged. Static menu maps, local audio/subtitle selection aliases,
 title/chapter playback selection, and the old playback endpoint are removed.
 Opening a disc starts original first-play, including authored intros and language
@@ -492,7 +492,7 @@ It does not choose scan variants from `disc.menuAssets[].highlightSheets` or rea
 the retired singular manifest field. There are no title-specific definitions,
 manual installation paths or diagnostic-navigation dependencies in the renderer.
 
-The feature-local HighlightSheet helper accepts `starfin-dvd-highlight-sheet/1`
+The feature-local HighlightSheet helper accepts `starbase-dvd-highlight-sheet/1`
 with positive integral dimensions, a maximum 2048-by-2048 atlas, group 1, and source
 dimensions matching the live DVD raster. It checks crop/destination bounds, live
 button membership, and duplicate button/state entries. Sparse sprites are valid:

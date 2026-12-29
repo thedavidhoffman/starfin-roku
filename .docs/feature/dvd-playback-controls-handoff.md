@@ -1,7 +1,7 @@
 # DVD playback controls: agreed scope
 
 This supersedes the earlier Previous/Next and title-timeline proposal. The backend
-contract remains `starfin-dvd-session/1` and introduces transport version 1.
+contract remains `starbase-dvd-session/1` and introduces transport version 1.
 Previous/Next, three-second restart, automatic trailer skipping, custom chapter
 selection, and the title timeline are deferred. Use authored DVD scene/chapter
 menus. Arbitrary seeking and saved resume remain unsupported.
