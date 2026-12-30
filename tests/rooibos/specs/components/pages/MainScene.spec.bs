@@ -65,6 +65,7 @@ namespace tests
             'bs:disable-next-line 1140
             movieShow({ itemId: "movie-1", item: { Id: "movie-1", Type: "Movie" } }, false)
             movie = m.node.moviePage
+            m.assertEqual(movie.loadRequest.sessionGeneration, AuthSession.Current().sessionGeneration)
             getGlobalAa().homeMovieProgress = []
             'bs:disable-next-line 1001
             m.stubCall(recordHomeMediaChange, sub(change, itemType = "")
@@ -999,6 +1000,24 @@ namespace tests
             m.assertEqual(m.node.dynamicPageHost.getChildCount(), 1)
         end function
 
+        @it("ignores a collection design delivered after the session changed")
+        function _()
+            picker = CreateObject("roSGNode", "Collections")
+            m.node.dynamicPageHost.appendChild(picker)
+            m.node.collectionsPage = picker
+            picker.selectedCollection = {
+                itemId: "old"
+                design: { sessionGeneration: AuthSession.Current().sessionGeneration - 1, sections: [{ items: [{ type: "text", text: "Old" }] }], members: {} }
+            }
+
+            'bs:disable-next-line 1140
+            collectionsHandleCollectionSelected()
+
+            m.assertTrue(picker.visible)
+            m.assertInvalid(m.node.enhancedCollectionPage)
+            m.assertInvalid(m.node.videoLibraryPage)
+        end function
+
         @it("returns from an enhanced collection to the retained picker card")
         function _()
             picker = CreateObject("roSGNode", "Collections")
@@ -1013,7 +1032,7 @@ namespace tests
             picker.selectedCollection = {
                 itemId: "second"
                 item: { Id: "second", Name: "Second" }
-                design: { sections: [{ items: [{ type: "heading1", text: "Header" }] }], members: {} }
+                design: { sessionGeneration: AuthSession.Current().sessionGeneration, sections: [{ items: [{ type: "heading1", text: "Header" }] }], members: {} }
             }
 
             'bs:disable-next-line 1140
@@ -1054,7 +1073,7 @@ namespace tests
             picker.selectedCollection = {
                 itemId: "selected"
                 item: { Id: "selected", Name: "Selected" }
-                design: { sections: [{ items: [{ type: "future" }] }], members: {} }
+                design: { sessionGeneration: AuthSession.Current().sessionGeneration, sections: [{ items: [{ type: "future" }] }], members: {} }
             }
 
             'bs:disable-next-line 1140
@@ -2801,8 +2820,9 @@ namespace tests
         @it("retains manual subtitle intent when rebuilding the closed episode page")
         function _()
             'bs:disable-next-line 1140
-            request = buildClosedPlayerTVEpisodeLoadRequest({ itemId: "episode", item: { Id: "episode", Type: "Episode" }, subtitleStreamIndex: -1, resolvedSubtitleStreamIndex: -1 })
+            request = buildClosedPlayerTVEpisodeLoadRequest({ itemId: "episode", item: { Id: "episode", Type: "Episode" }, sessionGeneration: 7, subtitleStreamIndex: -1, resolvedSubtitleStreamIndex: -1 })
 
+            m.assertEqual(request.sessionGeneration, 7)
             m.assertEqual(request.subtitleStreamIndex, -1)
             m.assertInvalid(request.resolvedSubtitleStreamIndex)
         end function
@@ -3488,6 +3508,7 @@ namespace tests
             m.assertFalse(origin.visible)
             m.assertTrue(m.node.playbackReturn.context.page.isSameNode(origin))
             m.assertEqual(m.node.playbackController.playRequest.itemId, "movie-remote")
+            m.assertEqual(m.node.playbackController.playRequest.sessionGeneration, AuthSession.Current().sessionGeneration)
             m.node.playbackController = m.top.findNode("playbackController")
         end function
 
@@ -4259,11 +4280,23 @@ namespace tests
             m.assertEqual(m.node.authController.expireActiveSessionRequested.accountKey, "account-1")
         end function
 
-        sub deliverAudioAuthFailure(task as object)
+        @it("leaves a published API rejection to the token observer")
+        function _()
+            m.prepareAudioAuthResponse()
+            task = m.node.audioPlaybackReporter.findNode("reportTaskAlternate")
+            task.request = { token: "token" }
+
+            m.deliverAudioAuthFailure(task, true)
+
+            m.assertInvalid(m.node.authController.expireActiveSessionRequested)
+        end function
+
+        sub deliverAudioAuthFailure(task as object, published = false as boolean)
             event = {
                 task: task
+                published: published
                 getData: function()
-                    return { ok: false, authExpired: true }
+                    return { ok: false, authExpired: true, authRejectionPublished: m.published }
                 end function
                 getRoSGNode: function()
                     return m.task

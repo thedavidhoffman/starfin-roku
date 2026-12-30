@@ -1,5 +1,9 @@
 # DVD library and native playback
 
+`Starbase.Dvd.SchemaVersion` in `features/starbase/helpers/Starbase.bs` defines
+the schema versions used to validate library catalogs, disc manifests, playback
+sessions and highlight sheets.
+
 Home's **My Media** row appends one **DVDs** card when Starbase reports visible DVD content.
 It respects the Libraries-row visibility preference and is independent of the
 account badge. There is no DVD header button or alternate entry when the row is
@@ -170,8 +174,9 @@ finite Roku Video units and reports actual player events. `SessionContracts.bs`
 names the native states, commands, and task events. No DVD helpers move to source.
 
 `DvdSessionTask` owns the authenticated HTTP session lifetime: start, serialized
-commands, status polls, 30-second heartbeats, and DELETE cleanup. `DvdDemoTask`
-continues to load discovery and manifests. MainScene owns only routing and the
+commands, status polls, 30-second heartbeats, and DELETE cleanup. `DvdLibraryTask`
+loads the library catalog, titles and disc manifests. MainScene passes the selected
+DVD title to the player as `request.title`. MainScene owns only routing and the
 explicit server/token/user session handoff. Existing playback controllers and
 watched-state flows are not involved. The old `DvdPlaybackTask` is removed.
 

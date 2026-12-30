@@ -1,0 +1,99 @@
+import "pkg:/source/starbase/Starbase.bs"
+import "pkg:/source/task-lifecycle/TaskRequest.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/Url.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/components/pages/DvdPlayer/Helpers/Contracts.bs"
+import "pkg:/components/pages/DvdPlayer/Helpers/Paths.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    action = DvdMenu.Request.Load
+    requestId = -1
+    if request <> invalid then
+        if request.action = DvdMenu.Request.Catalog or request.action = DvdMenu.Request.Library then action = request.action
+        requestId = Number.ToInteger(request.requestId, -1)
+    end if
+
+    result = TaskRequest.ValidateRequest(request, action)
+    if result = invalid then
+        try
+            if action = DvdMenu.Request.Catalog then
+                result = loadCatalog(request)
+            else if action = DvdMenu.Request.Library then
+                result = loadLibrary(request)
+            else
+                result = loadDiscManifest(request)
+            end if
+        catch error
+            result = { ok: false, errorMessage: "Invalid DVD library response." }
+        end try
+    end if
+
+    result.action = action
+    result.requestId = requestId
+    m.top.response = result
+end sub
+
+'-------------------------------------------------------------------------------
+' loadCatalog
+'-------------------------------------------------------------------------------
+function loadCatalog(request as object) as object
+    headers = JellyfinAuth.BuildTokenHeaders(request.token)
+    result = HttpClient.Request(Url.Resolve(request.server, "Starbase/Dvd/Libraries"), "GET", invalid, invalid, headers)
+    if not result.ok then return result
+    catalog = result.data
+    if catalog.schemaVersion <> Starbase.Dvd.SchemaVersion.LibraryCatalogV1 or type(catalog.libraries) <> "roArray" then throw "Invalid catalog."
+    for each library in catalog.libraries
+        if not DvdPaths.IsScoped(library.libraryPath, "Libraries", library.id) then throw "Invalid library path."
+    end for
+    return { ok: true, payload: catalog.libraries }
+end function
+
+'-------------------------------------------------------------------------------
+' loadLibrary
+'-------------------------------------------------------------------------------
+function loadLibrary(request as object) as object
+    library = request.library
+    if not DvdPaths.IsScoped(library.libraryPath, "Libraries", library.id) then throw "Invalid library path."
+    headers = JellyfinAuth.BuildTokenHeaders(request.token)
+    result = HttpClient.Request(Url.Resolve(request.server, library.libraryPath), "GET", invalid, invalid, headers)
+    if not result.ok then return result
+    data = result.data
+    if data.schemaVersion <> 1 or not DvdPaths.SameId(data.id, library.id) or type(data.titles) <> "roArray" then throw "Invalid library."
+    for each title in data.titles
+        if not DvdPaths.IsScoped(title.manifestPath, "Discs", title.id) then throw "Invalid manifest path."
+    end for
+    return { ok: true, payload: data.titles }
+end function
+
+'-------------------------------------------------------------------------------
+' loadDiscManifest
+'-------------------------------------------------------------------------------
+function loadDiscManifest(request as object) as object
+    title = request.title
+    if title = invalid then throw "Missing DVD selection."
+    path = Strings.ToString(title.manifestPath)
+    if not DvdPaths.IsScoped(path, "Discs", title.id) then throw "Invalid manifest path."
+    headers = JellyfinAuth.BuildTokenHeaders(request.token)
+    result = HttpClient.Request(Url.Resolve(request.server, path), "GET", invalid, invalid, headers)
+    if result.ok <> true then return result
+    manifest = result.data
+    if manifest.schemaVersion <> Starbase.Dvd.SchemaVersion.DiscV1 or not DvdPaths.SameId(manifest.id, title.id) then return { ok: false, errorMessage: "Unsupported scanned DVD manifest." }
+    if not DvdPaths.SameId(manifest.libraryId, request.library.id) then throw "DVD library changed."
+    if manifest.mode <> "native-session" or type(manifest.session) <> "roAssociativeArray" then throw "Native DVD sessions are required."
+    if manifest.session.schemaVersion <> Starbase.Dvd.SchemaVersion.SessionV1 then throw "Unsupported native DVD session schema."
+    if not DvdPaths.IsScoped(manifest.session.startPath, "Discs", title.id) then throw "Invalid session start path."
+    return { ok: true, payload: manifest }
+end function

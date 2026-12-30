@@ -1,7 +1,7 @@
 import "pkg:/source/String.bs"
-import "pkg:/source/task-lifecycle/TaskRequest.bs"
+import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/Number.bs"
-import "pkg:/source/api/JellyfinMovie.bs"
+import "pkg:/source/api/Items.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -15,19 +15,21 @@ end sub
 '-------------------------------------------------------------------------------
 sub executeRequest()
     request = m.top.request
-    validationError = TaskRequest.ValidateRequest(request, "movie", ["itemId"])
-    if validationError <> invalid then
-        validationError.AddReplace("requestId", getRequestId(request))
-        if request <> invalid then validationError.AddReplace("itemId", Strings.ToString(request.itemId))
-        m.top.response = validationError
+    if request = invalid then
+        m.top.response = { ok: false, action: "movie", requestId: -1, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid request." }
         return
     end if
 
-    result = JellyfinMovie.Load(request)
+    requestId = Number.ToInteger(request.requestId, -1)
+    if request.sessionGeneration = invalid then
+        result = { ok: false, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid request sessionGeneration." }
+    else
+        result = JellyfinApi.Items.GetById(Strings.ToString(request.itemId), { fields: JellyfinApi.Items.Fields.Movie }, { sessionGeneration: request.sessionGeneration })
+    end if
     if result.ok <> true then
         result.AddReplace("action", "movie")
         result.AddReplace("itemId", Strings.ToString(request.itemId))
-        result.AddReplace("requestId", getRequestId(request))
+        result.AddReplace("requestId", requestId)
         m.top.response = result
         return
     end if
@@ -36,15 +38,7 @@ sub executeRequest()
         ok: true
         action: "movie"
         itemId: Strings.ToString(request.itemId)
-        requestId: getRequestId(request)
+        requestId: requestId
         payload: result.data
     }
 end sub
-
-'-------------------------------------------------------------------------------
-' getRequestId
-'-------------------------------------------------------------------------------
-function getRequestId(request as dynamic) as integer
-    if request = invalid then return -1
-    return Number.ToInteger(request.requestId, -1)
-end function

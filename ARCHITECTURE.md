@@ -41,16 +41,19 @@ owners of their own loading and rendering lifecycles.
   `components/` for feature UI. Keep each SceneGraph component's XML and script
   together. Use `settings/` for Settings editor UI and its session adapters.
   Create a directory when the feature has code that belongs in it.
-- `features/api/helpers/` holds HTTP transport, response handling, Jellyfin
-  contracts and Starbase DVD API helpers. All three builds package these under
-  `pkg:/source/api/`. Rooibos specs live in `tests/rooibos/specs/features/api/helpers/`.
+- `features/api/` holds HTTP transport and response handling. Jellyfin contracts
+  and endpoints live in `jellyfin/`, with Starbase extensions in `jellyfin/starbase/`.
+  All three builds preserve the existing `pkg:/source/api/` imports. Rooibos specs
+  mirror the source layout under `tests/rooibos/specs/features/api/`.
+  [JellyfinApi](.docs/feature/jellyfin-api.md) uses AuthSession for authenticated
+  requests to the active server. HttpClient owns transport and response parsing.
 - `features/auth/` owns login, account selection, server discovery, Quick Connect,
   authentication tasks, credential storage, request authentication helpers and
   the runtime session. All three builds retain the existing package paths.
   See [Active Authentication Session](.docs/feature/auth-session.md).
 - `features/starbase/` owns session-scoped plugin discovery. All three builds
   map the controller to `components/controllers`, the task to `components/tasks`,
-  and shared discovery contracts to `source/starbase`. See
+  and shared discovery and DVD schema contracts to `source/starbase`. See
   [Starbase Discovery](.docs/feature/starbase-discovery.md).
 - `features/collections/` owns the Collections picker, EnhancedCollection page,
   their tasks, and CollectionDesign rules. All three builds map these to
@@ -521,8 +524,8 @@ command before creating, canceling, or stopping a recording. See
 Multi-version movies retain a `MovieVersions` context separately from their
 selected source metadata. Movie owns the detail-page choice; MediaOptionsContent
 owns pending version drafts and correlated MovieTask loads; VideoPlayer owns the
-combined restart and accepted selection. JellyfinMovie supplies the shared
-metadata request used by MovieTask and direct playback resolution. Playback
+combined restart and accepted selection. MovieTask and direct playback resolution
+use JellyfinApi.Items.GetById with the appropriate metadata fields. Playback
 requests/restoration retain the complete catalog, while timeline requests and
 resume data use the selected version. MainScene remains a router.
 

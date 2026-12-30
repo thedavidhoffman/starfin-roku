@@ -1,11 +1,7 @@
 import "pkg:/source/api/JellyfinImage.bs"
 import "pkg:/source/String.bs"
-import "pkg:/source/diagnostics/Logger.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
-import "pkg:/source/task-lifecycle/TaskRequest.bs"
+import "pkg:/source/api/Users.bs"
+import "pkg:/source/task-lifecycle/RequestFailure.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -19,8 +15,16 @@ end sub
 '-------------------------------------------------------------------------------
 sub executeRequest()
     request = m.top.request
-    validationError = TaskRequest.ValidateRequest(request, "collections", ["userId", "libraryId"])
-    if validationError <> invalid then
+    message = ""
+    if request = invalid then
+        message = "Invalid request."
+    else if request.sessionGeneration = invalid then
+        message = "Invalid request sessionGeneration."
+    else if Strings.ToString(request.libraryId) = "" then
+        message = "Invalid request libraryId."
+    end if
+    if message <> "" then
+        validationError = { ok: false, action: "collections", failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: message }
         if request <> invalid then
             validationError.AddReplace("libraryId", Strings.ToString(request.libraryId))
             validationError.AddReplace("mode", Strings.ToString(request.mode, "load"))
@@ -30,8 +34,8 @@ sub executeRequest()
     end if
 
     params = {
-        userId: Strings.ToString(request.userId)
-        parentId: Strings.ToString(request.libraryId)
+        parentId: request.libraryId
+        userId: "{userId}"
         fields: getFields(request)
         enableUserData: false
         enableImageTypes: Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb, JellyfinImage.Type.Logo])
@@ -42,8 +46,7 @@ sub executeRequest()
     }
     addOptionalQueryParams(params, request)
 
-    requestUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items" + Url.BuildQueryString(params)
-    response = HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    response = JellyfinApi.Users.GetItems(params, { sessionGeneration: request.sessionGeneration })
     if response.ok <> true then
         response.AddReplace("action", "collections")
         response.AddReplace("libraryId", Strings.ToString(request.libraryId))

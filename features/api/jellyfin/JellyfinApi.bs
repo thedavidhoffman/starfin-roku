@@ -1,0 +1,104 @@
+import "pkg:/source/api/AuthToken.bs"
+import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/auth/AuthSession.bs"
+import "pkg:/source/Encode.bs"
+import "pkg:/source/task-lifecycle/RequestFailure.bs"
+import "pkg:/source/Url.bs"
+
+namespace JellyfinApi
+
+    enum Method
+        Get = "GET"
+        Post = "POST"
+        Delete = "DELETE"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' JellyfinApi.Get
+    '---------------------------------------------------------------------------
+    function Get(path as string, params = {} as object, options = {} as object) as object
+        return __Request(Method.Get, path, params, invalid, options)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' JellyfinApi.Post
+    '---------------------------------------------------------------------------
+    function Post(path as string, body = "" as string, params = {} as object, options = {} as object) as object
+        return __Request(Method.Post, path, params, body, options)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' JellyfinApi.Delete
+    '---------------------------------------------------------------------------
+    function Delete(path as string, params = {} as object, options = {} as object) as object
+        return __Request(Method.Delete, path, params, invalid, options)
+    end function
+
+    '---------------------------------------------------------------------------
+    ' JellyfinApi.__Request
+    '---------------------------------------------------------------------------
+    function __Request(httpMethod as string, path as string, params as object, body as dynamic, options as object) as object
+        session = AuthSession.Current()
+
+        ' stale session check
+        if options.sessionGeneration <> invalid and options.sessionGeneration <> session.sessionGeneration then 
+            return __StaleSession()
+        end if
+
+        ' not authenticated
+        if not session.isAuthenticated then
+            return { ok: false, status: 0, failureKind: RequestFailure.Kind.AuthenticationRequired, errorMessage: "Please sign in." }
+        end if
+
+        ' Url.Resolve also accepts external destinations. Only send credentials to the active server.
+        if Left(path, 1) <> "/" or Left(path, 2) = "//" or Instr(1, path, "?") > 0 or Instr(1, path, "#") > 0 then
+            return { ok: false, status: 0, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid Jellyfin API path." }
+        end if
+        
+        ' any api call that needs a userId will add "{userId}" and we trigger off
+        ' that here to have one consolidate place where we incur the cost to get the
+        ' current session and handle the replacement here. Otherwise every caller would
+        ' need to get the session.
+
+        ' path replacement
+        path = path.Replace("{userId}", Encode.Url(session.userId))
+        
+        ' params replacement
+        if params.userId = "{userId}" then params.userId = session.userId
+
+        ' build our request url
+        requestUrl = Url.Resolve(session.server, path) + Url.BuildQueryString(params)
+
+        ' Callers can override defaults such as the timeout and supply additional HTTP headers, 
+        ' but they cannot override the Authorization header.
+        settings = { displayRequest: true, timeoutMs: 60000, jsonFlags: "", logAction: "" }
+        settings.Append(options)
+        headers = JellyfinAuth.BuildTokenHeaders(session.token)
+        if settings.headers <> invalid then
+            for each headerName in settings.headers
+                if LCase(headerName) <> "authorization" then headers[headerName] = settings.headers[headerName]
+            end for
+        end if
+
+        ' make the request
+        response = HttpClient.Request(requestUrl, httpMethod, invalid, body, headers, settings.displayRequest, settings.timeoutMs, settings.jsonFlags, settings.logAction)
+        
+        ' after the response check if the session isn't current, this is an edge case
+        ' to check if the user was switched during the api call
+        if not AuthSession.IsCurrent(session) then return __StaleSession()
+        
+        ' auth expired check
+        if response.authExpired = true then response.authRejectionPublished = AuthToken.PublishRejection(session.token) <> ""
+        
+        return response
+    end function
+
+    '---------------------------------------------------------------------------
+    ' JellyfinApi.__StaleSession
+    '---------------------------------------------------------------------------
+    function __StaleSession() as object
+        return { ok: false, status: 0, failureKind: RequestFailure.Kind.InvalidRequest, staleSession: true, errorMessage: "The active session changed." }
+    end function
+
+end namespace

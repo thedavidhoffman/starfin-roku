@@ -28,11 +28,15 @@ saved IDs in order against those results. Current library data supplies names,
 images and navigation. Provider IDs and saved title metadata never grant
 access. The client has no editing or upload workflow.
 
-All reads preserve the server base path and use the active token. Expired
-authentication goes to the existing token rejection handler. A denied or
+The picker and its tasks carry the opening session generation. MainScene
+supplies the picker with separate artwork headers and a server base for
+poster rendering. [JellyfinApi](jellyfin-api.md) resolves credentials for
+each template request and member page. It publishes
+current token rejections once. A stale response discards the pending selection
+without opening the fallback library. A denied or
 missing design, failed member read or entirely unusable page falls back to
-VideoLibrary. Failed image loads trigger a small authenticated range request
-to distinguish a rejected session from a missing asset.
+VideoLibrary. A failed poster stays marked as failed for the current page.
+Image failures do not trigger additional requests or session expiry.
 
 ## Presentation and navigation
 

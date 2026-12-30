@@ -83,7 +83,7 @@ namespace tests
             m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
             banner = page.findNode("pinnedBanner")
             m.assertTrue(banner.visible)
-            m.assertEqual(banner.uri, design.templateUrl + "/images/banner.jpg")
+            m.assertEqual(banner.uri, "http://server/template/images/banner.jpg")
             m.assertEqual(page.findNode("collectionViewport").translation, [0, 240])
         end function
 
@@ -93,6 +93,32 @@ namespace tests
             design = m.design([{ type: "image" }, { type: "future" }, { type: "media-grid", titles: [] }])
 
             m.assertFalse(page.callFunc("present", design, "http://server", "fixture"))
+        end function
+
+        @it("keeps a failed poster local without launching another task or retrying on scroll")
+        function _()
+            m.preparePage([{ type: "text", text: "Overview" }])
+            poster = { imageIndex: 0, uri: "http://server/Items/movie/Images/Primary" }
+            m.node.view.images = [{ node: poster, uri: poster.uri, y: 0, bottom: 100, failed: false }]
+            childCount = m.top.getChildCount()
+            notification = {
+                poster: poster
+                getRoSGNode: function()
+                    return m.poster
+                end function
+                getData: function()
+                    return "failed"
+                end function
+            }
+
+            'bs:disable-next-line 1140
+            onImageStatus(notification)
+
+            m.assertEqual(m.top.getChildCount(), childCount)
+            poster.uri = ""
+            'bs:disable-next-line 1140
+            updateViewport()
+            m.assertEqual(poster.uri, "")
         end function
 
         @it("prefers a current thumbnail over backdrop and primary artwork")
@@ -183,7 +209,7 @@ namespace tests
                 itemId = "1111111111111111111111111111111" + index.ToStr()
                 members[itemId] = { Id: itemId, Name: "Title " + index.ToStr(), Type: "Movie" }
             end for
-            return { name: "Metadata", sections: [{ name: "Section", items: blocks }], artworkView: "Poster", members: members, templateUrl: "http://server/template" }
+            return { name: "Metadata", sections: [{ name: "Section", items: blocks }], artworkView: "Poster", members: members, templatePath: "/template", sessionGeneration: 7 }
         end function
 
         function grid(count as integer) as object

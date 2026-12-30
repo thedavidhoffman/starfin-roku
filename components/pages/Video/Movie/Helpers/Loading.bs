@@ -33,7 +33,7 @@ sub onLoadRequestChanged()
     m.supplements.loadRequest = { server: request.server, token: request.token, userId: request.userId, itemId: request.itemId, specialFeatureCount: countHint, waitForMetadata: countHint < 0 }
     Spinner.Show()
     renderMovie(request.item, true)
-    LatestRequestLifecycle.Queue(m.state.detailsLoad, request)
+    LatestRequestLifecycle.Queue(m.state.detailsLoad, { itemId: request.itemId, sessionGeneration: request.sessionGeneration })
     startPendingMovieLoad()
 end sub
 
@@ -88,6 +88,11 @@ sub handleMovieResponse(task as dynamic)
         return
     end if
 
+    if response.staleSession = true or response.authRejectionPublished = true then
+        m.state.mediaInfoPending = false
+        Spinner.Hide()
+        return
+    end if
     if response.ok <> true then
         if completion.context = invalid then m.supplements.callFunc("resolveMetadata", invalid)
         m.state.mediaInfoPending = false
@@ -135,7 +140,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub loadMovieVersion(sourceId as string, isWatchedRefresh = false as boolean)
     request = m.state.request
-    versionRequest = { server: request.server, token: request.token, userId: request.userId, itemId: sourceId }
+    versionRequest = { itemId: sourceId, sessionGeneration: request.sessionGeneration }
     m.state.mediaInfoPending = true
     refreshMoviePlaybackToolbar(m.state.item)
     LatestRequestLifecycle.Queue(m.state.detailsLoad, versionRequest, { sourceId: sourceId, isWatchedRefresh: isWatchedRefresh })

@@ -16,7 +16,10 @@ persisted in account settings.
 source catalog, selected source ID, and cached details for each loaded version.
 Movie details load the first source's item when its identity differs from the
 movie. Other entry points initialize the same context during playback resolution.
-`MovieTask` and playback resolution share the `JellyfinMovie.Load` API operation.
+`MovieTask` and playback resolution share the `JellyfinApi.Items.GetById` operation
+with `JellyfinApi.Items.Fields.Movie`. MovieTask takes only the item ID, request ID
+and session generation. Media Options carries that generation across version
+changes and automatic audio preference refreshes.
 The selected item's streams, duration, chapters, trickplay, and UserData describe
 that version. Original movie identity remains the navigation/event identity;
 timeline requests use the selected version identity. `CacheDetails` updates

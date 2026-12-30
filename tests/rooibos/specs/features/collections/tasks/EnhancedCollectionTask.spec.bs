@@ -1,4 +1,4 @@
-import "pkg:/source/api/HttpClient.bs"
+import "pkg:/source/api/JellyfinApi.bs"
 
 namespace tests
 
@@ -6,13 +6,30 @@ namespace tests
     @suite("Enhanced collection requests")
     class EnhancedCollectionTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.hadSessionField = m.global.hasField("authSession")
+            if m.hadSessionField then m.previousSession = AuthSession.Current()
+            AuthSession.RegisterFields(m.global)
+            AuthSession.Set({ server: "https://server/jellyfin/", userId: "viewer", token: "fixture", accountKey: "server/viewer" })
+            m.generation = AuthSession.Current().sessionGeneration
+        end function
+
+        protected override function afterEach()
+            if m.hadSessionField then
+                m.global.authSession = m.previousSession
+            else
+                m.global.removeField("authSession")
+            end if
+        end function
+
         @describe("authenticated template discovery")
 
         @it("preserves the server path and returns normalized IDs without publishing server-wide names")
         function _()
-            m.top.request = { server: "https://server/jellyfin/", userId: "viewer", token: "fixture" }
+            m.top.request = { sessionGeneration: m.generation }
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
                 if requestUrl <> "https://server/jellyfin/Starbase/EnhancedCollections/Templates" or method <> "GET" then return { ok: false }
+                if displayRequest or timeoutMs <> 8000 then return { ok: false }
                 if Instr(1, headers.Authorization, "fixture") = 0 then return { ok: false }
                 return { ok: true, data: [{ id: "AAAAAAAA-2222-3333-4444-555555555555", name: "Private" }, {}, invalid] }
             end function)
@@ -24,15 +41,17 @@ namespace tests
             m.assertEqual(m.top.response.ids["aaaaaaaa222233334444555555555555"], "AAAAAAAA-2222-3333-4444-555555555555")
         end function
 
-        @it("returns authentication expiry on an image access rejection")
+        @it("reports a published authentication rejection from template discovery")
         function _()
-            m.top.request = { server: "https://server", token: "fixture", imageUrl: "https://server/Items/movie/Images/Primary" }
+            m.top.request = { sessionGeneration: m.generation }
+            m.stubCall(AuthToken.PublishRejection, "fingerprint")
             m.stubCall(HttpClient.Request, { ok: false, status: 401, authExpired: true })
 
             'bs:disable-next-line 1140
             executeRequest()
 
             m.assertTrue(m.top.response.authExpired)
+            m.assertTrue(m.top.response.authRejectionPublished)
         end function
 
         @describe("opening a design")
@@ -43,8 +62,10 @@ namespace tests
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
                 if method <> "GET" or Instr(1, headers.Authorization, "fixture") = 0 then return { ok: false }
                 if requestUrl = "https://server/jellyfin/Starbase/EnhancedCollections/Templates/AAAAAAAA-2222-3333-4444-555555555555" then
+                    if displayRequest or timeoutMs <> 12000 then return { ok: false }
                     return { ok: true, data: { artworkView: "Thumbnail", pinnedBanner: "images/banner.jpg", openingSpacing: "none", sections: [{ items: [{ type: "text", text: "Intro" }] }] } }
                 end if
+                if displayRequest or timeoutMs <> 15000 then return { ok: false }
                 query = LCase(requestUrl)
                 if Instr(1, query, "/jellyfin/users/viewer/items?") = 0 or Instr(1, query, "recursive=false") = 0 then return { ok: false }
                 if Instr(1, query, "parentid=aaaaaaaa222233334444555555555555") = 0 then return { ok: false }
@@ -57,11 +78,31 @@ namespace tests
             executeRequest()
 
             design = m.top.response.design
+            m.assertEqual(design.sessionGeneration, m.generation)
+            m.assertEqual(design.templatePath, "/Starbase/EnhancedCollections/Templates/AAAAAAAA-2222-3333-4444-555555555555")
             m.assertEqual(design.sections[0].items[0].text, "Intro")
             m.assertEqual(design.artworkView, "Thumbnail")
             m.assertEqual(design.pinnedBanner, "images/banner.jpg")
             m.assertEqual(design.openingSpacing, "none")
             m.assertEqual(design.members.Count(), 2)
+        end function
+
+        @it("drops a partial design if the viewer changes between member pages")
+        function _()
+            m.top.request = m.designRequest()
+            m.stubCall(JellyfinApi.Starbase.EnhancedCollections.GetTemplate, { ok: true, data: { sections: [{}] } })
+            m.stubCall(JellyfinApi.Users.GetItems, function(params, options)
+                if params.parentId <> "aaaaaaaa222233334444555555555555" then return { ok: false }
+                if options.sessionGeneration = invalid then return { ok: false }
+                if params.startIndex = 0 then return { ok: true, data: { Items: [{ Id: "11111111111111111111111111111111" }], TotalRecordCount: 2 } }
+                return { ok: false, staleSession: true }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.staleSession)
+            m.assertInvalid(m.top.response.design)
         end function
 
         @it("preserves a deleted template response for standard navigation")
@@ -89,9 +130,7 @@ namespace tests
 
         function designRequest() as object
             return {
-                server: "https://server/jellyfin"
-                userId: "viewer"
-                token: "fixture"
+                sessionGeneration: m.generation
                 templateId: "AAAAAAAA-2222-3333-4444-555555555555"
                 collectionId: "aaaaaaaa222233334444555555555555"
             }

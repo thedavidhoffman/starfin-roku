@@ -1,0 +1,235 @@
+import "pkg:/source/api/JellyfinApi.bs"
+import "pkg:/source/api/Items.bs"
+
+namespace tests
+
+    @SGNode("Node")
+    @suite("Authenticated Jellyfin API")
+    class JellyfinApiTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.hadSessionField = m.global.hasField("authSession")
+            if m.hadSessionField then m.previousSession = AuthSession.Current()
+            AuthSession.RegisterFields(m.global)
+            AuthSession.Set({ server: "https://server/jellyfin/", userId: "a/b", accountKey: "server/viewer", token: "fixture" })
+            m.generation = AuthSession.Current().sessionGeneration
+
+            getGlobalAa().apiFixture = { calls: 0, events: [], response: { ok: true, status: 204 } }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                fixture = getGlobalAa().apiFixture
+                fixture.calls++
+                fixture.request = {
+                    requestUrl: requestUrl, method: method, token: token, body: body, headers: headers
+                    displayRequest: displayRequest, timeoutMs: timeoutMs, jsonFlags: jsonFlags, logAction: logAction
+                }
+                if fixture.switchAccount = true then
+                    AuthSession.Set({ server: "https://other", userId: "other", accountKey: "other/other", token: "new" })
+                else if fixture.reauthenticate = true then
+                    ' Keep the account and token identical so only the generation changes.
+                    AuthSession.Set(AuthSession.Current())
+                end if
+                return fixture.response
+            end function)
+            m.stubCall(EventBus.Publish, function(eventName, payload)
+                getGlobalAa().apiFixture.events.Push({ eventName: eventName, payload: payload })
+            end function)
+        end function
+
+        protected override function afterEach()
+            getGlobalAa().Delete("apiFixture")
+            if m.hadSessionField then
+                m.global.authSession = m.previousSession
+            else
+                m.global.removeField("authSession")
+            end if
+        end function
+
+        @describe("authenticated requests")
+
+        @it("resolves the user ID in place and encodes it once in the path and query")
+        function _()
+            params = { userId: "{userId}" }
+
+            result = JellyfinApi.Get("/Users/{userId}/Items", params, { sessionGeneration: m.generation })
+
+            request = getGlobalAa().apiFixture.request
+            m.assertTrue(result.ok)
+            m.assertEqual(request.method, "GET")
+            m.assertEqual(LCase(request.requestUrl), "https://server/jellyfin/users/a%2fb/items?userid=a%2fb")
+            m.assertEqual(params.userId, "a/b")
+            m.assertEqual(request.headers.Authorization, JellyfinAuth.BuildAuthorizationHeader("fixture"))
+            m.assertInvalid(request.token)
+            m.assertEqual(request.timeoutMs, 60000)
+            m.assertTrue(request.displayRequest)
+        end function
+
+        @it("sends an authenticated item lookup with the active viewer and a single encoded ID segment")
+        function _()
+            fixture = getGlobalAa().apiFixture
+            fixture.response = { ok: true, status: 200, data: { Id: "movie/1" } }
+            params = { userId: "other" }
+
+            result = JellyfinApi.Items.GetById("movie/1", params, { sessionGeneration: m.generation })
+
+            m.assertEqual(fixture.calls, 1)
+            m.assertEqual(fixture.request.method, "GET")
+            m.assertEqual(LCase(fixture.request.requestUrl), "https://server/jellyfin/items/movie%2f1?userid=a%2fb")
+            m.assertEqual(fixture.request.headers.Authorization, JellyfinAuth.BuildAuthorizationHeader("fixture"))
+            m.assertEqual(params.userId, "a/b")
+            m.assertEqual(result.data.Id, "movie/1")
+        end function
+
+        @it("preserves literal search text that matches the user placeholder")
+        function _()
+            JellyfinApi.Get("/Items", { searchterm: "{userId}" })
+
+            m.assertEqual(getGlobalAa().apiFixture.request.requestUrl, "https://server/jellyfin/Items?searchterm=%7BuserId%7D")
+        end function
+
+        @it("posts the exact serialized body and forwards transport options")
+        function _()
+            body = "{""ItemId"":""item""}"
+            options = { timeoutMs: 3500, displayRequest: false, jsonFlags: "i", logAction: "save" }
+
+            JellyfinApi.Post("/Items", body, { enabled: false }, options)
+
+            request = getGlobalAa().apiFixture.request
+            m.assertEqual(request.method, "POST")
+            m.assertEqual(request.requestUrl, "https://server/jellyfin/Items?enabled=false")
+            m.assertEqual(request.body, body)
+            m.assertEqual(request.timeoutMs, 3500)
+            m.assertFalse(request.displayRequest)
+            m.assertEqual(request.jsonFlags, "i")
+            m.assertEqual(request.logAction, "save")
+        end function
+
+        @it("deletes without a body and keeps the session authorization header")
+        function _()
+            headers = { Authorization: "replacement", "X-Test": "value" }
+
+            JellyfinApi.Delete("/Items/item", {}, { headers: headers })
+
+            request = getGlobalAa().apiFixture.request
+            m.assertEqual(request.method, "DELETE")
+            m.assertInvalid(request.body)
+            m.assertEqual(request.headers["X-Test"], "value")
+            m.assertEqual(request.headers.Authorization, JellyfinAuth.BuildAuthorizationHeader("fixture"))
+            m.assertEqual(headers.Authorization, "replacement")
+        end function
+
+        @describe("request boundaries")
+
+        @it("rejects an absolute URL before transport")
+        function _()
+            result = JellyfinApi.Get("https://other/Items")
+
+            m.assertEqual(result.failureKind, "invalidRequest")
+            m.assertEqual(getGlobalAa().apiFixture.calls, 0)
+        end function
+
+        @it("rejects a network path before transport")
+        function _()
+            result = JellyfinApi.Get("//other/Items")
+
+            m.assertEqual(result.failureKind, "invalidRequest")
+            m.assertEqual(getGlobalAa().apiFixture.calls, 0)
+        end function
+
+        @it("requires query values to be passed separately")
+        function _()
+            result = JellyfinApi.Get("/Items?limit=1")
+
+            m.assertEqual(result.failureKind, "invalidRequest")
+            m.assertEqual(getGlobalAa().apiFixture.calls, 0)
+        end function
+
+        @it("does not send or publish a rejection while signed out")
+        function _()
+            AuthSession.Clear()
+
+            result = JellyfinApi.Get("/Items")
+
+            m.assertEqual(result.failureKind, "authenticationRequired")
+            m.assertInvalid(result.authExpired)
+            m.assertEqual(getGlobalAa().apiFixture.calls, 0)
+            m.assertEqual(getGlobalAa().apiFixture.events.Count(), 0)
+        end function
+
+        @it("blocks a queued write from an earlier generation")
+        function _()
+            result = JellyfinApi.Post("/Items", "", {}, { sessionGeneration: m.generation - 1 })
+
+            m.assertTrue(result.staleSession)
+            m.assertEqual(getGlobalAa().apiFixture.calls, 0)
+        end function
+
+        @describe("response ownership")
+
+        @it("discards a late 401 after the same account signs in again with the same token")
+        function _()
+            fixture = getGlobalAa().apiFixture
+            fixture.reauthenticate = true
+            fixture.response = { ok: false, status: 401, authExpired: true }
+
+            result = JellyfinApi.Get("/Items", {}, { sessionGeneration: m.generation })
+
+            m.assertEqual(fixture.calls, 1)
+            m.assertEqual(AuthSession.Current().sessionGeneration, m.generation + 1)
+            m.assertTrue(result.staleSession)
+            m.assertInvalid(result.authExpired)
+            m.assertEqual(fixture.events.Count(), 0)
+        end function
+
+        @it("discards data returned after an account switch")
+        function _()
+            fixture = getGlobalAa().apiFixture
+            fixture.switchAccount = true
+            fixture.response = { ok: true, status: 200, data: { Id: "old" } }
+
+            result = JellyfinApi.Get("/Items/old")
+
+            m.assertTrue(result.staleSession)
+            m.assertInvalid(result.data)
+        end function
+
+        @it("discards a stale 401 before publishing a rejection")
+        function _()
+            fixture = getGlobalAa().apiFixture
+            fixture.switchAccount = true
+            fixture.response = { ok: false, status: 401, authExpired: true }
+
+            result = JellyfinApi.Get("/Items")
+
+            m.assertTrue(result.staleSession)
+            m.assertInvalid(result.authExpired)
+            m.assertEqual(fixture.events.Count(), 0)
+        end function
+
+        @it("publishes only the current token fingerprint on an authenticated 401")
+        function _()
+            fixture = getGlobalAa().apiFixture
+            fixture.response = { ok: false, status: 401, authExpired: true }
+
+            result = JellyfinApi.Get("/Items")
+
+            m.assertTrue(result.authExpired)
+            m.assertTrue(result.authRejectionPublished)
+            m.assertEqual(fixture.events.Count(), 1)
+            m.assertEqual(fixture.events[0].eventName, "authTokenRejected")
+            m.assertEqual(fixture.events[0].payload, { tokenFingerprint: AuthToken.Fingerprint("fixture") })
+        end function
+
+        @it("passes a forbidden response through without rejecting the session")
+        function _()
+            fixture = getGlobalAa().apiFixture
+            fixture.response = { ok: false, status: 403, failureKind: "accessDenied", errorMessage: "Denied" }
+
+            result = JellyfinApi.Get("/Items")
+
+            m.assertEqual(result, fixture.response)
+            m.assertEqual(fixture.events.Count(), 0)
+        end function
+
+    end class
+
+end namespace

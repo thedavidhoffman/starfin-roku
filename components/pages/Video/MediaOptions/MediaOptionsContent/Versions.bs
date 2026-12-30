@@ -8,7 +8,7 @@ import "pkg:/source/task-lifecycle/RequestFailure.bs"
 '-------------------------------------------------------------------------------
 sub selectVersion(sourceId as string)
     if m.versions.closed or MovieVersions.FindSource(m.versions.context, sourceId) = invalid then return
-    if m.top.optionsContext.session = invalid then return
+    if m.top.optionsContext.sessionGeneration = invalid then return
 
     m.selection.refreshingAudioDefault = false
     if m.versions.context.details[sourceId] <> invalid then
@@ -25,15 +25,14 @@ end sub
 ' shouldRefreshAudioDefault
 '-------------------------------------------------------------------------------
 function shouldRefreshAudioDefault() as boolean
-    return m.top.optionsContext.refreshAudioDefault = true and m.top.optionsContext.session <> invalid and m.selection.pending.audioStreamIndex < 0 and m.selection.context.audioOptions.Count() > 1
+    return m.top.optionsContext.refreshAudioDefault = true and m.top.optionsContext.sessionGeneration <> invalid and m.selection.pending.audioStreamIndex < 0 and m.selection.context.audioOptions.Count() > 1
 end function
 
 '-------------------------------------------------------------------------------
 ' queueMediaDetails
 '-------------------------------------------------------------------------------
 sub queueMediaDetails(sourceId as string, refreshAudioDefault as boolean)
-    session = m.top.optionsContext.session
-    request = { server: session.server, token: session.token, userId: session.userId, itemId: sourceId }
+    request = { itemId: sourceId, sessionGeneration: m.top.optionsContext.sessionGeneration }
     LatestRequestLifecycle.Queue(m.versions.load, request, { refreshAudioDefault: refreshAudioDefault })
     startPendingVersionLoad()
 end sub
@@ -83,6 +82,10 @@ sub handleVersionResponse(response as dynamic)
     end if
     sourceId = active.request.itemId
     m.controls.versionStatus.text = ""
+    if response.staleSession = true or response.authRejectionPublished = true then
+        m.selection.refreshingAudioDefault = false
+        return
+    end if
     validItem = response.ok = true and response.payload <> invalid and Strings.ToString(response.payload.Id) = sourceId
     if completion.context.refreshAudioDefault = true then
         m.selection.refreshingAudioDefault = false

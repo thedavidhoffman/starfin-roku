@@ -1,0 +1,61 @@
+import "pkg:/source/api/Items.bs"
+
+namespace tests
+
+    @suite("Jellyfin item endpoints")
+    class JellyfinItemsTests extends rooibos.BaseTestSuite
+
+        @describe("viewer requests")
+
+        @it("encodes the item ID and replaces the supplied user ID with the viewer placeholder")
+        function _()
+            m.stubCall(JellyfinApi.Get, function(path, query, options)
+                return { path: path, query: query, options: options }
+            end function)
+            params = { fields: "People,Chapters", userId: "other" }
+
+            result = JellyfinApi.Items.GetById("a/b", params, { sessionGeneration: 7 })
+
+            m.assertEqual(result.path, "/Items/a%2Fb")
+            m.assertEqual(result.query, { fields: "People,Chapters", userId: "{userId}" })
+            m.assertEqual(result.options.sessionGeneration, 7)
+            m.assertEqual(params.userId, "{userId}")
+        end function
+
+        @it("rejects a missing ID without sending a list request")
+        function _()
+            m.stubCall(JellyfinApi.Get, { ok: true })
+
+            result = JellyfinApi.Items.GetById("")
+
+            m.assertFalse(result.ok)
+            m.assertEqual(result.failureKind, "invalidRequest")
+        end function
+
+        @it("adds the viewer placeholder to the supplied list filters")
+        function _()
+            m.stubCall(JellyfinApi.Get, function(path, query, options)
+                return { path: path, query: query, options: options }
+            end function)
+            params = { parentId: "library", limit: 10 }
+
+            result = JellyfinApi.Items.Get(params)
+
+            m.assertEqual(result.path, "/Items")
+            m.assertEqual(result.query, { parentId: "library", limit: 10, userId: "{userId}" })
+            m.assertEqual(params.userId, "{userId}")
+        end function
+
+        @it("preserves movie extras and trailer metadata from the item response")
+        function _()
+            m.stubCall(JellyfinApi.Get, { ok: true, data: { SpecialFeatureCount: 0, RemoteTrailers: [{ Name: "Preview" }] } })
+
+            result = JellyfinApi.Items.GetById("movie", { fields: JellyfinApi.Items.Fields.Movie })
+
+            m.assertEqual(result.data.SpecialFeatureCount, 0)
+            m.assertEqual(result.data.RemoteTrailers[0].Name, "Preview")
+        end function
+
+    end class
+
+end namespace

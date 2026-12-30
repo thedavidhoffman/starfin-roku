@@ -19,9 +19,9 @@ namespace tests
             m.assertEqual(response.errorMessage, "Invalid request.")
         end function
 
-        @it("rejects a missing user ID")
+        @it("rejects a missing session generation")
         function _()
-            m.node.top.request = { server: "server", token: "token", libraryId: "library" }
+            m.node.top.request = { libraryId: "library" }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -29,14 +29,14 @@ namespace tests
             response = m.node.top.response
             m.assertFalse(response.ok)
             m.assertEqual(response.action, "collections")
-            m.assertEqual(response.errorMessage, "Invalid request userId.")
+            m.assertEqual(response.errorMessage, "Invalid request sessionGeneration.")
             m.assertEqual(response.libraryId, "library")
             m.assertEqual(response.mode, "load")
         end function
 
         @it("rejects a missing library ID")
         function _()
-            m.node.top.request = { server: "server", token: "token", userId: "user" }
+            m.node.top.request = { sessionGeneration: 7 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -50,6 +50,38 @@ namespace tests
         end function
 
         @describe("collection request options")
+
+        @it("loads a drilldown with the picker generation and preserves response correlation")
+        function _()
+            m.top.request = { sessionGeneration: 7, libraryId: "parent", mode: "drilldown", recursive: false }
+            m.stubCall(JellyfinApi.Users.GetItems, function(params, options)
+                if params.parentId <> "parent" or options.sessionGeneration <> 7 then return { ok: false }
+                if params.userId <> "{userId}" or params.recursive <> false or params.enableUserData <> false then return { ok: false }
+                return { ok: true, data: { Items: [{ Id: "child" }] } }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            response = m.top.response
+            m.assertTrue(response.ok)
+            m.assertEqual(response.libraryId, "parent")
+            m.assertEqual(response.mode, "drilldown")
+            m.assertEqual(response.payload.Items[0].Id, "child")
+        end function
+
+        @it("keeps the library and mode when the session changed")
+        function _()
+            m.top.request = { sessionGeneration: 7, libraryId: "parent", mode: "drilldown" }
+            m.stubCall(JellyfinApi.Users.GetItems, { ok: false, staleSession: true })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.staleSession)
+            m.assertEqual(m.top.response.libraryId, "parent")
+            m.assertEqual(m.top.response.mode, "drilldown")
+        end function
 
         @it("uses defaults and applies explicit collection options")
         function _()

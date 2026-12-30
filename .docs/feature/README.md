@@ -9,6 +9,7 @@ individual Starfin features.
 - [Overlay Routing](overlay-routing.md)
 
 - [Active Authentication Session](auth-session.md)
+- [Jellyfin API](jellyfin-api.md)
 - [Starbase Discovery](starbase-discovery.md)
 - [Enhanced Collections](enhanced-collections.md)
 - [DVD Library, Native Playback, Timeline and Polling Performance, Menu Highlights, and Video Filters](dvd-menu-demo.md)

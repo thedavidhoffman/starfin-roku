@@ -1,6 +1,6 @@
 import "pkg:/source/collections/CollectionDesign.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/Users.bs"
+import "pkg:/source/api/EnhancedCollections.bs"
 import "pkg:/source/Number.bs"
 
 '-------------------------------------------------------------------------------
@@ -17,9 +17,7 @@ sub executeRequest()
     result = { ok: false }
     try
         request = m.top.request
-        if request.imageUrl <> invalid then
-            result = checkImageAccess(request)
-        else
+        if request <> invalid and request.sessionGeneration <> invalid then
             result = loadTemplate(request)
         end if
     catch error
@@ -29,34 +27,18 @@ sub executeRequest()
 end sub
 
 '-------------------------------------------------------------------------------
-' checkImageAccess
-'-------------------------------------------------------------------------------
-function checkImageAccess(request as object) as object
-    if Strings.ToString(request.server) = "" or Strings.ToString(request.token) = "" then return { ok: false }
-    if Instr(1, request.imageUrl, Url.Resolve(request.server, "/Items/")) <> 1 and Instr(1, request.imageUrl, Url.Resolve(request.server, "/Starbase/EnhancedCollections/Templates/")) <> 1 then return { ok: false }
-    headers = JellyfinAuth.BuildTokenHeaders(request.token)
-    headers.AddReplace("Range", "bytes=0-0")
-    result = HttpClient.Request(request.imageUrl, "GET", invalid, invalid, headers, false, 5000)
-    return { ok: result.ok, authExpired: result.authExpired = true }
-end function
-
-'-------------------------------------------------------------------------------
 ' loadTemplate
 '-------------------------------------------------------------------------------
 function loadTemplate(request as object) as object
-    if Strings.ToString(request.token) = "" or Strings.ToString(request.server) = "" or Strings.ToString(request.userId) = "" then return { ok: false }
-    endpoint = Url.Resolve(request.server, "/Starbase/EnhancedCollections/Templates")
-    headers = JellyfinAuth.BuildTokenHeaders(request.token)
     if request.templateId = invalid then
-        response = HttpClient.Request(endpoint, "GET", invalid, invalid, headers, false, 8000)
+        response = JellyfinApi.Starbase.EnhancedCollections.GetTemplates(request.sessionGeneration)
         if not response.ok then return response
         return { ok: true, ids: CollectionDesign.Index(response.data) }
     end if
 
     templateKey = CollectionDesign.GuidKey(request.templateId)
     if templateKey = "" or templateKey <> CollectionDesign.GuidKey(request.collectionId) then return { ok: false }
-    endpoint += "/" + request.templateId
-    response = HttpClient.Request(endpoint, "GET", invalid, invalid, headers, false, 12000)
+    response = JellyfinApi.Starbase.EnhancedCollections.GetTemplate(request.templateId, request.sessionGeneration)
     if not response.ok then return response
     document = response.data
     if not Arrays.IsAssocArray(document) then return { ok: false }
@@ -64,18 +46,27 @@ function loadTemplate(request as object) as object
     if document.sections.Count() = 0 then return { ok: false }
     if document.collectionId <> invalid and CollectionDesign.GuidKey(document.collectionId) <> templateKey then return { ok: false }
 
-    result = loadMembers(request, headers)
+    result = loadMembers(request)
     if not result.ok then return result
     artworkView = CollectionDesign.Artwork.Poster
     if document.artworkView = CollectionDesign.Artwork.Thumbnail then artworkView = CollectionDesign.Artwork.Thumbnail
-    return { ok: true, design: { sections: document.sections, pinnedBanner: document.pinnedBanner, openingSpacing: document.openingSpacing, artworkView: artworkView, templateUrl: endpoint, members: result.members } }
+    design = {
+        sections: document.sections
+        pinnedBanner: document.pinnedBanner
+        openingSpacing: document.openingSpacing
+        artworkView: artworkView
+        templatePath: response.templatePath
+        sessionGeneration: request.sessionGeneration
+        members: result.members
+    }
+    return { ok: true, design: design }
 end function
 
 '-------------------------------------------------------------------------------
 ' loadMembers
 '-------------------------------------------------------------------------------
-function loadMembers(request as object, headers as object) as object
-    endpoint = Url.Resolve(request.server, "/Users/" + Encode.Url(request.userId) + "/Items")
+function loadMembers(request as object) as object
+    options = { sessionGeneration: request.sessionGeneration, displayRequest: false, timeoutMs: 15000 }
     params = {
         parentId: request.collectionId
         recursive: false
@@ -87,7 +78,7 @@ function loadMembers(request as object, headers as object) as object
     }
     members = {}
     while true
-        response = HttpClient.Request(endpoint + Url.BuildQueryString(params), "GET", invalid, invalid, headers, false, 15000)
+        response = JellyfinApi.Users.GetItems(params, options)
         if not response.ok then return response
         if not Arrays.IsAssocArray(response.data) then return { ok: false }
         items = response.data.Items

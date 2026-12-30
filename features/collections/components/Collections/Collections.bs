@@ -8,8 +8,6 @@ import "pkg:/source/diagnostics/ActivityLog.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/api/ApiPayload.bs"
 import "pkg:/source/Format.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/Url.bs"
 import "pkg:/source/media-presentation/ItemImage.bs"
 import "pkg:/source/api/JellyfinImage.bs"
 import "pkg:/source/library-browse/LibraryLayoutSetting.bs"
@@ -117,6 +115,12 @@ sub onCollectionsResponse()
     if response = invalid then return
     if AsyncLifecycle.IsCurrentResponse(m.pageState.lifecycle, response, "libraryId", "collections") <> true then return
 
+    if response.staleSession = true or response.authExpired = true then
+        m.pageState.pendingDrilldown = invalid
+        Spinner.Hide()
+        return
+    end if
+
     if Strings.ToString(response.mode, "load") = "drilldown" then
         handleDrilldownResponse(response)
         return
@@ -179,9 +183,7 @@ sub loadChildCollections(itemId as string, item as object)
 
     m.log.activity("Opening collection " + ActivityLog.ItemTitle(item, "Collection"))
     childRequest = {
-        server: request.server
-        token: request.token
-        userId: request.userId
+        sessionGeneration: request.sessionGeneration
         libraryId: itemId
         title: Format.FirstNonEmpty([item.Name], "Collection")
         item: item
@@ -288,16 +290,15 @@ end sub
 sub renderCollections(collections as object)
     content = CreateObject("roSGNode", "ContentNode")
     imageAspect = m.pageState.imageAspect
-    headers = invalid
-    if m.pageState.request <> invalid then headers = JellyfinAuth.BuildTokenHeaders(m.pageState.request.token)
+    artwork = m.top.artwork
 
     for each item in collections
         if Arrays.IsAssocArray(item) = false then continue for
 
         child = content.createChild("ContentNode")
-        child.HDPosterUrl = getItemImageUrl(item, imageAspect)
+        child.HDPosterUrl = getItemImageUrl(item, imageAspect, artwork)
         child.AddFields(MediaCardContent.Build(item, false, imageAspect = VideoCardPresentation.Type.Detailed))
-        if headers <> invalid and child.HDPosterUrl <> "" then child.AddFields({ imageHeaders: headers })
+        if child.HDPosterUrl <> "" then child.AddFields({ imageHeaders: artwork.headers })
         child.AddFields({
             imageAspect: imageAspect
             cardLayout: VideoCardGridLayout.GetSpec(imageAspect, "cards", m.pageState.layoutColumns)
@@ -344,20 +345,19 @@ end sub
 '-------------------------------------------------------------------------------
 ' getItemImageUrl
 '-------------------------------------------------------------------------------
-function getItemImageUrl(item as dynamic, imageAspect as string) as string
+function getItemImageUrl(item as dynamic, imageAspect as string, artwork as dynamic) as string
     if Arrays.IsAssocArray(item) = false then return ""
 
-    request = m.pageState.request
-    if request = invalid then return ""
+    if artwork = invalid then return ""
 
     layoutSpec = VideoCardGridLayout.GetSpec(imageAspect, "cards", m.pageState.layoutColumns)
     artworkWidth = Number.ToInteger(layoutSpec.artworkSize[0], 0)
     artworkHeight = Number.ToInteger(layoutSpec.artworkSize[1], 0)
 
     if imageAspect = VideoCardPresentation.Type.Thumbnail then
-        return ItemImage.GetThumbnailUrl(request.server, item, artworkWidth, artworkHeight)
+        return ItemImage.GetThumbnailUrl(artwork.server, item, artworkWidth, artworkHeight)
     end if
-    return ItemImage.GetUrl(request.server, item, JellyfinImage.Type.Primary, artworkWidth, artworkHeight)
+    return ItemImage.GetUrl(artwork.server, item, JellyfinImage.Type.Primary, artworkWidth, artworkHeight)
 end function
 
 '-------------------------------------------------------------------------------
