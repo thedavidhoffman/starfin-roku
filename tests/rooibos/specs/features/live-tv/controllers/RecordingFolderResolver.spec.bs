@@ -1,3 +1,4 @@
+import "pkg:/source/auth/AuthSession.bs"
 namespace tests
 
     @SGNode("RecordingFolderResolver")
@@ -63,34 +64,36 @@ namespace tests
 
         @it("discards cached recording folders when the session generation advances")
         function _()
-            auth = CreateObject("roSGNode", "MediaActionsSessionFixture")
+            previous = AuthSession.Current()
+            AuthSession.Set({ server: "http://server", userId: "a", token: "a", accountKey: "server/a" })
             resolver = CreateObject("roSGNode", "RecordingFolderResolver")
-            resolver.callFunc("initFromMainScene", auth)
-            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a", sessionGeneration: auth.sessionGeneration })
+            resolver.callFunc("setSession", AuthSession.Current())
             resolver.callFunc("resolve")
             resolver.getChild(0).response = { ok: true, data: { Items: [{ Id: "old" }] } }
 
-            auth.sessionGeneration++
+            AuthSession.Clear()
 
             m.assertInvalid(resolver.result)
             result = resolver.callFunc("resolve")
             m.assertEqual(result.data.Items.Count(), 0)
+            m.global.authSession = previous
         end function
 
         @it("detaches a pending lookup before a previous session can publish its result")
         function _()
-            auth = CreateObject("roSGNode", "MediaActionsSessionFixture")
+            previous = AuthSession.Current()
+            AuthSession.Set({ server: "http://server", userId: "a", token: "a", accountKey: "server/a" })
             resolver = CreateObject("roSGNode", "RecordingFolderResolver")
-            resolver.callFunc("initFromMainScene", auth)
-            resolver.callFunc("setSession", { server: "http://server", userId: "a", token: "a", sessionGeneration: auth.sessionGeneration })
+            resolver.callFunc("setSession", AuthSession.Current())
             resolver.callFunc("resolve")
             pending = resolver.getChild(0)
 
-            auth.sessionGeneration++
+            AuthSession.Clear()
             pending.response = { ok: true, data: { Items: [{ Id: "old" }] } }
 
             m.assertEqual(resolver.getChildCount(), 0)
             m.assertInvalid(resolver.result)
+            m.global.authSession = previous
         end function
 
     end class

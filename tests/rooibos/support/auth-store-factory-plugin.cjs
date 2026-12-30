@@ -9,7 +9,7 @@ module.exports = () => ({
   name: 'auth-store-registry-fault-injection',
   afterFileTranspile(event) {
     const sourcePath = event.file.srcPath.replace(/\\/g, '/');
-    if (!sourcePath.endsWith('/source/store/AuthStore.bs')) return;
+    if (!sourcePath.endsWith('/features/auth/helpers/AuthStore.bs')) return;
     event.code = event.code.replace(/\bCreateObject\s*\(/gi, 'AuthStoreTestCreateObject(') + '\n' + factory;
   }
 });

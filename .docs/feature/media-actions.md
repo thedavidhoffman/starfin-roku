@@ -61,7 +61,7 @@ Delete uses DialogDangerOptionButton with the same resting appearance and a
 solid red highlight with a white icon and label when focused.
 Each launcher publishes the selected item metadata, artwork, source page, and offered options
 in `Events.Media.OpenActionsDialog`. MediaActionsController receives the event,
-reads the active session from AuthController, and supplies the primary OverlayHost
+reads the active session from `AuthSession.Current()`, and supplies the primary OverlayHost
 with the dialog fields and the permission lookup cleanup hook. It checks that session again when the user
 chooses an action. OverlayHost restores the control that held focus before opening.
 

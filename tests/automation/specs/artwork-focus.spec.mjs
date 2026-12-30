@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
+import { sessionField, ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { startHomeRefreshFixture } from '../support/home-refresh-fixture.mjs';
 import { relaunchStarfin, waitFor } from '../support/lifecycle.mjs';
 import { focusHomeItem, page, press, value } from '../support/remote-keys.mjs';
@@ -84,7 +84,7 @@ describe('Artwork overview remote navigation', function () {
         server: fixture.url, 'user-id': fixture.account.userId, username: 'Artwork fixture', token: fixture.account.token
       } } });
       await relaunchStarfin(env);
-      await waitFor(async () => await value(env, '#authController.authenticatedSession.server') === fixture.url
+      await waitFor(async () => await sessionField(env, 'server') === fixture.url
         && await value(env, '#homePage.ready'), 'fixture Home');
       const homeFocus = await focusHomeItem(env, tv ? 'latest:fixture-tv' : 'latest:fixture-movies', homeItem.Id);
       const tvCard = tv && await focusTVCard(env, tv, target);

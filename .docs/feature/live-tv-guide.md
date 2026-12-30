@@ -136,9 +136,7 @@ below the title divider as the airing heading.
 
 Home starts recording-folder discovery in parallel with its shelves. The folder resolver
 shares one `GET /LiveTv/Recordings/Folders` request and caches successful results for the
-signed-in session, including an empty list. The resolver observes AuthController's session
-generation and drops the previous session's cache and pending lookup when the generation
-changes. Home can display its cards immediately.
+signed-in session, including an empty list. The resolver observes changes to `AuthSession` and drops the previous session's cache and pending lookup when the generation changes. Home can display its cards immediately.
 Opening an eligible Home video library uses its ID to identify a DVR destination.
 A discovery failure leaves that library usable and the next open can retry. The guide
 uses the same resolver. Leaving Recordings for another action discards the pending

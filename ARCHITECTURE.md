@@ -41,6 +41,13 @@ owners of their own loading and rendering lifecycles.
   `components/` for feature UI. Keep each SceneGraph component's XML and script
   together. Use `settings/` for Settings editor UI and its session adapters.
   Create a directory when the feature has code that belongs in it.
+- `features/api/helpers/` holds HTTP transport, response handling, Jellyfin
+  contracts and Starbase DVD API helpers. All three builds package these under
+  `pkg:/source/api/`. Rooibos specs live in `tests/rooibos/specs/features/api/helpers/`.
+- `features/auth/` owns login, account selection, server discovery, Quick Connect,
+  authentication tasks, credential storage, request authentication helpers and
+  the runtime session. All three builds retain the existing package paths.
+  See [Active Authentication Session](.docs/feature/auth-session.md).
 - `features/starbase/` owns session-scoped plugin discovery. All three builds
   map the controller to `components/controllers`, the task to `components/tasks`,
   and shared discovery contracts to `source/starbase`. See
@@ -68,9 +75,8 @@ owners of their own loading and rendering lifecycles.
   `pkg:/components/trickplay/` and the shared playback helpers under `pkg:/source/trickplay/`.
   See [Preview Sheets](.docs/feature/preview-sheets.md).
 - `source/`: Shared BrighterScript namespaces and application startup. Put reused
-  pure logic, formatting, state helpers, API utilities, and stores here.
-  Startup and general-purpose helpers live at the root. `api/` holds Jellyfin
-  contracts and HTTP helpers, and `store/` holds registry persistence and
+  pure logic, formatting, state helpers, and stores here.
+  Startup and general-purpose helpers live at the root. `store/` holds registry persistence and
   migrations. `home-helpers/` and `video-player-helpers/` hold feature-specific
   helpers. `playback/` holds shared player contracts and policies. `library-browse/`,
   `media-presentation/`, and `settings/` hold shared browsing, card, artwork,
@@ -116,10 +122,11 @@ timers, and rejection of stale responses. MainScene observes progress through
 AuthController. Only a successful current attempt delivers credentials to the
 parent for session storage.
 
-AuthController owns the active session and advances its generation when authentication
-succeeds or an active session ends. Its `getActiveSession` interface returns the
-current server, token, user ID, and generation. Signed-out callers receive `invalid`.
-MainScene mirrors the generation for its existing page and operation contexts.
+AuthSession owns the runtime snapshot and generation. AuthController is its only
+writer. It publishes a complete session before signaling authenticationCompleted.
+MainScene reads AuthSession.Current() when building explicit request contexts.
+Signed-out snapshots have isAuthenticated set to false. Media Actions and the
+recording folder resolver observe replacements to retire session-specific work.
 
 When a component needs a one-time startup function to receive dependencies from
 MainScene and register handlers, name that interface function `initFromMainScene(...)`.
@@ -134,13 +141,13 @@ For a subscription tied to page visibility, subscribe on activation and call
 `EventBus.Unsubscribe(eventName)` on deactivation. This removes the calling
 component's scoped observers for that event. Other subscribers continue receiving it.
 Signals without a payload use `EventBus.Publish(eventName)` and an always-notifying boolean field.
-Header publishes diagnostic open signals after closing the System menu. MainScene wires the primary
-OverlayHost to AuthController at startup. That host subscribes to both signals and reads the current
+Header publishes diagnostic open signals after closing the System menu. MainScene initializes the primary
+OverlayHost at startup. That host subscribes to both signals and reads the current
 session when opening Application Log.
 Each event has its own always-notifying global field, registered before scene creation.
 SceneGraph delivers the payload to the scoped callback. Use direct calls for operations
 that need a specific recipient or reply. MainScene owns shell navigation. MediaActionsController subscribes to
-`Events.Media.OpenActionsDialog`, obtains the active session from AuthController,
+`Events.Media.OpenActionsDialog`, obtains the active session from AuthSession,
 and supplies the primary OverlayHost with the Media Actions dialog fields and teardown function. It also subscribes to
 `Events.Media.OpenArtworkDialog` and supplies the confirmation host with private
 `dialogFields` and a `teardownFunction` for the artwork dialog. The host applies

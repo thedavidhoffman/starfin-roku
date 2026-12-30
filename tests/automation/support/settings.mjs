@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { captureEvidence } from './evidence.mjs';
-import { ensureAuthenticated } from './authentication.mjs';
+import { ensureAuthenticated, sessionField } from './authentication.mjs';
 import { waitFor } from './lifecycle.mjs';
 
 export const accountDefaults = {
@@ -59,13 +59,9 @@ let settingsTestsRan = false;
 let activeAccountKey;
 
 export async function getAccountKey(environment) {
-  const response = await environment.odc.getValue({
-    base: 'scene',
-    keyPath: '#authController.authenticatedSession.accountKey'
-  });
-  assert.equal(response.found, true, 'The authenticated account key should be available.');
-  assert.ok(response.value, 'The authenticated account key should not be empty.');
-  return response.value;
+  const accountKey = await sessionField(environment, 'accountKey');
+  assert.ok(accountKey, 'The authenticated account key should not be empty.');
+  return accountKey;
 }
 
 export async function openSettings(category) {
@@ -78,9 +74,7 @@ export async function openSettings(category) {
   settingsTestsRan = true;
   activeAccountKey = accountKey;
   // Read scalars: RTA serializes associative-array keys in lowercase.
-  const [server, token, userId] = await Promise.all(['server', 'token', 'userId'].map(async field =>
-    (await environment.odc.getValue({ base: 'scene', keyPath: `#authController.authenticatedSession.${field}` })).value
-  ));
+  const [server, token, userId] = await Promise.all(['server', 'token', 'userId'].map(field => sessionField(environment, field)));
 
   await environment.odc.callFunc({
     base: 'scene',

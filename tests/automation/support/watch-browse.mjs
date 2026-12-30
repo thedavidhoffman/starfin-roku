@@ -1,3 +1,4 @@
+import { sessionField } from './authentication.mjs';
 import assert from 'node:assert/strict';
 import { value, set } from './remote-keys.mjs';
 import { waitFor } from './lifecycle.mjs';
@@ -107,7 +108,7 @@ export async function selectWatchLetter(environment, letter) {
 
 export async function watchApi(environment) {
   const session = {};
-  for (const key of ['server', 'userId', 'token']) session[key] = await value(environment, '#authController.authenticatedSession.' + key);
+  for (const key of ['server', 'userId', 'token']) session[key] = await sessionField(environment, key);
   const base = (session.server.includes('://') ? session.server : 'http://' + session.server).replace(/\/$/, '');
   const api = async (path, query = {}, body, method) => {
     const url = new URL(base + path);

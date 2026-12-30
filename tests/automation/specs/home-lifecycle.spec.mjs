@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { authorizationHeader } from '../support/jellyfin-auth.mjs';
-import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
+import { sessionField, ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { value, set, press, page, getItem, homeShelfItem, focusHomeItem, openMovie, waitForVideo } from '../support/remote-keys.mjs';
 import { waitFor } from '../support/lifecycle.mjs';
 import { startHomeRefreshFixture } from '../support/home-refresh-fixture.mjs';
@@ -18,7 +18,7 @@ describe('Home lifecycle reconciliation', function () {
     snapshots = new Map();
     dismissalSnapshot = undefined;
     const [server, token, userId] = await Promise.all(['server', 'token', 'userId'].map(
-      field => value(environment, `#authController.authenticatedSession.${field}`)));
+      field => sessionField(environment, field)));
     const base = (server.includes('://') ? server : `http://${server}`).replace(/\/$/, '');
     api = async (path, query = {}, body, method = body === undefined ? 'GET' : 'POST') => {
       const url = new URL(base + path);

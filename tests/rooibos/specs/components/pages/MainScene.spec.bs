@@ -1,3 +1,4 @@
+import "pkg:/source/auth/AuthSession.bs"
 import "pkg:/source/starbase/Starbase.bs"
 import "pkg:/source/EventBus.bs"
 import "pkg:/source/Char.bs"
@@ -12,6 +13,7 @@ namespace tests
             m.stubCall(SettingsStore.LoadGlobal, "off")
             m.node.startupAccount = { active: false, busy: false, page: invalid }
             m.node.accountSwitch = { pending: invalid }
+            m.previousSession = AuthSession.Current()
             m.originalTheme = m.global.theme
             m.originalWatchedStyle = m.global.watchedIndicatorStyle
             m.originalCountMode = m.global.showUnwatchedEpisodeCount
@@ -19,13 +21,13 @@ namespace tests
             m.node.authController = m.top.findNode("authController")
             'bs:disable-next-line 1140
             resetDynamicPages()
-            m.node.session = {
+            AuthSession.Set({
                 server: "http://server"
                 token: "token"
                 userId: "user"
                 accountKey: "account-1"
-            }
-            m.node.homePage.loadRequest = m.node.session
+            })
+            m.node.homePage.loadRequest = AuthSession.Current()
             m.node.settings = SettingsStore.Defaults()
             m.node.performanceBeaconState = PerformanceBeacon.Create()
             m.node.deepLinkNavigation = {
@@ -48,6 +50,7 @@ namespace tests
             if m.node.startupAccount.page <> invalid then m.node.startupAccountHost.removeChild(m.node.startupAccount.page)
             m.node.startupAccount = { active: false, busy: false, page: invalid }
             m.node.accountSwitch = { pending: invalid }
+            m.global.authSession = m.previousSession
             m.global.theme = m.originalTheme
             m.global.watchedIndicatorStyle = m.originalWatchedStyle
             m.global.showUnwatchedEpisodeCount = m.originalCountMode
@@ -150,9 +153,9 @@ namespace tests
             presentation = m.node.homePage.dvdPresentation
             m.assertTrue(presentation.available)
             m.assertEqual(presentation.libraryImageTag, "artwork")
-            m.assertEqual(presentation.server, m.node.session.server)
-            m.assertEqual(presentation.userId, m.node.session.userId)
-            m.assertEqual(presentation.token, m.node.session.token)
+            m.assertEqual(presentation.server, AuthSession.Current().server)
+            m.assertEqual(presentation.userId, AuthSession.Current().userId)
+            m.assertEqual(presentation.token, AuthSession.Current().token)
             m.assertInvalid(presentation.modules)
         end function
 
@@ -175,7 +178,7 @@ namespace tests
             m.node.authController = { expireActiveSessionRequested: invalid }
 
             m.node.starbaseController.authenticationRequired = {
-                sessionGeneration: m.node.sessionGeneration
+                sessionGeneration: AuthSession.Current().sessionGeneration
                 response: { authExpired: true, status: 401 }
             }
 
@@ -187,7 +190,7 @@ namespace tests
             m.node.authController = { expireActiveSessionRequested: invalid }
 
             m.node.starbaseController.authenticationRequired = {
-                sessionGeneration: m.node.sessionGeneration - 1
+                sessionGeneration: AuthSession.Current().sessionGeneration - 1
                 response: { authExpired: true, status: 401 }
             }
 
@@ -795,14 +798,39 @@ namespace tests
 
         @it("passes runtime Live TV permissions to page load requests")
         function _()
-            m.node.session = { server: "https://server", token: "token", userId: "user", accountKey: "server/user", permissions: { canAccessLiveTv: false }, homePreferences: { latestItemsExcludes: ["home"] } }
+            AuthSession.Set({ server: "https://server", token: "token", userId: "user", accountKey: "server/user", permissions: { canAccessLiveTv: false }, homePreferences: { latestItemsExcludes: ["home"] } })
 
             'bs:disable-next-line 1140
-            request = buildSessionLoadRequest()
+            request = buildSessionLoadRequest(AuthSession.Current())
 
             m.assertEqual(request.permissions, { canAccessLiveTv: false })
             m.assertEqual(request.homePreferences, { latestItemsExcludes: ["home"] })
             m.assertEqual(request.userId, "user")
+        end function
+
+        @it("passes the authenticated generation to Home at startup")
+        function _()
+            session = AuthSession.Current()
+            m.node.homePage = {}
+            m.stubCall(SettingsStore.Load, SettingsStore.Defaults())
+            'bs:disable-next-line 1001
+            m.stubCall(navShowAppRoute, invalid)
+
+            'bs:disable-next-line 1140
+            navShowApp(buildSessionLoadRequest(session))
+
+            m.assertEqual(m.node.homePage.loadRequest.sessionGeneration, session.sessionGeneration)
+        end function
+
+        @it("opens Live TV with the current generation after reauthentication")
+        function _()
+            AuthSession.Set(AuthSession.Current())
+            session = AuthSession.Current()
+
+            'bs:disable-next-line 1140
+            liveTvShow(invalid)
+
+            m.assertEqual(m.node.liveTvPage.loadRequest.sessionGeneration, session.sessionGeneration)
         end function
 
         @describe("declarative component contract")
@@ -947,11 +975,11 @@ namespace tests
 
         @it("launches selected music videos from the video library")
         function _()
-            m.node.session = {
+            AuthSession.Set({
                 server: "http://server"
                 token: "token"
                 userId: "user"
-            }
+            })
             m.node.settings = {}
             page = CreateObject("roSGNode", "VideoLibrary")
             page.visible = true
@@ -1271,6 +1299,7 @@ namespace tests
 
         @it("observes authentication failures from tasks in an opened player")
         function _()
+            m.node.authController = { expireActiveSessionRequested: invalid }
             m.openPlayback("movie-1")
             task = m.node.playbackController.findNode("playbackInfoTask")
             task.request = { token: "token" }
@@ -1288,6 +1317,7 @@ namespace tests
 
         @it("observes authentication failures from tasks created after page initialization")
         function _()
+            m.node.authController = { expireActiveSessionRequested: invalid }
             task = CreateObject("roSGNode", "LatestMediaTask")
             task.request = { token: "token" }
 
@@ -1693,7 +1723,7 @@ namespace tests
             end function)
 
             'bs:disable-next-line 1140
-            navShowApp()
+            navShowApp(buildSessionLoadRequest(AuthSession.Current()))
 
             m.assertEqual(m.global.theme, "grey")
         end function
@@ -1701,7 +1731,9 @@ namespace tests
         @it("replaces the previous account theme when another account is loaded")
         function _()
             m.global.theme = "grey"
-            m.node.session.accountKey = "account-2"
+            replacement = AuthSession.Current()
+            replacement.accountKey = "account-2"
+            AuthSession.Set(replacement)
             m.stubCall(SettingsStore.Load, function(accountKey as string) as object
                 if accountKey = "account-2" then return { theme: "black" }
                 return { theme: "grey" }
@@ -1713,7 +1745,7 @@ namespace tests
             end function)
 
             'bs:disable-next-line 1140
-            navShowApp()
+            navShowApp(buildSessionLoadRequest(AuthSession.Current()))
 
             m.assertEqual(m.global.theme, "black")
         end function
@@ -1963,7 +1995,7 @@ namespace tests
 
         @it("preserves a cold deep link when a saved login account is selected")
         function _()
-            m.node.session = invalid
+            AuthSession.Clear()
             m.node.authenticatedContent.visible = false
             m.node.deepLinkController.callFunc("submitInput", { contentId: "movie-1", mediaType: "movie" }, true)
 
@@ -1990,17 +2022,17 @@ namespace tests
                 message: "Please sign in again."
                 server: "http://server"
                 username: "user"
-                clearRuntimeSession: true
             }
 
             m.assertTrue(m.node.performanceBeaconState.dialogOpen)
 
-            m.node.authController.authenticatedSession = {
+            AuthSession.Set({
                 accountKey: "account-1"
                 server: "http://server"
                 token: "token"
                 userId: "user"
-            }
+            })
+            m.node.authController.authenticationCompleted = true
 
             m.assertFalse(m.node.performanceBeaconState.dialogOpen)
         end function
@@ -2131,14 +2163,10 @@ namespace tests
             return controller
         end function
 
-        @it("copies the saved session into Login")
+        @it("copies the saved server and username into Login")
         function _()
             m.node.appLifecycle.started = false
-            savedSession = {
-                server: "http://server"
-                token: "token"
-                userId: "user"
-            }
+            savedSession = { server: "http://server", username: "Viewer" }
             m.node.authController = m.createAuthControllerMock(savedSession)
 
             'bs:disable-next-line 1140
@@ -2182,9 +2210,9 @@ namespace tests
 
         function openPlayback(itemId as string)
             m.node.playbackController.playRequest = {
-                server: m.node.session.server
-                token: m.node.session.token
-                userId: m.node.session.userId
+                server: AuthSession.Current().server
+                token: AuthSession.Current().token
+                userId: AuthSession.Current().userId
                 itemId: itemId
                 item: { Id: itemId, Type: "Movie", Name: "Movie" }
             }
@@ -2752,7 +2780,9 @@ namespace tests
         @it("loads the new account watched style")
         function _()
             m.global.watchedIndicatorStyle = "high-contrast"
-            m.node.session.accountKey = "account-2"
+            replacement = AuthSession.Current()
+            replacement.accountKey = "account-2"
+            AuthSession.Set(replacement)
             m.stubCall(SettingsStore.Load, function(accountKey as string) as object
                 return { "watched-indicator-style": "subtle" }
             end function)
@@ -2763,7 +2793,7 @@ namespace tests
             end function)
 
             'bs:disable-next-line 1140
-            navShowApp()
+            navShowApp(buildSessionLoadRequest(AuthSession.Current()))
 
             m.assertEqual(m.global.watchedIndicatorStyle, "subtle")
         end function
@@ -3742,7 +3772,9 @@ namespace tests
         @it("loads the new account count preference")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
-            m.node.session.accountKey = "account-2"
+            replacement = AuthSession.Current()
+            replacement.accountKey = "account-2"
+            AuthSession.Set(replacement)
             m.stubCall(SettingsStore.Load, function(accountKey as string) as object
                 return { "show-unwatched-episode-count": "off" }
             end function)
@@ -3753,7 +3785,7 @@ namespace tests
             end function)
 
             'bs:disable-next-line 1140
-            navShowApp()
+            navShowApp(buildSessionLoadRequest(AuthSession.Current()))
 
             m.assertEqual(m.global.showUnwatchedEpisodeCount, "off")
         end function
@@ -4196,6 +4228,25 @@ namespace tests
             m.assertInvalid(m.node.authController.expireActiveSessionRequested)
         end function
 
+        @it("ignores an old token even when the account key still matches")
+        function _()
+            'bs:disable-next-line 1140
+            accountKey = authResolveRequestAccountKey({ accountKey: "account-1", token: "replaced" })
+
+            m.assertEqual(accountKey, "")
+        end function
+
+        @it("ignores a request from a previous generation of the same account")
+        function _()
+            previous = AuthSession.Current()
+            AuthSession.Set(previous)
+
+            'bs:disable-next-line 1140
+            accountKey = authResolveRequestAccountKey(previous)
+
+            m.assertEqual(accountKey, "")
+        end function
+
         @it("routes a current-token audio failure to the active account")
         function _()
             m.prepareAudioAuthResponse()
@@ -4509,7 +4560,7 @@ namespace tests
             'bs:disable-next-line 1140
             authStartApp()
             m.node.startupAccount.busy = true
-            m.node.authController.sessionExpired = { server: "https://expired", username: "Expired user", message: "Sign in again", clearRuntimeSession: false }
+            m.node.authController.sessionExpired = { server: "https://expired", username: "Expired user", message: "Sign in again" }
 
             'bs:disable-next-line 1140
             authHandleSessionExpired()
@@ -4603,7 +4654,7 @@ namespace tests
             authStartApp()
             m.node.homePage = m.top.findNode("homePage")
             selected = { accountKey: "second/user", server: "https://second", userId: "user", token: "selected-token" }
-            m.node.authController.authenticatedSession = selected
+            AuthSession.Set(selected)
             settings = SettingsStore.Defaults()
             settings[SettingsStore.Key.Theme] = "grey"
             m.stubCall(SettingsStore.Load, settings)
@@ -4616,7 +4667,7 @@ namespace tests
             m.assertFalse(m.node.startupAccount.active)
             m.assertInvalid(m.node.startupAccount.page)
             m.assertEqual(m.node.startupAccountHost.getChildCount(), 0)
-            m.assertEqual(m.node.session, selected)
+            m.assertEqual(AuthSession.Current().accountKey, selected.accountKey)
             m.assertEqual(m.node.homePage.loadRequest.server, "https://second")
             m.assertEqual(m.node.homePage.loadRequest.token, "selected-token")
             m.assertEqual(m.node.settings[SettingsStore.Key.Theme], "grey")
@@ -4624,7 +4675,7 @@ namespace tests
 
         function prepareStartupAccounts(count as integer) as void
             m.stubCall(SettingsStore.LoadGlobal, "on")
-            m.node.session = invalid
+            AuthSession.Clear()
             m.node.deepLinkController.callFunc("cancel")
             m.node.deepLinkController.callFunc("updateSession", invalid)
             m.node.authenticatedContent.visible = false
@@ -4702,7 +4753,7 @@ namespace tests
 
         @it("reopens the failed account selection without changing the authenticated session")
         function _()
-            previous = m.node.session
+            previous = AuthSession.Current()
             m.node.homePage = m.createHomePageCallRecorder()
             m.node.authenticatedContent.visible = true
             m.node.accountSwitch.pending = { accountKey: "other", source: "header" }
@@ -4721,7 +4772,7 @@ namespace tests
             m.assertTrue(m.node.homePage.visible)
             m.assertEqual(dialogNode.initialFocusAccountKey, "other")
             m.assertTrue(dialogNode.callFunc("getContentComponent").isInFocusChain())
-            m.assertEqual(m.node.session, previous)
+            m.assertEqual(AuthSession.Current(), previous)
             m.assertInvalid(m.node.accountSwitch.pending)
             m.node.overlayHost.callFunc("closeOverlay")
         end function
@@ -4846,7 +4897,7 @@ namespace tests
         function _()
             m.node.authController = { expireActiveSessionRequested: invalid }
             request = { server: "http://server", userId: "user", token: "token" }
-            m.node.session = invalid
+            AuthSession.Clear()
 
             'bs:disable-next-line 1140
             authHandleFeatureAuthenticationRequired({ request: request, response: { authExpired: true } })

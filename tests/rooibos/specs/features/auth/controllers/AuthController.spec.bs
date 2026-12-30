@@ -1,34 +1,42 @@
+import "pkg:/source/auth/AuthSession.bs"
+
 namespace tests
 
     @SGNode("AuthController")
     @suite("AuthController component")
     class AuthControllerTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.previousSession = AuthSession.Current()
+            AuthSession.Clear()
+        end function
+
+        protected override function afterEach()
+            m.global.authSession = m.previousSession
+        end function
+
         @describe("AuthController behavior")
 
-        @it("initializes its required task and request state (case 1)")
+        @it("initializes the authentication task")
         function _()
             m.assertNotInvalid(m.node.authApiTask)
         end function
 
-        @it("initializes its required task and request state (case 2)")
+        @it("starts without a pending saved account authorization")
         function _()
-            m.assertFalse(m.node.authState.isResumingSession)
+            m.assertInvalid(m.node.authState.pendingAuthorization)
         end function
 
-        @it("initializes its required task and request state (case 3)")
-        function _()
-            m.assertInvalid(m.node.authState.pendingSwitch)
-        end function
-
-        @it("initializes its required task and request state (case 4)")
+        @it("starts without pending logout tasks")
         function _()
             m.assertEqual(m.node.authState.logoutTasks, [])
         end function
 
-        @it("initializes its required task and request state (case 5)")
+        @it("supplies only login defaults to the sign-in page")
         function _()
-            m.assertEqual(m.top.savedSession, m.node.savedSession)
+            m.assertFalse(m.top.savedSession.DoesExist("token"))
+            m.assertTrue(m.top.savedSession.DoesExist("server"))
+            m.assertTrue(m.top.savedSession.DoesExist("username"))
         end function
 
         @it("starts without issuing an authentication command")
@@ -38,7 +46,7 @@ namespace tests
             m.assertInvalid(controller.findNode("authApiTask").request)
             m.assertInvalid(controller.loginRequired)
             m.assertInvalid(controller.loginFailed)
-            m.assertInvalid(controller.callFunc("getActiveSession"))
+            m.assertFalse(AuthSession.Current().isAuthenticated)
             m.assertInvalid(controller.sessionExpired)
             m.assertInvalid(controller.quickConnectState)
         end function
@@ -66,17 +74,13 @@ namespace tests
 
         @it("recognizes only complete saved sessions")
         function _()
-            m.node.savedSession = invalid
+            saved = { server: "https://server", token: "token", userId: "user" }
             'bs:disable-next-line 1140
-            m.assertFalse(hasSavedSession())
+            m.assertTrue(hasSavedSession(saved))
 
-            m.node.savedSession = { server: "https://server", token: "token", userId: "user" }
+            saved.token = ""
             'bs:disable-next-line 1140
-            m.assertTrue(hasSavedSession())
-
-            m.node.savedSession.token = ""
-            'bs:disable-next-line 1140
-            m.assertFalse(hasSavedSession())
+            m.assertFalse(hasSavedSession(saved))
         end function
 
         @it("builds authenticated sessions from Jellyfin responses")
@@ -197,20 +201,26 @@ namespace tests
         @it("replaces runtime permissions when another account authenticates")
         function _()
             original = { activeAccountKey: AuthStore.GetActiveAccountKey(), server: AuthStore.GetLastServer() }
-            m.node.savedSession = { permissions: { canAccessLiveTv: true }, homePreferences: { latestItemsExcludes: ["previous"] } }
-            m.node.authState.pendingSwitch = { accountKey: "permission-test.invalid/denied" }
+            AuthSession.Set({ server: "https://old", userId: "old", token: "old", accountKey: "old/old", permissions: { canAccessLiveTv: true }, homePreferences: { latestItemsExcludes: ["previous"] } })
+            previous = AuthSession.Current()
+            m.node.authState.pendingAuthorization = { accountKey: "permission-test.invalid/denied" }
             response = { server: "https://permission-test.invalid", payload: { AccessToken: "fixture", User: { Id: "denied", Policy: { EnableLiveTvAccess: false } } } }
 
             'bs:disable-next-line 1140
             storeAuthenticatedSession(response)
 
-            active = m.top.callFunc("getActiveSession")
-            m.assertEqual(active, { server: response.server, token: "fixture", userId: "denied", isAdministrator: false, sessionGeneration: m.top.sessionGeneration })
+            active = AuthSession.Current()
+            m.assertFalse(AuthSession.IsCurrent(previous))
+            m.assertEqual(active.sessionGeneration, previous.sessionGeneration + 1)
+            m.assertEqual(active.server, response.server)
+            m.assertEqual(active.token, "fixture")
+            m.assertFalse(active.isAdministrator)
+            m.assertTrue(m.top.authenticationCompleted)
 
-            m.assertEqual(m.top.authenticatedSession.homePreferences.latestItemsExcludes, [])
-            m.assertFalse(m.top.authenticatedSession.permissions.canAccessLiveTv)
-            m.assertEqual(m.top.authenticatedSession.userId, "denied")
-            m.assertInvalid(m.node.authState.pendingSwitch)
+            m.assertEqual(active.homePreferences.latestItemsExcludes, [])
+            m.assertFalse(active.permissions.canAccessLiveTv)
+            m.assertEqual(active.userId, "denied")
+            m.assertInvalid(m.node.authState.pendingAuthorization)
             m.assertFalse(AuthStore.LoadAccount("permission-test.invalid/denied", true).DoesExist("permissions"))
 
             AuthStore.ClearActiveAccount()
@@ -265,10 +275,10 @@ namespace tests
             m.node.quickConnect.authenticationCompleted = response
 
             accountKey = "quick-connect-test.invalid/quick-connect-test-user"
-            m.assertEqual(m.top.authenticatedSession.accountKey, accountKey)
-            m.assertEqual(m.top.authenticatedSession.username, "Quick Connect Test")
-            m.assertTrue(m.top.authenticatedSession.permissions.canAccessLiveTv)
-            m.assertTrue(m.top.callFunc("getActiveSession").isAdministrator)
+            m.assertEqual(AuthSession.Current().accountKey, accountKey)
+            m.assertEqual(AuthSession.Current().username, "Quick Connect Test")
+            m.assertTrue(AuthSession.Current().permissions.canAccessLiveTv)
+            m.assertTrue(AuthSession.Current().isAdministrator)
             m.assertEqual(AuthStore.LoadAccount(accountKey, true).token, "quick-connect-test-token")
 
             AuthStore.ClearActiveAccount()
@@ -281,7 +291,7 @@ namespace tests
 
         @it("requests login when no saved session can be resumed")
         function _()
-            m.node.savedSession = invalid
+            m.stubCall(AuthStore.Load, { token: "" })
 
             m.top.resumeRequested = true
 
@@ -289,16 +299,17 @@ namespace tests
                 message: "Enter your Jellyfin server and credentials to begin."
                 openSavedAccounts: true
             })
-            m.assertFalse(m.node.authState.isResumingSession)
+            m.assertInvalid(m.node.authState.pendingAuthorization)
         end function
 
         @it("starts authorization when a complete saved session is resumed")
         function _()
-            m.node.savedSession = { server: "https://server", token: "token", userId: "user" }
+            m.stubCall(AuthStore.Load, { server: "https://server", token: "token", userId: "user", accountKey: "server/user" })
 
             m.top.resumeRequested = true
 
-            m.assertTrue(m.node.authState.isResumingSession)
+            m.assertNotInvalid(m.node.authState.pendingAuthorization)
+            m.assertFalse(AuthSession.Current().isAuthenticated)
             m.assertEqual(m.node.authApiTask.request, {
                 action: "authorize"
                 server: "https://server"
@@ -308,23 +319,35 @@ namespace tests
             m.assertEqual(m.node.authApiTask.control, "run")
         end function
 
+        @it("expires the saved account that initiated a failed resume")
+        function _()
+            m.beginAuthorization({ accountKey: "one/user", server: "https://one", username: "Viewer", userId: "user", token: "expired" })
+            m.stubCall(AuthStore.RemoveToken, invalid)
+            generation = AuthSession.Current().sessionGeneration
+
+            'bs:disable-next-line 1140
+            handleAuthError({ authExpired: true }, "authorize")
+
+            m.assertEqual(m.top.sessionExpired.accountKey, "one/user")
+            m.assertEqual(m.top.sessionExpired.username, "Viewer")
+            m.assertInvalid(m.node.authState.pendingAuthorization)
+            m.assertEqual(AuthSession.Current().sessionGeneration, generation)
+        end function
+
         @it("starts a login request and clears pending resume state")
         function _()
             request = { action: "login", server: "https://server", username: "River", password: "secret" }
-            m.node.authState.isResumingSession = true
-            m.node.authState.pendingSwitch = { accountKey: "old" }
+            m.node.authState.pendingAuthorization = { accountKey: "server/user" }
             m.top.loginRequest = request
 
-            m.assertFalse(m.node.authState.isResumingSession)
-            m.assertInvalid(m.node.authState.pendingSwitch)
+            m.assertInvalid(m.node.authState.pendingAuthorization)
             m.assertEqual(m.node.authApiTask.request, request)
             m.assertEqual(m.node.authApiTask.control, "run")
         end function
 
         @it("publishes a failed login from an API error response")
         function _()
-            m.node.authState.isResumingSession = false
-            m.node.authState.pendingSwitch = invalid
+            m.node.authState.pendingAuthorization = invalid
 
             'bs:disable-next-line 1140
             handleAuthError({ authExpired: false, errorMessage: "Denied" }, "login")
@@ -349,7 +372,7 @@ namespace tests
 
         @it("displays the request identifier when login is rejected")
         function _()
-            m.node.authState.pendingSwitch = invalid
+            m.node.authState.pendingAuthorization = invalid
 
             'bs:disable-next-line 1140
             handleAuthError({ authExpired: false, failureKind: "requestRejected", status: 401, errorMessage: "Unauthorized" }, "login")
@@ -389,47 +412,65 @@ namespace tests
             task = CreateObject("roSGNode", "Group")
             task.addFields({ request: {}, control: "" })
             m.node.authApiTask = task
-            previous = m.node.savedSession
+            previous = AuthSession.Current()
 
             m.top.switchAccountRequest = { accountKey: account.accountKey, source: "startup" }
 
             m.assertEqual(task.request, { action: "authorize", server: "https://other", userId: "user", token: "other-token" })
-            m.assertEqual(m.node.savedSession, previous)
-            m.assertEqual(m.node.authState.pendingSwitch.source, "startup")
+            m.assertEqual(AuthSession.Current(), previous)
+            m.assertEqual(m.node.authState.pendingAuthorization.source, "startup")
+            m.assertFalse(m.node.authState.pendingAuthorization.DoesExist("token"))
         end function
 
         @it("keeps the active snapshot when switching accounts fails")
         function _()
-            session = { server: "https://one", token: "first", userId: "viewer", sessionGeneration: m.top.sessionGeneration }
-            m.node.activeSession = session
-            m.node.authState.pendingSwitch = { accountKey: "two/other", source: "header", account: { accountKey: "two/other" } }
+            AuthSession.Set({ server: "https://one", token: "first", userId: "viewer", accountKey: "one/viewer" })
+            session = AuthSession.Current()
+            m.node.authState.pendingAuthorization = { accountKey: "two/other", source: "header" }
 
             'bs:disable-next-line 1140
             handleAuthError({ ok: false, errorMessage: "Unavailable" }, "authorize")
 
-            m.assertEqual(m.top.callFunc("getActiveSession"), session)
-            m.assertEqual(m.top.sessionGeneration, session.sessionGeneration)
-            m.node.activeSession = invalid
+            m.assertEqual(AuthSession.Current(), session)
+            m.assertTrue(AuthSession.IsCurrent(session))
         end function
 
         @it("invalidates the active snapshot and its generation on logout")
         function _()
-            generation = m.top.sessionGeneration
-            m.node.activeSession = { server: "https://one", token: "first", userId: "viewer", sessionGeneration: generation }
-            m.node.savedSession = { accountKey: "", token: "" }
+            AuthSession.Set({ server: "https://one", token: "first", userId: "viewer", accountKey: "one/viewer" })
+            generation = AuthSession.Current().sessionGeneration
+            m.stubCall(AuthStore.RemoveToken, invalid)
+            'bs:disable-next-line 1001
+            m.stubCall(runLogoutApiRequest, invalid)
 
-            m.top.logoutRequest = {}
+            m.top.logoutRequested = true
 
-            m.assertInvalid(m.top.callFunc("getActiveSession"))
-            m.assertEqual(m.top.sessionGeneration, generation + 1)
+            m.assertFalse(AuthSession.Current().isAuthenticated)
+            m.assertEqual(AuthSession.Current().sessionGeneration, generation + 1)
+        end function
+
+        @it("clears the active session and login defaults on reset")
+        function _()
+            AuthSession.Set({ server: "https://one", token: "first", userId: "viewer", accountKey: "one/viewer" })
+            previous = AuthSession.Current()
+            m.stubCall(RegistryStore.ClearAll, invalid)
+            m.stubCall(AuthStore.Load, { server: "", username: "" })
+            'bs:disable-next-line 1001
+            m.stubCall(runLogoutApiRequest, invalid)
+
+            m.top.resetStarfinRequested = true
+
+            m.assertFalse(AuthSession.Current().isAuthenticated)
+            m.assertEqual(AuthSession.Current().sessionGeneration, previous.sessionGeneration + 1)
+            m.assertEqual(m.top.savedSession, { server: "", username: "" })
+            m.assertFalse(m.top.loginRequired.openSavedAccounts)
         end function
 
         @describe("token rejection events")
 
         @it("expires the active session once for repeated matching rejections")
         function _()
-            previous = m.node.savedSession
-            m.node.savedSession = { accountKey: "test/user", server: "test", username: "User", userId: "user", token: "abc" }
+            AuthSession.Set({ accountKey: "test/user", server: "test", username: "User", userId: "user", token: "abc" })
             listener = CreateObject("roSGNode", "EventBusTestListener")
             listener.callFunc("observeNodeField", m.top, "sessionExpired")
             getGlobalAa().removedTokenCount = 0
@@ -444,34 +485,29 @@ namespace tests
             m.assertEqual(listener.deliveries, 1)
             m.assertEqual(getGlobalAa().removedTokenCount, 1)
             m.assertEqual(m.top.sessionExpired.accountKey, "test/user")
-            m.assertEqual(m.node.savedSession.token, "")
-            m.node.savedSession = previous
-            m.top.savedSession = previous
+            m.assertEqual(AuthSession.Current().token, "")
             getGlobalAa().Delete("removedTokenCount")
         end function
 
         @it("ignores a rejected token after the same account signs in again")
         function _()
-            previous = m.node.savedSession
-            m.node.savedSession = { accountKey: "test/user", server: "test", username: "User", userId: "user", token: "replacement" }
+            AuthSession.Set({ accountKey: "test/user", server: "test", username: "User", userId: "user", token: "replacement" })
             expired = m.top.sessionExpired
             listener = CreateObject("roSGNode", "EventBusTestListener")
             listener.callFunc("observeNodeField", m.top, "sessionExpired")
 
             m.global.authTokenRejected = { tokenFingerprint: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
 
-            m.assertEqual(m.node.savedSession.token, "replacement")
+            m.assertEqual(AuthSession.Current().token, "replacement")
             listener.callFunc("stopObservingNodeField", m.top, "sessionExpired")
             m.assertEqual(listener.deliveries, 0)
             m.assertEqual(m.top.sessionExpired, expired)
-            m.node.savedSession = previous
         end function
 
         @it("preserves the session when its token cannot be fingerprinted")
         function _()
-            previous = m.node.savedSession
             expired = m.top.sessionExpired
-            m.node.savedSession = { accountKey: "test/user", server: "test", username: "User", userId: "user", token: "abc" }
+            AuthSession.Set({ accountKey: "test/user", server: "test", username: "User", userId: "user", token: "abc" })
             m.stubCall(AuthToken.Fingerprint, function(token)
                 return ""
             end function)
@@ -483,18 +519,102 @@ namespace tests
             listener.callFunc("stopObservingNodeField", m.top, "sessionExpired")
 
             m.assertEqual(listener.deliveries, 0)
-            m.assertEqual(m.node.savedSession.token, "abc")
+            m.assertEqual(AuthSession.Current().token, "abc")
             m.assertEqual(m.top.sessionExpired, expired)
-            m.node.savedSession = previous
         end function
+
+        private sub beginAuthorization(account as object, source = invalid as dynamic)
+            'bs:disable-next-line 1001
+            m.stubCall(runAuthApiRequest, invalid)
+            'bs:disable-next-line 1140
+            authorizeAccount(account, source)
+        end sub
 
         @describe("selected-account authorization failures")
 
+        @it("expires the active account when Login reauthorizes its rejected token")
+        function _()
+            AuthSession.Set({ accountKey: "one/viewer", server: "https://one", username: "Viewer", userId: "viewer", token: "first" })
+            m.beginAuthorization(AuthSession.Current(), "login")
+            getGlobalAa().removedAccountToken = ""
+            m.stubCall(AuthStore.RemoveToken, sub(key as string)
+                getGlobalAa().removedAccountToken = key
+            end sub)
+
+            'bs:disable-next-line 1140
+            handleAuthError({ authExpired: true }, "authorize")
+
+            m.assertFalse(AuthSession.Current().isAuthenticated)
+            m.assertEqual(AuthSession.Current().token, "")
+            m.assertEqual(getGlobalAa().removedAccountToken, "one/viewer")
+            m.assertEqual(m.top.sessionExpired.username, "Viewer")
+            m.assertInvalid(m.node.authState.pendingAuthorization)
+            getGlobalAa().Delete("removedAccountToken")
+        end function
+
+        @it("advances the generation only once for a repeated authorization rejection")
+        function _()
+            AuthSession.Set({ accountKey: "one/viewer", server: "https://one", userId: "viewer", token: "first" })
+            session = AuthSession.Current()
+            m.beginAuthorization(session, "login")
+            m.stubCall(AuthStore.RemoveToken, invalid)
+
+            'bs:disable-next-line 1140
+            handleAuthError({ authExpired: true }, "authorize")
+            'bs:disable-next-line 1140
+            handleAuthError({ authExpired: true }, "authorize")
+
+            m.assertEqual(AuthSession.Current().sessionGeneration, session.sessionGeneration + 1)
+        end function
+
+        @it("ignores a late rejection after the same account receives a new token")
+        function _()
+            account = { accountKey: "one/viewer", server: "https://one", userId: "viewer", token: "first" }
+            AuthSession.Set(account)
+            m.beginAuthorization(account, "login")
+            account.token = "replacement"
+            AuthSession.Set(account)
+            replacement = AuthSession.Current()
+            listener = CreateObject("roSGNode", "EventBusTestListener")
+            listener.callFunc("observeNodeField", m.top, "sessionExpired")
+            getGlobalAa().removedTokenCount = 0
+            m.stubCall(AuthStore.RemoveToken, sub(key as string)
+                getGlobalAa().removedTokenCount++
+            end sub)
+
+            'bs:disable-next-line 1140
+            handleAuthError({ authExpired: true }, "authorize")
+
+            listener.callFunc("stopObservingNodeField", m.top, "sessionExpired")
+            m.assertEqual(listener.deliveries, 0)
+            m.assertEqual(getGlobalAa().removedTokenCount, 0)
+            m.assertEqual(AuthSession.Current(), replacement)
+            m.assertInvalid(m.node.authState.pendingAuthorization)
+            getGlobalAa().Delete("removedTokenCount")
+        end function
+
+        @it("reports a failed selection without expiring a different active token for the same account")
+        function _()
+            account = { accountKey: "one/viewer", server: "https://one", userId: "viewer", token: "active" }
+            AuthSession.Set(account)
+            original = AuthSession.Current()
+            account.token = "obsolete"
+            m.beginAuthorization(account, "login")
+            m.stubCall(AuthStore.RemoveToken, invalid)
+
+            'bs:disable-next-line 1140
+            handleAuthError({ authExpired: true }, "authorize")
+
+            m.assertEqual(AuthSession.Current(), original)
+            m.assertEqual(m.top.loginFailed.accountKey, original.accountKey)
+        end function
+
         @it("removes only the selected expired token and retains the outgoing session")
         function _()
-            original = m.node.savedSession
-            selected = { accountKey: "other-account", server: "https://other", username: "Other" }
-            m.node.authState.pendingSwitch = { account: selected, accountKey: selected.accountKey, source: "startup" }
+            AuthSession.Set({ server: "https://one", token: "first", userId: "viewer", accountKey: "one/viewer" })
+            original = AuthSession.Current()
+            selected = { accountKey: "other-account", server: "https://other", userId: "other", username: "Other", token: "first" }
+            m.beginAuthorization(selected, "header")
             getGlobalAa().removedAccountToken = ""
             m.stubCall(AuthStore.RemoveToken, function(key as string) as void
                 getGlobalAa().removedAccountToken = key
@@ -504,26 +624,25 @@ namespace tests
             handleAuthError({ ok: false, authExpired: true, errorMessage: "Expired" }, "authorize")
 
             m.assertEqual(getGlobalAa().removedAccountToken, "other-account")
-            m.assertEqual(m.node.savedSession, original)
+            m.assertEqual(AuthSession.Current(), original)
             m.assertEqual(m.top.sessionExpired.server, "https://other")
             m.assertEqual(m.top.sessionExpired.username, "Other")
-            m.assertFalse(m.top.sessionExpired.clearRuntimeSession)
-            m.assertInvalid(m.node.authState.pendingSwitch)
+            m.assertInvalid(m.node.authState.pendingAuthorization)
             getGlobalAa().Delete("removedAccountToken")
         end function
 
         @it("reports the failed selected account without committing its server")
         function _()
-            original = m.node.savedSession
-            m.node.authState.pendingSwitch = { account: { accountKey: "other", server: "https://other" }, accountKey: "other", source: "header" }
+            original = AuthSession.Current()
+            m.node.authState.pendingAuthorization = { server: "https://other", accountKey: "other", source: "header" }
 
             'bs:disable-next-line 1140
             handleAuthError({ ok: false, status: 503, errorMessage: "Unavailable" }, "authorize")
 
             m.assertEqual(m.top.loginFailed.accountKey, "other")
             m.assertEqual(m.top.loginFailed.source, "header")
-            m.assertEqual(m.node.savedSession, original)
-            m.assertInvalid(m.node.authState.pendingSwitch)
+            m.assertEqual(AuthSession.Current(), original)
+            m.assertInvalid(m.node.authState.pendingAuthorization)
         end function
 
     end class

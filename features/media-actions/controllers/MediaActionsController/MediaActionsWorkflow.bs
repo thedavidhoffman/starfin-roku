@@ -1,3 +1,4 @@
+import "pkg:/source/auth/AuthSession.bs"
 import "pkg:/source/overlay/Overlay.bs"
 import "pkg:/source/EventBus.bs"
 import "pkg:/source/artwork/ArtworkSelection.bs"
@@ -14,8 +15,7 @@ import "pkg:/source/String.bs"
 '-------------------------------------------------------------------------------
 ' initFromMainScene
 '-------------------------------------------------------------------------------
-sub initFromMainScene(authController as object, overlayHost as object, confirmationHost as object, homePage as object)
-    m.authController = authController
+sub initFromMainScene(overlayHost as object, confirmationHost as object, homePage as object)
     m.overlayHost = overlayHost
     m.confirmationOverlayHost = confirmationHost
     m.homePage = homePage
@@ -26,7 +26,7 @@ sub initFromMainScene(authController as object, overlayHost as object, confirmat
     overlayHost.callFunc("registerHandler", Overlay.MediaActions, m.top)
     confirmationHost.callFunc("registerHandler", Overlay.ManageArtwork, m.top)
     confirmationHost.callFunc("registerHandler", Overlay.MediaDeleteConfirmation, m.top)
-    authController.observeFieldScoped("sessionGeneration", "onSessionGenerationChanged")
+    AuthSession.ObserveChanges("onSessionGenerationChanged")
     overlayHost.observeFieldScoped("idle", "refreshDeferredDeletions")
     m.top.observeFieldScoped("actionCompleted", "onMediaActionCompleted")
     EventBus.Subscribe(Events.Media.Favorite, "onFavoriteIntent")
@@ -42,8 +42,8 @@ end sub
 sub onFavoriteIntent(event as object)
     intent = event.getData()
     if intent = invalid or Strings.Trim(intent.item?.Id) = "" then return
-    session = m.authController.callFunc("getActiveSession")
-    if session = invalid or intent.sessionGeneration <> session.sessionGeneration then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or intent.sessionGeneration <> session.sessionGeneration then return
     if hasPendingFavorite(session.server, session.userId, intent.item.Id) then return
     action = (event.getField() = Events.Media.Favorite) ? MediaActions.Favorite.Add : MediaActions.Favorite.Remove
     executeAction({
@@ -72,8 +72,8 @@ end sub
 sub onMediaActionsOpenRequested(event as object)
     intent = event.getData()
     if intent = invalid then return
-    session = m.authController.callFunc("getActiveSession")
-    if session = invalid or intent.item = invalid or Strings.Trim(intent.item.Id) = "" then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or intent.item = invalid or Strings.Trim(intent.item.Id) = "" then return
     dialogFields = {
         session: { server: session.server, token: session.token, userId: session.userId }
         sessionGeneration: session.sessionGeneration
@@ -151,8 +151,8 @@ end sub
 sub onBackdropInventoryChanged(event as object)
     change = event.getData()
     if change.imageType <> JellyfinImage.Type.Backdrop then return
-    session = m.authController.callFunc("getActiveSession")
-    if not ItemImage.MatchesSession(change, session) then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or not ItemImage.MatchesSession(change, session) then return
     stopBackdropRefresh(change.itemId)
     if change.backdropImageTags <> invalid then return
 
@@ -184,7 +184,8 @@ sub onBackdropInventoryLoaded(event as object)
     if refresh = invalid or not refresh.task.isSameNode(task) then return
     m.backdropRefreshes.Delete(request.itemId)
     task.unobserveFieldScoped("response")
-    if not ItemImage.MatchesSession(request, m.authController.callFunc("getActiveSession")) then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or not ItemImage.MatchesSession(request, session) then return
     inventory = event.getData()
     current = m.confirmationOverlayHost.getChild(0)
     if refresh.dialog <> invalid and current <> invalid and current.isSameNode(refresh.dialog) then
@@ -212,8 +213,8 @@ sub onArtworkOpenRequested(event as object)
     owner = m.overlayHost.getChild(0)
     if intent = invalid or owner = invalid or owner.subtype() <> "MediaActionsDialog" then return
     if m.confirmationOverlayHost.getChildCount() > 0 then return
-    session = m.authController.callFunc("getActiveSession")
-    if session = invalid or session.isAdministrator <> true then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or session.isAdministrator <> true then return
     if owner.sessionGeneration <> session.sessionGeneration or intent.sessionGeneration <> session.sessionGeneration then return
     item = owner.item
     if item = invalid or Strings.Trim(intent.itemId) = "" or intent.itemId <> item.Id then return
@@ -247,8 +248,8 @@ sub handleSelection(closed as object)
     request = closed.request
     dialogNode = closed.overlay
     selection = dialogNode.mediaActionSelected
-    session = m.authController.callFunc("getActiveSession")
-    if session = invalid or selection = invalid or request.sessionGeneration <> session.sessionGeneration then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or selection = invalid or request.sessionGeneration <> session.sessionGeneration then return
 
     if selection.action = HomeDismissals.Action.HideWatching or selection.action = HomeDismissals.Action.HideBoth then
         if request.sourcePage = "home" then m.homePage.callFunc("handleHomeDismissalSelected", selection, request)
@@ -284,7 +285,7 @@ end sub
 ' routeMediaDeleteConfirmation
 '-------------------------------------------------------------------------------
 sub routeMediaDeleteConfirmation(request as object, origin as object)
-    if origin.sessionGeneration <> m.authController.sessionGeneration or m.overlayHost.getChildCount() = 0 then return
+    if origin.sessionGeneration <> AuthSession.Current().sessionGeneration or m.overlayHost.getChildCount() = 0 then return
     owner = m.overlayHost.getChild(0)
     if owner.subtype() <> "MediaActionsDialog" or owner.item.Id <> request.itemId then return
     clearDeleteConfirmation()
@@ -312,8 +313,8 @@ sub onDeleteConfirmed(raised as object)
     if dialog = invalid or dialog.operationId > 0 then return
     request = raised.request.deletionRequest
     if request.action <> MediaDeletion.Command.Delete or request.itemId <> dialog.item.Id then return
-    session = m.authController.callFunc("getActiveSession")
-    if session = invalid or raised.request.sessionGeneration <> session.sessionGeneration then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated or raised.request.sessionGeneration <> session.sessionGeneration then return
     request.sessionGeneration = raised.request.sessionGeneration
     request.item = dialog.item
     dialog.operationId = executeAction(request)
@@ -328,7 +329,7 @@ sub handleDeletionOutcome(outcome as object)
     uncertain = result.failureKind = RequestFailure.Kind.Timeout or result.failureKind = RequestFailure.Kind.ConnectionFailed or result.failureKind = RequestFailure.Kind.UnexpectedResponse
     dialog = m.confirmationOverlayHost.getChild(0)
     matched = dialog <> invalid and dialog.subtype() = "MediaDeleteConfirmationDialog" and dialog.operationId = outcome.operationId
-    notifyViewer = matched or request.sessionGeneration = m.authController.sessionGeneration
+    notifyViewer = matched or request.sessionGeneration = AuthSession.Current().sessionGeneration
     if matched then
         owner = m.confirmationState.owner
         clearDeleteConfirmation()
@@ -361,10 +362,10 @@ end sub
 ' onMediaActionCompleted
 '-------------------------------------------------------------------------------
 sub onMediaActionCompleted(event as object)
-    session = m.authController.callFunc("getActiveSession")
+    session = AuthSession.Current()
     outcome = event.getData()
     request = outcome.request
-    if session = invalid or outcome.authRejectionPublished = true then return
+    if not session.isAuthenticated or outcome.authRejectionPublished = true then return
     if request.action = MediaDeletion.Command.Delete then
         if request.sessionGeneration = session.sessionGeneration or isActiveMediaActionAccount(request, session) then handleDeletionOutcome(outcome)
         return
@@ -424,8 +425,8 @@ sub refreshDeferredDeletions()
     if m.deferredDeletionRefreshes.Count() = 0 or m.overlayHost.getChildCount() > 0 then return
     deferred = m.deferredDeletionRefreshes
     m.deferredDeletionRefreshes = []
-    session = m.authController.callFunc("getActiveSession")
-    if session = invalid then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated then return
     for each update in deferred
         if update.request.sessionGeneration = session.sessionGeneration or isActiveMediaActionAccount(update.request, session) then publishMediaItemChange(update.change, update.request)
     end for

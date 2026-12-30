@@ -11,7 +11,7 @@ button while removing its highlight. Left/Up must restore scrolling, remove Send
 from the focus chain, and leave OK unable to activate Send until it is focused again.
 
 Selecting App Log publishes `Events.Diagnostics.OpenApplicationLog`. The primary
-OverlayHost reads the active session from AuthController when the event arrives
+OverlayHost reads the active session from `AuthSession.Current()` when the event arrives
 and passes the server, token, and user ID to the dialog when available.
 
 ## Snapshot and availability

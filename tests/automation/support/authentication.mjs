@@ -67,3 +67,8 @@ export async function relaunchAuthenticatedStarfin() {
   await relaunchStarfin(environment);
   return ensureAuthenticated();
 }
+
+export async function sessionField(environment, field) {
+  const result = await environment.odc.getValue({ base: 'global', keyPath: 'authSession.' + field });
+  return result.value;
+}

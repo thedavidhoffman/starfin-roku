@@ -150,7 +150,7 @@ Stale task responses are rejected before permission-error handling.
 
 ## Recently Added exclusions and error messages
 
-AuthController retains User.Configuration.LatestItemsExcludes in the runtime
+AuthSession retains User.Configuration.LatestItemsExcludes in the runtime
 session's homePreferences, defaulting to an empty list. MainScene forwards these
 preferences to Home. They refresh on authentication and saved-session validation,
 including account switching; they are not stored in the registry. Changes made

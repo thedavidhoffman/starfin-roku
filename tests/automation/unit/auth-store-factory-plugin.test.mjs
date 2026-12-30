@@ -3,7 +3,7 @@ import test from 'node:test';
 import plugin from '../../rooibos/support/auth-store-factory-plugin.cjs';
 
 test('substitutes the registry factory only in the emitted AuthStore test script', () => {
-  const event = { file: { srcPath: 'C:\\dev\\starfin-roku\\source\\store\\AuthStore.bs' }, code: 'section = CreateObject("roRegistrySection", "test")' };
+  const event = { file: { srcPath: 'C:\\dev\\starfin-roku\\features\\auth\\helpers\\AuthStore.bs' }, code: 'section = CreateObject("roRegistrySection", "test")' };
   plugin().afterFileTranspile(event);
   assert.ok(event.code.startsWith('section = AuthStoreTestCreateObject("roRegistrySection", "test")'));
   assert.ok(event.code.includes('function AuthStoreTestCreateObject('));

@@ -1,3 +1,4 @@
+import "pkg:/source/auth/AuthSession.bs"
 import "pkg:/source/Char.bs"
 
 namespace tests
@@ -13,13 +14,12 @@ namespace tests
             primary = scene.createChild("OverlayHost")
             confirmation = scene.createChild("OverlayHost")
             home = scene.createChild("HomePageTestHarness")
-            session = { server: "http://server", token: "token", userId: "user", sessionGeneration: 5, isAdministrator: isAdministrator }
-            home.loadRequest = session
-            provider = scene.createChild("MediaActionsSessionFixture")
-            provider.sessionGeneration = 5
-            provider.session = session
-            m.top.callFunc("initFromMainScene", provider, primary, confirmation, home)
-            m.workflowNodes = [provider, primary, confirmation, home]
+            m.previousSession = AuthSession.Current()
+            AuthSession.Set({ server: "http://server", token: "token", userId: "user", accountKey: "server/user", permissions: { isAdministrator: isAdministrator } })
+            m.generation = AuthSession.Current().sessionGeneration
+            home.loadRequest = AuthSession.Current()
+            m.top.callFunc("initFromMainScene", primary, confirmation, home)
+            m.workflowNodes = [primary, confirmation, home]
         end sub
 
         protected override function afterEach()
@@ -30,6 +30,8 @@ namespace tests
             EventBus.Unsubscribe(Events.Media.ArtworkChanged)
             EventBus.Unsubscribe(Events.Media.OpenArtworkDialog)
             m.top.unobserveFieldScoped("actionCompleted")
+            m.global.unobserveFieldScoped("authSession")
+            m.global.authSession = m.previousSession
             for each child in m.workflowNodes
                 m.top.getScene().removeChild(child)
             end for
@@ -43,7 +45,7 @@ namespace tests
             m.setupWorkflow()
             item = { Id: "channel", Type: "TvChannel", Name: "News" }
 
-            EventBus.Publish(Events.Media.Favorite, { item: item, sessionGeneration: 5 })
+            EventBus.Publish(Events.Media.Favorite, { item: item, sessionGeneration: m.generation })
 
             operation = m.node.state.active[0]
             m.assertEqual(operation.request.action, "AddToFavorites")
@@ -58,7 +60,7 @@ namespace tests
             m.setupWorkflow()
             item = { Id: "channel", Type: "TvChannel" }
 
-            EventBus.Publish(Events.Media.Unfavorite, { item: item, sessionGeneration: 5 })
+            EventBus.Publish(Events.Media.Unfavorite, { item: item, sessionGeneration: m.generation })
 
             operation = m.node.state.active[0]
             m.assertEqual(operation.request.action, "RemoveFromFavorites")
@@ -71,7 +73,7 @@ namespace tests
         function _()
             m.setupWorkflow()
 
-            EventBus.Publish(Events.Media.Favorite, { item: { Id: "channel" }, sessionGeneration: 4 })
+            EventBus.Publish(Events.Media.Favorite, { item: { Id: "channel" }, sessionGeneration: m.generation - 1 })
 
             m.assertEqual(m.node.state.active.Count(), 0)
         end function
@@ -79,7 +81,7 @@ namespace tests
         @it("keeps a single pending favorite write for repeated commands")
         function _()
             m.setupWorkflow()
-            intent = { item: { Id: "channel", Type: "TvChannel" }, sessionGeneration: 5 }
+            intent = { item: { Id: "channel", Type: "TvChannel" }, sessionGeneration: m.generation }
 
             EventBus.Publish(Events.Media.Favorite, intent)
             EventBus.Publish(Events.Media.Favorite, intent)
@@ -93,7 +95,7 @@ namespace tests
             m.setupWorkflow(true)
             MediaActions.RequestOpen({ item: { Id: "current", Type: "Movie" } })
 
-            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "previous", sessionGeneration: 5 })
+            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "previous", sessionGeneration: m.generation })
 
             m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
         end function
@@ -256,7 +258,7 @@ namespace tests
             dialog = m.node.overlayHost.getChild(0)
             m.assertTrue(dialog.preferLandscapeArtwork)
             m.assertFalse(dialog.isAdministrator)
-            m.assertEqual(dialog.sessionGeneration, 5)
+            m.assertEqual(dialog.sessionGeneration, m.generation)
             dialog.callFunc("closeDialog")
         end function
 
@@ -264,9 +266,9 @@ namespace tests
         function _()
             m.setupWorkflow(true)
             MediaActions.RequestOpen({ item: { Id: "season", Type: "Season" } })
-            m.node.authController.session = { sessionGeneration: 6, isAdministrator: true }
+            AuthSession.Set({ server: "http://other", token: "other", userId: "other", accountKey: "other/other" })
 
-            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "season", sessionGeneration: 5 })
+            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "season", sessionGeneration: m.generation })
 
             m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
         end function
@@ -276,7 +278,7 @@ namespace tests
             m.setupWorkflow()
             MediaActions.RequestOpen({ item: { Id: "movie", Type: "Movie" } })
 
-            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "movie", sessionGeneration: 5 })
+            EventBus.Publish(Events.Media.OpenArtworkDialog, { itemId: "movie", sessionGeneration: m.generation })
 
             m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
         end function
@@ -287,7 +289,7 @@ namespace tests
             MediaActions.RequestOpen({ item: { Id: "movie", Type: "Movie" } })
             owner = m.node.overlayHost.getChild(0)
             owner.callFunc("getContentComponent").actionSelected = "ManageArtwork"
-            change = { itemId: "movie", itemType: "Movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: 5 }
+            change = { itemId: "movie", itemType: "Movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: m.generation }
             EventBus.Publish(Events.Media.ArtworkChanged, change)
             task = m.node.backdropRefreshes.movie.task
 
@@ -304,7 +306,7 @@ namespace tests
         @it("ignores a late backdrop read after a newer edit supplies the order")
         function _()
             m.setupWorkflow(true)
-            change = { itemId: "movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: 5 }
+            change = { itemId: "movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: m.generation }
             EventBus.Publish(Events.Media.ArtworkChanged, change)
             task = m.node.backdropRefreshes.movie.task
 
@@ -320,11 +322,11 @@ namespace tests
         @it("drops a pending backdrop read when the account changes")
         function _()
             m.setupWorkflow(true)
-            change = { itemId: "movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: 5 }
+            change = { itemId: "movie", imageType: "Backdrop", server: "http://server", userId: "user", sessionGeneration: m.generation }
             EventBus.Publish(Events.Media.ArtworkChanged, change)
             task = m.node.backdropRefreshes.movie.task
 
-            m.node.authController.sessionGeneration++
+            AuthSession.Clear()
             'bs:disable-next-line 1140
             onBackdropInventoryLoaded(m.eventFrom(task, { ok: true, images: [] }))
 
@@ -340,7 +342,7 @@ namespace tests
             dialog.callFunc("getContentComponent").actionSelected = "ManageArtwork"
             m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 1)
 
-            m.node.authController.sessionGeneration++
+            AuthSession.Clear()
 
             m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
             m.assertEqual(m.node.overlayHost.getChildCount(), 0)
@@ -351,7 +353,7 @@ namespace tests
             m.setupWorkflow()
             EventBus.Publish(Events.Media.OpenActionsDialog, { item: { Id: "episode", Type: "Episode", SeriesId: "series" } })
             dialog = m.node.overlayHost.getChild(0)
-            m.node.authController.session = { server: "http://other", token: "other", userId: "other", sessionGeneration: 6 }
+            AuthSession.Set({ server: "http://other", token: "other", userId: "other", accountKey: "other/other" })
             dialog.mediaActionSelected = { action: "GoToSeries", item: dialog.item }
             dialog.callFunc("closeDialog")
 
@@ -398,8 +400,7 @@ namespace tests
             dialog.callFunc("getContentComponent").actionSelected = "DeleteItem"
             m.assertEqual(m.node.confirmationOverlayHost.getChild(0).item.Id, "movie")
 
-            m.node.authController.session = invalid
-            m.node.authController.sessionGeneration++
+            AuthSession.Clear()
 
             m.assertEqual(m.node.confirmationOverlayHost.getChildCount(), 0)
             m.assertEqual(m.node.overlayHost.getChildCount(), 0)
@@ -409,7 +410,7 @@ namespace tests
         @it("ignores an open request while signed out")
         function _()
             m.setupWorkflow()
-            m.node.authController.session = invalid
+            AuthSession.Clear()
             EventBus.Publish(Events.Media.OpenActionsDialog, { item: { Id: "movie" } })
 
             m.assertEqual(m.node.overlayHost.getChildCount(), 0)
@@ -425,7 +426,7 @@ namespace tests
             action = "HideFromContinueWatching"
             dialogNode.mediaActionSelected = { itemId: "movie", action: action }
             origin = {
-                sourcePage: "home", sessionGeneration: 5, item: { Id: "movie", Type: "Movie" }
+                sourcePage: "home", sessionGeneration: m.generation, item: { Id: "movie", Type: "Movie" }
                 server: "http://server", userId: "user", token: "token"
                 homeDismissalActions: [action]
             }
@@ -449,7 +450,7 @@ namespace tests
             dialogNode.mediaActionSelected = { action: "DeleteItem", itemId: "movie-1" }
 
             'bs:disable-next-line 1140
-            handleSelection({ request: { sourcePage: "home", sessionGeneration: m.node.authController.sessionGeneration }, overlay: dialogNode })
+            handleSelection({ request: { sourcePage: "home", sessionGeneration: m.generation }, overlay: dialogNode })
 
             m.assertEqual(m.node.state.active.Count(), 0)
             entries = collector.callFunc("getSnapshot")
@@ -466,7 +467,7 @@ namespace tests
             end sub)
 
             m.top.actionCompleted = {
-                request: { action: "AddToFavorites", itemId: "channel", item: { Type: "TvChannel" }, sessionGeneration: m.node.authController.sessionGeneration }
+                request: { action: "AddToFavorites", itemId: "channel", item: { Type: "TvChannel" }, sessionGeneration: m.generation }
                 response: { ok: false, authExpired: true }
                 authRejectionPublished: true
             }
@@ -482,7 +483,7 @@ namespace tests
             m.node.log = new Logger("MediaActionsController", collector)
             m.top.actionCompleted = {
                 operationId: 1
-                request: { sessionGeneration: m.node.authController.sessionGeneration - 1, server: "http://server", userId: "another-user", action: "DeleteItem", itemId: "a", item: { Id: "a", Name: "Old movie" } }
+                request: { sessionGeneration: m.generation - 1, server: "http://server", userId: "another-user", action: "DeleteItem", itemId: "a", item: { Id: "a", Name: "Old movie" } }
                 response: { ok: true }
             }
 
@@ -498,7 +499,7 @@ namespace tests
             })
             m.top.actionCompleted = {
                 operationId: 1
-                request: { sessionGeneration: m.node.authController.sessionGeneration - 1, server: "http://server", userId: "user", action: "DeleteItem", itemId: "a" }
+                request: { sessionGeneration: m.generation - 1, server: "http://server", userId: "user", action: "DeleteItem", itemId: "a" }
                 response: { ok: true }
             }
 
@@ -527,7 +528,7 @@ namespace tests
 
             m.top.actionCompleted = {
                 operationId: 1
-                request: { sessionGeneration: m.node.authController.sessionGeneration, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a" } }
+                request: { sessionGeneration: m.generation, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a" } }
                 response: { ok: true }
             }
 
@@ -546,7 +547,7 @@ namespace tests
             m.node.log = new Logger("MediaActionsController", collector)
             m.top.actionCompleted = {
                 operationId: 1
-                request: { sessionGeneration: m.node.authController.sessionGeneration, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a", Name: "Old movie" } }
+                request: { sessionGeneration: m.generation, action: "DeleteItem", server: "http://server", userId: "user", itemId: "a", sourcePage: "home", item: { Id: "a", Name: "Old movie" } }
                 response: { ok: true }
             }
 
@@ -561,7 +562,7 @@ namespace tests
             m.stubCall(AppMessage.Show, invalid)
             m.top.actionCompleted = {
                 operationId: 11
-                request: { sessionGeneration: m.node.authController.sessionGeneration, server: "http://server", userId: "user", action: "DeleteItem", itemId: "movie", item: { Name: "Movie" } }
+                request: { sessionGeneration: m.generation, server: "http://server", userId: "user", action: "DeleteItem", itemId: "movie", item: { Name: "Movie" } }
                 response: { ok: false, failureKind: "timeout" }
             }
 
@@ -574,7 +575,7 @@ namespace tests
             m.setupWorkflow()
             m.node.homePage.findNode("watchingController").callFunc("setWatchingLayout", { enabled: { nextUp: true }, combined: false })
             m.top.actionCompleted = {
-                request: { sessionGeneration: m.node.authController.sessionGeneration, server: "http://server", userId: "user", sourcePage: "tvShow", item: { Id: "season-1", Type: "Season" } }
+                request: { sessionGeneration: m.generation, server: "http://server", userId: "user", sourcePage: "tvShow", item: { Id: "season-1", Type: "Season" } }
                 change: { itemId: "season-1", action: "watched", value: true }
                 response: { ok: true }
             }
@@ -587,7 +588,7 @@ namespace tests
             m.setupWorkflow()
             m.node.homePage.findNode("watchingController").callFunc("setWatchingLayout", { enabled: { nextUp: true }, combined: false })
             m.top.actionCompleted = {
-                request: { sessionGeneration: m.node.authController.sessionGeneration, server: "http://other", userId: "user", item: { Type: "Season" } }
+                request: { sessionGeneration: m.generation, server: "http://other", userId: "user", item: { Type: "Season" } }
                 change: { itemId: "season-1", action: "watched", value: true }
                 response: { ok: true }
             }
@@ -601,7 +602,7 @@ namespace tests
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("MediaActionsController", collector)
             m.top.actionCompleted = {
-                request: { sessionGeneration: m.node.authController.sessionGeneration, sourcePage: "", item: { Id: "movie-1", Name: "Alien" } }
+                request: { sessionGeneration: m.generation, sourcePage: "", item: { Id: "movie-1", Name: "Alien" } }
                 change: { action: "favorite", value: true }
                 response: { ok: true }
             }
@@ -617,7 +618,7 @@ namespace tests
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("MediaActionsController", collector)
             m.top.actionCompleted = {
-                request: { sessionGeneration: m.node.authController.sessionGeneration, itemId: "movie-1" }
+                request: { sessionGeneration: m.generation, itemId: "movie-1" }
                 response: { ok: false, errorMessage: "Update failed." }
             }
 

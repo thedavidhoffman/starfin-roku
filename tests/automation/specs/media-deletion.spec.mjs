@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
+import { sessionField, ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { startHomeRefreshFixture } from '../support/home-refresh-fixture.mjs';
 import { relaunchStarfin, waitFor } from '../support/lifecycle.mjs';
 import { focusHomeItem, press, value } from '../support/remote-keys.mjs';
@@ -33,7 +33,7 @@ describe('Media Actions fixture deletion', function () {
       [section]: { server: fixture.url, 'user-id': userId, username: 'Delete fixture', token }
     } });
     await relaunchStarfin(env);
-    await waitFor(async () => await value(env, '#authController.authenticatedSession.server') === fixture.url
+    await waitFor(async () => await sessionField(env, 'server') === fixture.url
       && await value(env, '#homePage.ready') && await value(env, '#shelvesGroup.0.rowContent.0.raw.Id') === movie.Id,
     'authenticated fixture Home');
     await openConfirmation(movie);

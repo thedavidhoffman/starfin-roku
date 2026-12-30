@@ -1,3 +1,4 @@
+import { sessionField } from './authentication.mjs';
 import assert from 'node:assert/strict';
 import { authorizationHeader } from './jellyfin-auth.mjs';
 import { value, press, focusItem, page, openLibrary, waitForVideo } from './remote-keys.mjs';
@@ -11,7 +12,7 @@ export async function loadSegmentFixture(environment, {
   season = 1, episodeNumber = 1, nextEpisodeNumber = 2, segmentTypes = ['Intro', 'Outro']
 } = {}) {
   const [server, token, userId] = await Promise.all(['server', 'token', 'userId'].map(
-    field => value(environment, `#authController.authenticatedSession.${field}`)));
+    field => sessionField(environment, field)));
   const base = (server.includes('://') ? server : `http://${server}`).replace(/\/$/, '');
   async function api(path, query = {}, body, method) {
     const url = new URL(base + path);

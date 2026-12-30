@@ -1,3 +1,4 @@
+import "pkg:/source/auth/AuthSession.bs"
 import "pkg:/source/overlay/Overlay.bs"
 import "pkg:/source/MediaItem.bs"
 import "pkg:/source/media-actions/MediaState.bs"
@@ -80,17 +81,18 @@ end sub
 ' navHandleHeaderOverlayRequested
 '-------------------------------------------------------------------------------
 sub navHandleHeaderOverlayRequested()
+    session = AuthSession.Current()
     request = m.header.overlayRequested
     if request = invalid then return
 
     if request.id = Overlay.Settings then
-        if m.session <> invalid then
+        if session.isAuthenticated then
             capabilities = m.starbaseController.capabilities
             if capabilities.installed then request.starbaseVersion = capabilities.version
-            request.accountKey = Strings.ToString(m.session.accountKey)
-            request.server = m.session.server
-            request.token = m.session.token
-            request.userId = m.session.userId
+            request.accountKey = Strings.ToString(session.accountKey)
+            request.server = session.server
+            request.token = session.token
+            request.userId = session.userId
         end if
         request.eventFields = ["themePreviewRequested", "watchedIndicatorPreviewRequested", "unwatchedEpisodeCountPreviewRequested", "subtitleSaveFailureRequested", "nextEpisodePromptRequested"]
     end if
@@ -438,12 +440,13 @@ end sub
 ' recordHomeMediaChange
 '-------------------------------------------------------------------------------
 sub recordHomeMediaChange(change as object, itemType = "" as string)
-    if m.session = invalid then return
+    session = AuthSession.Current()
+    if not session.isAuthenticated then return
     normalized = {}
     normalized.Append(change)
-    normalized.server = m.session.server
-    normalized.userId = m.session.userId
-    normalized.accountKey = m.session.accountKey
+    normalized.server = session.server
+    normalized.userId = session.userId
+    normalized.accountKey = session.accountKey
     if itemType <> "" then normalized.itemType = itemType
     m.homePage.callFunc("recordMediaChange", normalized)
 end sub
@@ -519,11 +522,9 @@ end sub
 '-------------------------------------------------------------------------------
 ' navShowApp
 '-------------------------------------------------------------------------------
-sub navShowApp()
-    m.settings = SettingsStore.Load(Strings.ToString(m.session.accountKey))
+sub navShowApp(request as object)
+    m.settings = SettingsStore.Load(Strings.ToString(request.accountKey))
     fanOutSettings()
-    request = buildSessionLoadRequest()
-    request.sessionGeneration = m.sessionGeneration
     m.recordingFolders.callFunc("setSession", request)
     m.homePage.loadRequest = request
     m.recordingFolders.callFunc("resolve")
@@ -568,18 +569,18 @@ end sub
 '-------------------------------------------------------------------------------
 ' syncHeaderUserIdentity
 '-------------------------------------------------------------------------------
-sub syncHeaderUserIdentity()
-    if m.session = invalid then
+sub syncHeaderUserIdentity(session as object)
+    if not session.isAuthenticated then
         m.header.username = ""
         m.header.userIdentityRequest = invalid
         return
     end if
 
-    m.header.username = Strings.ToString(m.session.username)
+    m.header.username = Strings.ToString(session.username)
     m.header.userIdentityRequest = {
-        server: Strings.ToString(m.session.server)
-        userId: Strings.ToString(m.session.userId)
-        primaryImageTag: Strings.ToString(m.session.primaryImageTag)
+        server: Strings.ToString(session.server)
+        userId: Strings.ToString(session.userId)
+        primaryImageTag: Strings.ToString(session.primaryImageTag)
     }
 end sub
 
@@ -618,7 +619,6 @@ end sub
 ' navShowLoginRoute
 '-------------------------------------------------------------------------------
 sub navShowLoginRoute()
-    m.sessionGeneration = m.authController.sessionGeneration
     m.starbaseController.callFunc("reset")
     clearStatus()
     m.login.visible = true

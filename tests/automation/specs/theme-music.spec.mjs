@@ -148,12 +148,18 @@ describe('Starfin theme music playback', function () {
   it('finishes a held Magnum P.I. lookup after entering a season', async function () {
     const title = await fixture(env, 'Magnum, P.I.', false);
     await preferences(env, 'on', 'off');
-    const session = await read(env, '#authController.authenticatedSession');
+    const session = (await env.odc.getValue({ base: 'global', keyPath: 'authSession' })).value;
     proxy = await startThemeProxy(env.selectedDevice.host, session.server);
     // Network-fixture setup only: route this live session through the proxy before
     // opening any detail page. Saved authentication remains pointed at Jellyfin;
     // cleanup relaunches it. This is not an authentication/navigation assertion.
-    await set(env, '#authController.authenticatedSession', { ...session, server: proxy.url });
+    const generationKey = Object.hasOwn(session, 'sessionGeneration') ? 'sessionGeneration' : 'sessiongeneration';
+    await env.odc.setValue({
+      base: 'global',
+      keyPath: 'authSession',
+      value: { ...session, server: proxy.url, [generationKey]: session[generationKey] + 1 }
+    });
+    await set(env, '#authController.authenticationCompleted', true);
     await waitFor(async () => await read(env, '#homePage.loadRequest.server') === proxy.url
       && await read(env, '#homePage.ready') === true, 'proxy-backed Home ready', 60000);
     await openSeries(env, title.item, 'TVShow');

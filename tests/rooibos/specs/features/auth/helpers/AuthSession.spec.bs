@@ -10,6 +10,8 @@ namespace tests
             m.hadSessionField = m.global.hasField("authSession")
             if m.hadSessionField then m.previousSession = AuthSession.Current()
             AuthSession.RegisterFields(m.global)
+            AuthSession.Clear()
+            m.generation = AuthSession.Current().sessionGeneration
             m.account = {
                 server: "https://server/jellyfin"
                 userId: "viewer"
@@ -42,7 +44,7 @@ namespace tests
 
         @it("exposes the active account and administrator flag")
         function _()
-            AuthSession.Set(m.account, 1)
+            AuthSession.Set(m.account)
 
             snapshot = AuthSession.Current()
             m.assertTrue(AuthSession.IsCurrent(snapshot))
@@ -51,31 +53,31 @@ namespace tests
             m.assertEqual(snapshot.token, m.account.token)
             m.assertEqual(snapshot.accountKey, m.account.accountKey)
             m.assertTrue(snapshot.isAdministrator)
-            m.assertEqual(snapshot.sessionGeneration, 1)
+            m.assertEqual(snapshot.sessionGeneration, m.generation + 1)
         end function
 
         @it("keeps the active session on repeated registration")
         function _()
-            AuthSession.Set(m.account, 1)
+            AuthSession.Set(m.account)
 
             AuthSession.RegisterFields(m.global)
 
             m.assertTrue(AuthSession.Current().isAuthenticated)
-            m.assertEqual(AuthSession.Current().sessionGeneration, 1)
+            m.assertEqual(AuthSession.Current().sessionGeneration, m.generation + 1)
         end function
 
         @describe("snapshot lifetime")
 
         @it("preserves the original credentials when accounts switch")
         function _()
-            AuthSession.Set(m.account, 1)
+            AuthSession.Set(m.account)
             original = AuthSession.Current()
             m.account.userId = "other"
             m.account.accountKey = "server/other"
             m.account.token = "replacement"
             m.account.permissions.isAdministrator = false
 
-            AuthSession.Set(m.account, 2)
+            AuthSession.Set(m.account)
 
             m.assertFalse(AuthSession.IsCurrent(original))
             m.assertEqual(original.token, "fixture")
@@ -85,36 +87,47 @@ namespace tests
 
         @it("rejects an earlier generation of the same account")
         function _()
-            AuthSession.Set(m.account, 1)
+            AuthSession.Set(m.account)
             original = AuthSession.Current()
 
-            AuthSession.Set(m.account, 2)
+            AuthSession.Set(m.account)
 
             m.assertFalse(AuthSession.IsCurrent(original))
         end function
 
         @it("clears credentials and privileges on sign-out")
         function _()
-            AuthSession.Set(m.account, 1)
+            AuthSession.Set(m.account)
             original = AuthSession.Current()
 
-            AuthSession.Clear(2)
+            AuthSession.Clear()
 
             cleared = AuthSession.Current()
             m.assertFalse(AuthSession.IsCurrent(original))
             m.assertFalse(AuthSession.IsCurrent(cleared))
             m.assertFalse(cleared.isAuthenticated)
             m.assertFalse(cleared.isAdministrator)
-            m.assertEqual(cleared.sessionGeneration, 2)
+            m.assertEqual(cleared.sessionGeneration, m.generation + 2)
             m.assertEqual(cleared.server, "")
             m.assertEqual(cleared.userId, "")
             m.assertEqual(cleared.accountKey, "")
             m.assertEqual(cleared.token, "")
         end function
 
+        @it("does not advance the generation again when already signed out")
+        function _()
+            AuthSession.Set(m.account)
+            AuthSession.Clear()
+            generation = AuthSession.Current().sessionGeneration
+
+            AuthSession.Clear()
+
+            m.assertEqual(AuthSession.Current().sessionGeneration, generation)
+        end function
+
         @it("rejects a missing snapshot")
         function _()
-            AuthSession.Set(m.account, 1)
+            AuthSession.Set(m.account)
 
             m.assertFalse(AuthSession.IsCurrent(invalid))
         end function

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ensureAuthenticated } from '../support/authentication.mjs';
+import { sessionField, ensureAuthenticated } from '../support/authentication.mjs';
 import { startAccountSelectionFixture } from '../support/account-selection-fixture.mjs';
 import { captureEvidence } from '../support/evidence.mjs';
 import { exitStarfin, relaunchStarfin, waitFor, waitForMainScene, waitForStartup } from '../support/lifecycle.mjs';
@@ -112,7 +112,7 @@ describe('Starfin startup account selection and switching', function () {
     await seed([account()]);
     await ready();
     assert.notEqual(await value(`${picker}.visible`), true);
-    assert.equal(await value('#authController.authenticatedSession.server'), fixture.url('a'));
+    assert.equal(await sessionField(environment, 'server'), fixture.url('a'));
   });
 
   it('opens the upload confirmation from App Log in the System menu', async () => {
@@ -454,7 +454,7 @@ describe('Starfin startup account selection and switching', function () {
     fixture.release('a', 'timers');
 
     await visible('#login');
-    assert.equal(await value('#authController.savedSession.token'), '');
+    assert.equal(await sessionField(environment, 'token'), '');
     assert.equal(await value('#authenticatedContent.visible'), false);
   });
 
@@ -541,7 +541,7 @@ describe('Starfin startup account selection and switching', function () {
     const row = '#overlayHost.0.#accountRows';
     await waitFor(async () => (await value(`${row}.rowItemFocused`))?.[1] === 1, 'second account focused');
     await press('Select');
-    await waitFor(async () => await value('#authController.authenticatedSession.userId') === 'u1', 'second account authenticated');
+    await waitFor(async () => await sessionField(environment, 'userId') === 'u1', 'second account authenticated');
     await ready();
     await waitFor(async () => (await watchingIds()).includes(movie.Id), 'movie available for the second account');
   });
@@ -667,6 +667,46 @@ describe('Starfin startup account selection and switching', function () {
     assert.equal(fixture.requests.filter(request => homePaths.has(request.path)).length, 0);
   });
 
+  it('clears the active session when Login reselects the same expired account', async () => {
+    await seed([account()]);
+    await ready();
+    const generation = await sessionField(environment, 'sessionGeneration');
+    const accountKey = keyFor(fixture.url('a'), 'u0');
+    const row = '#overlayHost.0.#accountRows';
+    await press('Up');
+    await waitFor(() => focused('#header.#homeButton'), 'Home button focused');
+    await press('Left');
+    await waitFor(() => focused('#header.#userMenuButton'), 'Account button focused');
+    await press('Select');
+    await waitFor(() => focused('#accountDropdownMenu.#dropdownItem0'), 'Switch focused');
+    await press('Select');
+    await waitFor(() => focused(row), 'active account focused in Switch Account');
+    await press('Down');
+    await waitFor(() => focused('#overlayHost.0.#signInButton'), 'additional sign-in focused');
+    await press('Select');
+    await waitFor(() => focused('#login.#serverInput'), 'Login ready');
+    for (const target of ['usernameInput', 'passwordInput', 'loginButton', 'savedAccountsButton']) {
+      await press('Down');
+      await waitFor(() => focused('#login.#' + target), target + ' focused');
+    }
+    await press('Select');
+    await waitFor(() => focused(row), 'saved account focused in Login');
+    assert.equal(await sessionField(environment, 'accountKey'), accountKey);
+    fixture.state('a').authStatus = 401;
+    await press('Select');
+
+    await waitFor(async () => await sessionField(environment, 'isAuthenticated') === false
+      && await focused('#login.#serverInput'), 'expired session cleared and Login focused');
+    assert.equal(await sessionField(environment, 'sessionGeneration'), generation + 1);
+    assert.equal(await sessionField(environment, 'token'), '');
+    assert.equal(await value('#authenticatedContent.visible'), false);
+    assert.equal(await value('#login.usernameValue'), 'User u0');
+    assert.equal(await value('#login.#savedAccountsButton.visible'), false);
+    const { values } = await environment.odc.readRegistry();
+    assert.equal(values['STARFIN_ACCOUNT_' + accountKey].token, undefined);
+    assert.equal(values.STARFIN_ROKU['active-account-key'], undefined);
+  });
+
   it('removes an expired token and refreshes eligibility when Login is cancelled', async () => {
     fixture.state('b').authStatus = 401;
     await seed([account(), account('b')]);
@@ -711,7 +751,7 @@ describe('Starfin startup account selection and switching', function () {
     fixture.state('b').approved = true;
     await set('#login.quickConnectRequested', { server: fixture.url('b') });
     await ready();
-    assert.equal(await value('#authController.authenticatedSession.server'), fixture.url('b'));
+    assert.equal(await sessionField(environment, 'server'), fixture.url('b'));
   });
 
   it('completes startup through additional password sign-in', async () => {
@@ -723,7 +763,7 @@ describe('Starfin startup account selection and switching', function () {
     await environment.odc.callFunc({ base: 'scene', keyPath: '#login', funcName: 'focusLoginButton' });
     await press('Select');
     await ready();
-    assert.equal(await value('#authController.authenticatedSession.userId'), 'u2');
+    assert.equal(await sessionField(environment, 'userId'), 'u2');
   });
 
   it('keeps the password session when a canceled Quick Connect exchange succeeds late', async () => {
@@ -752,7 +792,7 @@ describe('Starfin startup account selection and switching', function () {
       }
       return false;
     }, 'late Quick Connect credentials delivered');
-    assert.equal(await value('#authController.authenticatedSession.userId'), 'u2');
+    assert.equal(await sessionField(environment, 'userId'), 'u2');
     const registry = await environment.odc.readRegistry();
     assert.equal(registry.values.STARFIN_ROKU['active-account-key'], keyFor(fixture.url('b'), 'u2'));
     assert.equal(registry.values[`STARFIN_ACCOUNT_${keyFor(fixture.url('b'), 'u0')}`], undefined);
@@ -782,7 +822,7 @@ describe('Starfin startup account selection and switching', function () {
     assert.equal(await value('#overlayHost.0.#verticalAccounts.itemFocused'), 1);
     await press('Back');
     assert.equal(await value('#homePage.visible'), true);
-    assert.equal(await value('#authController.authenticatedSession.server'), fixture.url('a'));
+    assert.equal(await sessionField(environment, 'server'), fixture.url('a'));
   });
 
   it('changes server and settings together while discarding delayed outgoing Home results', async () => {
@@ -794,13 +834,13 @@ describe('Starfin startup account selection and switching', function () {
     await openSwitcher();
     await press('Down');
     await press('Select');
-    await waitFor(async () => await value('#authController.authenticatedSession.server') === fixture.url('b'), 'new session committed');
+    await waitFor(async () => await sessionField(environment, 'server') === fixture.url('b'), 'new session committed');
     await ready();
     fixture.release('a', 'home');
     assert.equal(await value('#homePage.loadRequest.server'), fixture.url('b'));
     assert.equal(await value('#homePage.loadRequest.token'), 'b-token');
     assert.equal(await value('#homePage.settings.theme'), 'grey');
-    assert.equal(await value('#authController.authenticatedSession.accountKey'), keyFor(fixture.url('b'), 'u0'));
+    assert.equal(await sessionField(environment, 'accountKey'), keyFor(fixture.url('b'), 'u0'));
     await openSwitcher();
     assert.equal(await value('#shelvesGroup.0.rowContent.0.raw.Id'), 'b-library');
     assert.equal(await value('#overlayHost.0.#verticalAccounts.content.0.description'), fixture.url('b'));

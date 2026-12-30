@@ -117,11 +117,16 @@ Geometry updates preserve list content and focused account identity. Only the
 active list is built; forget confirmation has its own preview. Cancelling
 confirmation restores the existing list without rebuilding it.
 AuthController owns authentication, token expiry and committing active accounts.
+[AuthSession](auth-session.md) owns the runtime snapshot and generation.
 
 Selecting an account starts blocking progress and authorizes against that
 account's saved server. Duplicate startup selections are ignored while busy.
-Only successful authorization commits the active account. MainScene then removes
-the startup page and uses the existing session path to load settings, identity,
+Only successful authorization commits the active account. When Login reselects
+the active account and its current token is rejected, both the stored token
+and [runtime session](auth-session.md) are cleared. Rejecting a different
+account leaves the outgoing session intact.
+
+After successful authorization, MainScene removes the startup page and uses the existing session path to load settings, identity,
 permissions and Home data. Cross-server switches use existing dynamic-page,
 playback and theme-audio cleanup; Home resets its session-bound refresh state
 when it receives the new load request.

@@ -1,3 +1,4 @@
+import { sessionField } from './authentication.mjs';
 import assert from 'node:assert/strict';
 import { authorizationHeader } from './jellyfin-auth.mjs';
 import { waitFor } from './lifecycle.mjs';
@@ -30,9 +31,9 @@ export async function page(environment, type) {
 
 export async function getItem(environment, id, type) {
   const session = {
-    server: await value(environment, '#authController.authenticatedSession.server'),
-    userId: await value(environment, '#authController.authenticatedSession.userId'),
-    token: await value(environment, '#authController.authenticatedSession.token')
+    server: await sessionField(environment, 'server'),
+    userId: await sessionField(environment, 'userId'),
+    token: await sessionField(environment, 'token')
   };
   const server = (session.server.includes('://') ? session.server : `http://${session.server}`).replace(/\/$/, '');
   const url = new URL(`${server}/Users/${encodeURIComponent(session.userId)}/Items/${encodeURIComponent(id)}`);
