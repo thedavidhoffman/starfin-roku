@@ -1,3 +1,5 @@
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/playback/PlaybackReturn.bs"
 import "pkg:/source/Format.bs"
 import "pkg:/source/library-browse/LibraryBrowse.bs"
 '-------------------------------------------------------------------------------
@@ -18,6 +20,7 @@ sub collectionsHandleHomeCollectionsSelected()
 
     resetDynamicPages()
     m.collectionsPage = page
+    collectionsSyncAvailability(m.starbaseController.capabilities.modules.enhancedCollections)
     authAppendDynamicPage(page)
     hideHome()
     m.header.visible = true
@@ -50,12 +53,79 @@ sub collectionsHandleCollectionSelected()
     if selection.itemId = invalid or selection.itemId = "" then return
 
     if m.collectionsPage <> invalid then m.collectionsPage.callFunc("deactivate")
+    if selection.design <> invalid then
+        page = CreateObject("roSGNode", "EnhancedCollection")
+        if page.callFunc("present", selection.design, m.session.server, m.session.token) then
+            m.enhancedCollectionPage = page
+            page.observeField("closeRequested", "collectionsHandleDesignClosed")
+            page.observeField("selectedTitle", "collectionsHandleTitleSelected")
+            m.collectionsPage.visible = false
+            authAppendDynamicPage(page)
+            collectionsRestoreDesign()
+            return
+        end if
+    end if
     videoLibraryShow({
         libraryId: selection.itemId
         collectionType: LibraryBrowse.Mode.Collection
         title: Format.FirstNonEmpty([selection.item.Name], "Collection")
         item: selection.item
     }, true)
+end sub
+
+'-------------------------------------------------------------------------------
+' collectionsSyncAvailability
+'-------------------------------------------------------------------------------
+sub collectionsSyncAvailability(enhancedCollections as object)
+    m.collectionsPage.enhancedAvailable = enhancedCollections.hasContent
+end sub
+
+'-------------------------------------------------------------------------------
+' collectionsRestoreDesign
+'-------------------------------------------------------------------------------
+sub collectionsRestoreDesign()
+    m.header.visible = false
+    m.enhancedCollectionPage.visible = true
+    m.enhancedCollectionPage.callFunc("activate")
+end sub
+
+'-------------------------------------------------------------------------------
+' collectionsHandleDesignClosed
+'-------------------------------------------------------------------------------
+sub collectionsHandleDesignClosed()
+    page = m.enhancedCollectionPage
+    if page = invalid then return
+    page.callFunc("deactivate")
+    m.dynamicPageHost.removeChild(page)
+    m.enhancedCollectionPage = invalid
+    m.header.visible = true
+    m.collectionsPage.visible = true
+    m.collectionsPage.callFunc("activate")
+end sub
+
+'-------------------------------------------------------------------------------
+' collectionsHandleTitleSelected
+'-------------------------------------------------------------------------------
+sub collectionsHandleTitleSelected()
+    page = m.enhancedCollectionPage
+    if page = invalid then return
+    selection = page.selectedTitle
+    item = selection.item
+    if item.Type = MediaItem.Type.MusicVideo then
+        playerShow(selection, page, PlaybackReturn.Behavior.Page)
+        return
+    end if
+    page.callFunc("deactivate")
+    page.visible = false
+    if item.Type = MediaItem.Type.Series then
+        tvShowShow(selection, false)
+    else if item.Type = MediaItem.Type.Season then
+        tvSeasonShow({ seasonId: item.Id, season: item, seriesId: item.SeriesId, series: buildParentSeriesIdentity(item), seriesMetadataPending: true })
+    else if item.Type = MediaItem.Type.Episode then
+        tvEpisodeShow({ loadRequest: buildHomeEpisodeLoadRequest(selection) })
+    else
+        movieShow(selection, false)
+    end if
 end sub
 
 '-------------------------------------------------------------------------------

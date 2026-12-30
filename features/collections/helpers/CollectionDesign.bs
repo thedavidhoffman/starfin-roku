@@ -1,0 +1,94 @@
+import "pkg:/source/Array.bs"
+import "pkg:/source/MediaItem.bs"
+import "pkg:/source/Url.bs"
+
+namespace CollectionDesign
+
+    enum Block
+        Heading1 = "heading1"
+        Heading2 = "heading2"
+        Heading3 = "heading3"
+        Text = "text"
+        Image = "image"
+        Columns = "columns"
+        Grid = "media-grid"
+    end enum
+
+    enum Style
+        Card = "card"
+        Plain = "plain"
+    end enum
+
+    enum Alignment
+        Left = "left"
+        Center = "center"
+        Right = "right"
+    end enum
+
+    enum Layout
+        Equal = "1:1"
+        NarrowLeft = "1:2"
+        WideLeft = "2:1"
+    end enum
+
+    enum Artwork
+        Poster = "Poster"
+        Thumbnail = "Thumbnail"
+    end enum
+
+    '---------------------------------------------------------------------------
+    ' CollectionDesign.GuidKey
+    '---------------------------------------------------------------------------
+    function GuidKey(itemId as dynamic) as string
+        if type(itemId) <> "String" and type(itemId) <> "roString" then return ""
+        if Len(itemId) <> 32 and Len(itemId) <> 36 then return ""
+        if Len(itemId) = 36 and not CreateObject("roRegex", "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$", "i").IsMatch(itemId) then return ""
+        compact = LCase(itemId.Replace("-", ""))
+        if not CreateObject("roRegex", "^[a-f0-9]{32}$", "").IsMatch(compact) then return ""
+        return compact
+    end function
+
+    '---------------------------------------------------------------------------
+    ' CollectionDesign.Index
+    '---------------------------------------------------------------------------
+    function Index(entries as dynamic) as object
+        ids = {}
+        if not Arrays.IsArray(entries) then return ids
+        for each entry in entries
+            if not Arrays.IsAssocArray(entry) then continue for
+            compact = GuidKey(entry.id)
+            if compact <> "" then ids[compact] = entry.id
+        end for
+        return ids
+    end function
+
+    '---------------------------------------------------------------------------
+    ' CollectionDesign.ImageUrl
+    '---------------------------------------------------------------------------
+    function ImageUrl(templateUrl as string, relativePath as dynamic) as string
+        if type(relativePath) <> "String" and type(relativePath) <> "roString" then return ""
+        ' Only a single filename below this design may receive the user's credentials.
+        if not CreateObject("roRegex", "^images/[^/\\?#]+\.(png|jpg|webp)$", "i").IsMatch(relativePath) then return ""
+        return templateUrl + "/images/" + Encode.Url(Mid(relativePath, 8))
+    end function
+
+    '---------------------------------------------------------------------------
+    ' CollectionDesign.ResolveTitles
+    '---------------------------------------------------------------------------
+    function ResolveTitles(titles as dynamic, members as object) as object
+        available = []
+        if not Arrays.IsArray(titles) then return available
+        for each entry in titles
+            if not Arrays.IsAssocArray(entry) then continue for
+            item = members[GuidKey(entry.itemId)]
+            if item = invalid then continue for
+            if item.Type = MediaItem.Type.Movie or item.Type = MediaItem.Type.Video or item.Type = MediaItem.Type.Series or item.Type = MediaItem.Type.Episode or item.Type = MediaItem.Type.MusicVideo then
+                available.Push(item)
+            else if item.Type = MediaItem.Type.Season and Strings.ToString(item.SeriesId) <> "" then
+                available.Push(item)
+            end if
+        end for
+        return available
+    end function
+
+end namespace

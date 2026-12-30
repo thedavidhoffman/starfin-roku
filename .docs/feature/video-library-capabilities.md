@@ -102,7 +102,9 @@ cards display `Collection` as their secondary metadata label and open through
 the same collection-content surface described above. Closing that surface
 restores the originating library instance, including its loaded content, browse
 state, scroll position, and focused card. Collections opened from the dedicated
-Collections browser continue to return to that browser.
+Collections browser return to that browser. When a picker card has a saved
+[Enhanced Collections](enhanced-collections.md) design, the full-page design
+opens in place of VideoLibrary.
 
 Movie detail Previous/Next browsing follows playable movie neighbors rather
 than raw grid adjacency. Grouped collection cards are skipped, and paging

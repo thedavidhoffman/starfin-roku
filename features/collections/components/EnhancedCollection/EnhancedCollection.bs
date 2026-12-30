@@ -1,0 +1,222 @@
+import "pkg:/source/api/AuthToken.bs"
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/appearance/ResolutionProfile.bs"
+import "pkg:/components/pages/EnhancedCollection/Rendering.bs"
+import "pkg:/source/collections/CollectionDesign.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/ui/Remote.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    initReferences()
+    m.view = { offset: 0, limit: 0, height: 972, selected: -1, targets: [], images: [], active: false }
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
+    m.document = m.top.findNode("document")
+    m.sections = m.top.findNode("sections")
+    m.ring = m.top.findNode("titleFocus")
+    m.ring.uri = "pkg:/images/artwork/tile-focus-" + ResolutionProfile.GetName() + ".9.png"
+    m.thumb = m.top.findNode("scrollThumb")
+end sub
+
+'-------------------------------------------------------------------------------
+' present
+'-------------------------------------------------------------------------------
+function present(design as object, server as string, token as string) as boolean
+    try
+        m.media = {
+            server: server
+            token: token
+            statusTask: invalid
+            headers: JellyfinAuth.BuildTokenHeaders(token)
+            templateUrl: design.templateUrl
+            members: design.members
+            thumbnail: design.artworkView = CollectionDesign.Artwork.Thumbnail
+        }
+        banner = m.top.findNode("pinnedBanner")
+        bannerUrl = CollectionDesign.ImageUrl(design.templateUrl, design.pinnedBanner)
+        banner.visible = bannerUrl <> ""
+        if banner.visible then
+            agent = CreateObject("roHttpAgent")
+            agent.SetCertificatesFile("common:/certs/ca-bundle.crt")
+            agent.SetHeaders(m.media.headers)
+            banner.setHttpAgent(agent)
+            banner.uri = bannerUrl
+        end if
+        flush = design.openingSpacing = "none"
+        m.view.top = flush ? 0 : 54
+        if banner.visible then m.view.top += 240
+        m.view.height = 1080 - m.view.top
+        if not flush then m.view.height -= 54
+        viewport = m.top.findNode("collectionViewport")
+        viewport.translation = [0, m.view.top]
+        viewport.clippingRect = [0, 0, 1920, m.view.height]
+        startY = flush ? 0 : 12
+        bottom = startY
+        for each section in design.sections
+            if not Arrays.IsAssocArray(section) then continue for
+            card = section["section-style"] = CollectionDesign.Style.Card
+            inset = card ? 32 : 0
+            group = m.sections.createChild("Group")
+            group.translation = [96, bottom]
+            if card then surface = createSurface(group, 1728)
+            height = stackBlocks(group, section.items, inset, inset, 1728 - inset * 2, true)
+            if height = 0 then
+                m.sections.removeChild(group)
+                continue for
+            end if
+            if card then surface.height = height + inset * 2
+            bottom += height + inset * 2 + 36
+        end for
+        m.media.members = invalid
+        if bottom = startY then return false
+        m.view.limit = bottom - 24 - m.view.height
+        if m.view.limit < 0 then m.view.limit = 0
+        for index = 0 to m.view.targets.Count() - 1
+            if m.view.selected < 0 or m.view.targets[index].y < m.view.targets[m.view.selected].y then m.view.selected = index
+        end for
+        m.thumb.visible = m.view.limit > 0
+        m.thumb.height = m.view.height * m.view.height / (m.view.height + m.view.limit)
+        if m.thumb.height < 36 then m.thumb.height = 36
+        return true
+    catch error
+        return false
+    end try
+end function
+
+'-------------------------------------------------------------------------------
+' activate
+'-------------------------------------------------------------------------------
+sub activate()
+    m.view.active = true
+    m.top.setFocus(true)
+    updateViewport()
+end sub
+
+'-------------------------------------------------------------------------------
+' deactivate
+'-------------------------------------------------------------------------------
+sub deactivate()
+    m.view.active = false
+    if m.media <> invalid then releaseImageStatusTask()
+end sub
+
+'-------------------------------------------------------------------------------
+' updateViewport
+'-------------------------------------------------------------------------------
+sub updateViewport()
+    m.document.translation = [0, -m.view.offset]
+    if m.view.limit > 0 then m.thumb.translation = [1854, m.view.top + (m.view.height - m.thumb.height) * m.view.offset / m.view.limit]
+    ' Keep only the viewport and a short prefetch margin in texture memory.
+    for each image in m.view.images
+        near = image.bottom >= m.view.offset - 300 and image.y <= m.view.offset + m.view.height + 300
+        if near and image.node.uri = "" and not image.failed then
+            image.node.uri = image.uri
+        else if not near and image.node.uri <> "" and not image.failed then
+            image.node.uri = ""
+        end if
+    end for
+    m.ring.visible = false
+    if m.view.selected < 0 then return
+    target = m.view.targets[m.view.selected]
+    if target.y < m.view.offset or target.bottom > m.view.offset + m.view.height then return
+    m.ring.translation = [target.x - 7, target.y - 7]
+    m.ring.width = target.width + 14
+    m.ring.height = target.bottom - target.y + 14
+    m.ring.visible = true
+end sub
+
+'-------------------------------------------------------------------------------
+' onKeyEvent
+'-------------------------------------------------------------------------------
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press or not m.view.active then return false
+    if key = Remote.Key.Back then
+        m.top.closeRequested = true
+    else if key = Remote.Key.OK or key = Remote.Key.Select then
+        if m.ring.visible then
+            item = m.view.targets[m.view.selected].item
+            m.top.selectedTitle = { itemId: item.Id, item: item }
+        end if
+    else if key = Remote.Key.Up or key = Remote.Key.Down or key = Remote.Key.Left or key = Remote.Key.Right then
+        moveFocus(key)
+    else
+        return false
+    end if
+    return true
+end function
+
+'-------------------------------------------------------------------------------
+' moveFocus
+'-------------------------------------------------------------------------------
+sub moveFocus(key as string)
+    vertical = key = Remote.Key.Up or key = Remote.Key.Down
+    direction = (key = Remote.Key.Up or key = Remote.Key.Left) ? -1 : 1
+    nextIndex = -1
+    if m.view.selected >= 0 then
+        current = m.view.targets[m.view.selected]
+        if m.ring.visible then
+            nextIndex = findNeighbor(current, vertical, direction)
+        else if vertical then
+            if (direction > 0 and current.bottom > m.view.offset + m.view.height) or (direction < 0 and current.y < m.view.offset) then
+                nextIndex = m.view.selected
+            else
+                nextIndex = findNeighbor(current, true, direction)
+            end if
+        end if
+    end if
+
+    destination = m.view.offset + direction * 420
+    if nextIndex >= 0 then
+        target = m.view.targets[nextIndex]
+        destination = m.view.offset
+        if target.y < destination + 10 then destination = target.y - 10
+        if target.bottom > destination + m.view.height - 10 then destination = target.bottom + 10 - m.view.height
+        ' Page through intervening prose instead of jumping over it to a distant grid.
+        if vertical and Abs(destination - m.view.offset) > 420 then
+            destination = m.view.offset + direction * 420
+            if target.y >= destination and target.bottom <= destination + m.view.height then m.view.selected = nextIndex
+        else
+            m.view.selected = nextIndex
+        end if
+    else if not vertical then
+        return
+    end if
+    if destination < 0 then destination = 0
+    if destination > m.view.limit then destination = m.view.limit
+    m.view.offset = destination
+    updateViewport()
+end sub
+
+'-------------------------------------------------------------------------------
+' findNeighbor
+'-------------------------------------------------------------------------------
+function findNeighbor(current as object, vertical as boolean, direction as integer) as integer
+    best = -1
+    bestDistance = 0
+    for index = 0 to m.view.targets.Count() - 1
+        other = m.view.targets[index]
+        dx = other.x + other.width / 2 - current.x - current.width / 2
+        dy = other.y - current.y
+        if vertical then
+            if direction * dy <= 0 then continue for
+            distance = Abs(dy) * 2048 + Abs(dx)
+        else
+            if direction * dx <= 0 or dy <> 0 then continue for
+            distance = Abs(dx)
+        end if
+        if best = -1 or distance < bestDistance then
+            bestDistance = distance
+            best = index
+        end if
+    end for
+    return best
+end function

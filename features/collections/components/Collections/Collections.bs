@@ -1,3 +1,4 @@
+import "pkg:/components/pages/Collections/Templates.bs"
 import "pkg:/source/media-presentation/MediaCardContent.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/ui/Remote.bs"
@@ -27,12 +28,38 @@ import "pkg:/source/media-presentation/VideoCardPresentation.bs"
 '-------------------------------------------------------------------------------
 sub init()
     m.log = new Logger("Collections", m.global.logService)
+    initReferences()
+    m.templates = { ids: {}, fetched: false, task: invalid, pending: invalid }
+    initPageState()
+    initHandlers()
+    if m.top.settings <> invalid then onSettingsChanged()
+    onLoadRequestChanged()
+end sub
+
+'-------------------------------------------------------------------------------
+' initReferences
+'-------------------------------------------------------------------------------
+sub initReferences()
     m.titleLabel = m.top.findNode("titleLabel")
     m.collectionsGrid = m.top.findNode("collectionsGrid")
     m.collectionsTask = m.top.findNode("collectionsTask")
+end sub
 
+'-------------------------------------------------------------------------------
+' initHandlers
+'-------------------------------------------------------------------------------
+sub initHandlers()
     m.collectionsTask.observeField("response", "onCollectionsResponse")
     m.collectionsGrid.observeField("itemSelected", "onCollectionSelected")
+    m.top.observeField("loadRequest", "onLoadRequestChanged")
+    m.top.observeField("settings", "onSettingsChanged")
+    m.top.observeField("enhancedAvailable", "loadTemplateIndex")
+end sub
+
+'-------------------------------------------------------------------------------
+' initPageState
+'-------------------------------------------------------------------------------
+sub initPageState()
     m.pageState = {
         request: invalid
         collections: []
@@ -49,9 +76,11 @@ end sub
 ' onSettingsChanged
 '-------------------------------------------------------------------------------
 sub onSettingsChanged()
+    focusedIndex = m.collectionsGrid.itemFocused
     m.pageState.imageAspect = getCollectionImageAspect()
     applyGridLayout(m.pageState.imageAspect)
     renderCollections(m.pageState.collections)
+    if focusedIndex > 0 and focusedIndex < m.pageState.collections.Count() then m.collectionsGrid.jumpToItem = focusedIndex
 end sub
 
 '-------------------------------------------------------------------------------
@@ -61,7 +90,11 @@ sub onLoadRequestChanged()
     request = m.top.loadRequest
     if request = invalid then return
 
+    cancelTemplateRequest()
+    m.templates.ids = {}
+    m.templates.fetched = false
     m.pageState.request = request
+    loadTemplateIndex()
     AsyncLifecycle.Begin(m.pageState.lifecycle, request.libraryId)
     m.pageState.navigationStack = []
     m.pageState.pendingDrilldown = invalid
@@ -110,6 +143,8 @@ end sub
 ' onCollectionSelected
 '-------------------------------------------------------------------------------
 sub onCollectionSelected()
+    if m.pageState.request = invalid then return
+    if m.templates.pending <> invalid or m.pageState.pendingDrilldown <> invalid then return
     selected = m.collectionsGrid.itemSelected
     if selected = invalid then return
     if m.collectionsGrid.content = invalid then return
@@ -121,7 +156,18 @@ sub onCollectionSelected()
     itemId = Format.FirstNonEmpty([item.Id], "")
     if itemId = "" then return
 
-    loadChildCollections(itemId, item)
+    if hasTopTag(item) then
+        loadChildCollections(itemId, item)
+        return
+    end if
+
+    m.templates.pending = { itemId: itemId, item: item }
+    if m.templates.task <> invalid then
+        m.top.setFocus(true)
+        Spinner.Show(0)
+        return
+    end if
+    openPendingCollection()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -242,6 +288,8 @@ end sub
 sub renderCollections(collections as object)
     content = CreateObject("roSGNode", "ContentNode")
     imageAspect = m.pageState.imageAspect
+    headers = invalid
+    if m.pageState.request <> invalid then headers = JellyfinAuth.BuildTokenHeaders(m.pageState.request.token)
 
     for each item in collections
         if Arrays.IsAssocArray(item) = false then continue for
@@ -249,6 +297,7 @@ sub renderCollections(collections as object)
         child = content.createChild("ContentNode")
         child.HDPosterUrl = getItemImageUrl(item, imageAspect)
         child.AddFields(MediaCardContent.Build(item, false, imageAspect = VideoCardPresentation.Type.Detailed))
+        if headers <> invalid and child.HDPosterUrl <> "" then child.AddFields({ imageHeaders: headers })
         child.AddFields({
             imageAspect: imageAspect
             cardLayout: VideoCardGridLayout.GetSpec(imageAspect, "cards", m.pageState.layoutColumns)
@@ -266,6 +315,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub activate()
     AsyncLifecycle.BeginFromField(m.pageState.lifecycle, m.pageState.request, "libraryId")
+    loadTemplateIndex()
     m.top.setFocus(true)
     focusCollectionsIfActive()
 end sub
@@ -274,6 +324,7 @@ end sub
 ' deactivate
 '-------------------------------------------------------------------------------
 sub deactivate()
+    cancelTemplateRequest()
     AsyncLifecycle.Deactivate(m.pageState.lifecycle)
     m.pageState.pendingDrilldown = invalid
     m.collectionsTask.control = TaskControl.Command.Stop
@@ -432,6 +483,18 @@ end function
 '-------------------------------------------------------------------------------
 function onKeyEvent(key as string, press as boolean) as boolean
     if press = false then return false
+    if m.templates.pending <> invalid then
+        if key = Remote.Key.Back then
+            if m.templates.task.request.templateId = invalid then
+                m.templates.pending = invalid
+                Spinner.Hide()
+            else
+                cancelTemplateRequest()
+            end if
+            focusCollectionsIfActive()
+        end if
+        return true
+    end if
 
     if key = Remote.Key.Up and isCollectionsGridAtFirstRow() then
         m.top.focusExitUp = true

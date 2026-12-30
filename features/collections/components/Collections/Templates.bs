@@ -1,0 +1,92 @@
+import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/AuthToken.bs"
+import "pkg:/source/collections/CollectionDesign.bs"
+
+'-------------------------------------------------------------------------------
+' loadTemplateIndex
+'-------------------------------------------------------------------------------
+sub loadTemplateIndex()
+    if not m.top.enhancedAvailable or m.templates.fetched or m.pageState.request = invalid then return
+    if not m.top.visible then return
+    m.templates.fetched = true
+    startTemplateRequest(invalid)
+end sub
+
+'-------------------------------------------------------------------------------
+' startTemplateRequest
+'-------------------------------------------------------------------------------
+sub startTemplateRequest(templateId as dynamic)
+    session = m.pageState.request
+    request = { server: session.server, token: session.token, userId: session.userId }
+    if templateId <> invalid then
+        request.templateId = templateId
+        request.collectionId = m.templates.pending.itemId
+    end if
+    task = m.top.createChild("EnhancedCollectionTask")
+    m.templates.task = task
+    task.request = request
+    task.observeField("response", "onTemplateResponse")
+    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' openPendingCollection
+'-------------------------------------------------------------------------------
+sub openPendingCollection()
+    pending = m.templates.pending
+    templateId = m.templates.ids[CollectionDesign.GuidKey(pending.itemId)]
+    if templateId <> invalid and m.top.enhancedAvailable then
+        m.top.setFocus(true)
+        Spinner.Show(0)
+        AppMessage.Dismiss()
+        startTemplateRequest(templateId)
+    else
+        m.templates.pending = invalid
+        loadChildCollections(pending.itemId, pending.item)
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' cancelTemplateRequest
+'-------------------------------------------------------------------------------
+sub cancelTemplateRequest()
+    task = m.templates.task
+    if task <> invalid then
+        if task.request.templateId = invalid then m.templates.fetched = false
+        task.unobserveField("response")
+        task.control = TaskControl.Command.Stop
+        m.top.removeChild(task)
+        m.templates.task = invalid
+    end if
+    if m.templates.pending <> invalid then Spinner.Hide()
+    m.templates.pending = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' onTemplateResponse
+'-------------------------------------------------------------------------------
+sub onTemplateResponse(event as object)
+    task = m.templates.task
+    if task = invalid then return
+    if not task.isSameNode(event.getRoSGNode()) then return
+    request = task.request
+    pending = m.templates.pending
+    response = event.getData()
+    cancelTemplateRequest()
+    if response.authExpired = true then
+        AuthToken.PublishRejection(request.token)
+        return
+    end if
+    if request.templateId = invalid then
+        m.templates.fetched = true
+        if response.ok then m.templates.ids = response.ids
+        if pending <> invalid then
+            focusCollectionsIfActive()
+            m.templates.pending = pending
+            openPendingCollection()
+        end if
+    else if pending <> invalid then
+        if response.ok then pending.design = response.design
+        m.top.selectedCollection = pending
+    end if
+end sub

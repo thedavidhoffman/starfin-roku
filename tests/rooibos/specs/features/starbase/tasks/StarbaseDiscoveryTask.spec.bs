@@ -1,0 +1,240 @@
+namespace tests
+
+    @SGNode("StarbaseDiscoveryTask")
+    @suite("Starbase discovery task")
+    class StarbaseDiscoveryTaskTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.top.request = { server: "http://server/jellyfin/", token: "test-token", userId: "user", requestId: 7 }
+            getGlobalAa().starbaseDiscoveryReply = invalid
+            getGlobalAa().starbaseDiscoveryThrow = false
+            getGlobalAa().starbaseDiscoveryTimeoutMs = 0
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                getGlobalAa().starbaseDiscoveryUrl = requestUrl
+                getGlobalAa().starbaseDiscoveryHeaders = headers
+                getGlobalAa().starbaseDiscoveryTimeoutMs = timeoutMs
+                if getGlobalAa().starbaseDiscoveryThrow then throw "Simulated discovery failure"
+                return getGlobalAa().starbaseDiscoveryReply
+            end function)
+        end function
+
+        protected override function afterEach()
+            getGlobalAa().Delete("starbaseDiscoveryReply")
+            getGlobalAa().Delete("starbaseDiscoveryThrow")
+            getGlobalAa().Delete("starbaseDiscoveryTimeoutMs")
+            getGlobalAa().Delete("starbaseDiscoveryUrl")
+            getGlobalAa().Delete("starbaseDiscoveryHeaders")
+        end function
+
+        @describe("isolated request outcomes")
+
+        @it("requests authenticated Starbase discovery beneath the server base with a three-second timeout")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 404 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(getGlobalAa().starbaseDiscoveryTimeoutMs, 3000)
+            m.assertEqual(getGlobalAa().starbaseDiscoveryUrl, "http://server/jellyfin/Starbase/Info")
+            m.assertTrue(Instr(1, getGlobalAa().starbaseDiscoveryHeaders.Authorization, "test-token") > 0)
+        end function
+
+        @it("treats a missing plugin as absent")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 404 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.status, 404)
+            m.assertFalse(m.top.response.capabilities.installed)
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+        @it("keeps Starbase unavailable after a timeout")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 0, failureKind: "timeout" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.capabilities.installed)
+            m.assertEqual(m.top.response.failureKind, "timeout")
+        end function
+
+        @it("keeps Starbase unavailable after a network failure")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 0, failureKind: "connectionFailed" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.capabilities.installed)
+        end function
+
+        @it("keeps Starbase unavailable after a server error")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 503 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.capabilities.installed)
+        end function
+
+        @it("handles a malformed successful response")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: true, status: 200, data: { version: [] } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.capabilities.installed)
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+        @it("handles a non-object request result")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = "unexpected"
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.capabilities.installed)
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+        @it("rejects a successful response with a non-object payload")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: true, status: 200, data: [] }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertFalse(m.top.response.capabilities.installed)
+        end function
+
+        @it("rejects a blank plugin version")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: true, status: 200, data: { version: "   " } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertFalse(m.top.response.capabilities.installed)
+        end function
+
+        @it("does not enable discovery from an unsuccessful HTTP result")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 200, data: { version: "1.0" } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertFalse(m.top.response.capabilities.installed)
+        end function
+
+        @it("returns a correlated failure after a request exception")
+        function _()
+            getGlobalAa().starbaseDiscoveryThrow = true
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.capabilities.installed)
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+        @it("preserves expired authentication")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 401, authExpired: true, errorMessage: "Expired" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.authExpired)
+            m.assertEqual(m.top.response.status, 401)
+        end function
+
+        @it("keeps Starbase unavailable on a 403 without expiring authentication")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: false, status: 403, errorMessage: "Denied" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.authExpired)
+            m.assertEqual(m.top.response.status, 403)
+            m.assertFalse(m.top.response.ok)
+            m.assertFalse(m.top.response.capabilities.installed)
+        end function
+
+        @it("recognizes a valid plugin version")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: true, status: 200, data: { version: "1.0", modules: { dvd: { hasContent: true, libraryImageTag: "tag", videoFiltersAvailable: true } } } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(m.top.response.capabilities.modules.dvd.libraryImageTag, "tag")
+            m.assertTrue(m.top.response.capabilities.modules.dvd.hasContent)
+            m.assertTrue(m.top.response.capabilities.modules.dvd.videoFiltersAvailable)
+            m.assertFalse(m.top.response.capabilities.modules.enhancedCollections.hasContent)
+        end function
+
+        @it("records saved collection templates independently of DVD content")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: true, status: 200, data: { version: "1", modules: { enhancedCollections: { hasContent: true }, dvd: { hasContent: false, videoFiltersAvailable: "true" }, futureModule: { hasContent: true } } } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.capabilities.modules.enhancedCollections.hasContent)
+            m.assertFalse(m.top.response.capabilities.modules.dvd.hasContent)
+            m.assertFalse(m.top.response.capabilities.modules.dvd.videoFiltersAvailable)
+            m.assertInvalid(m.top.response.capabilities.modules.futureModule)
+        end function
+
+        @it("publishes both modules without leaking extra fields from the server")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = {
+                ok: true
+                status: 200
+                data: { version: "2", token: "ignored", modules: {
+                    dvd: { hasContent: true }
+                    enhancedCollections: { hasContent: true, token: "ignored" }
+                } }
+            }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            capabilities = m.top.response.capabilities
+            m.assertTrue(capabilities.installed)
+            m.assertTrue(capabilities.modules.dvd.hasContent)
+            m.assertTrue(capabilities.modules.enhancedCollections.hasContent)
+            m.assertInvalid(capabilities.token)
+            m.assertInvalid(capabilities.modules.enhancedCollections.token)
+        end function
+
+        @it("discovers a plugin without optional artwork")
+        function _()
+            getGlobalAa().starbaseDiscoveryReply = { ok: true, status: 200, data: { version: " 1.0 ", modules: {} } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(m.top.response.capabilities.version, "1.0")
+            m.assertEqual(m.top.response.capabilities.modules.dvd.libraryImageTag, "")
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+    end class
+
+end namespace

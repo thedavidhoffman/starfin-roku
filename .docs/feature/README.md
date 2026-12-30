@@ -8,7 +8,10 @@ individual Starfin features.
 
 - [Overlay Routing](overlay-routing.md)
 
-- [Starbase Discovery, DVD Library, Native Playback, Timeline and Polling Performance, Menu Highlights, and Video Filters](dvd-menu-demo.md)
+- [Active Authentication Session](auth-session.md)
+- [Starbase Discovery](starbase-discovery.md)
+- [Enhanced Collections](enhanced-collections.md)
+- [DVD Library, Native Playback, Timeline and Polling Performance, Menu Highlights, and Video Filters](dvd-menu-demo.md)
 - [DVD Playback Controls: Agreed Transport Scope](dvd-playback-controls-handoff.md)
 
 - [Collection Browse Preferences](collection-browse-preferences.md)

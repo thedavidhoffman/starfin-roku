@@ -184,6 +184,128 @@ namespace tests
             m.assertEqual(m.top.findNode("collectionsGrid").translation, [24.0, 207.0])
         end function
 
+        @describe("enhanced collection discovery")
+
+        @it("leaves standard browsing available without Starbase content")
+        function _()
+            m.node.pageState.request = { server: "http://server", userId: "viewer", token: "fixture" }
+            m.top.enhancedAvailable = false
+
+            'bs:disable-next-line 1140
+            loadTemplateIndex()
+
+            m.assertInvalid(m.node.templates.task)
+            m.assertFalse(m.node.templates.fetched)
+        end function
+
+        @it("starts one index request when discovery completes after picker entry")
+        function _()
+            m.node.pageState.request = { server: "http://server/jellyfin", userId: "viewer", token: "fixture" }
+            m.top.enhancedAvailable = true
+            task = m.node.templates.task
+
+            'bs:disable-next-line 1140
+            loadTemplateIndex()
+
+            m.assertEqual(m.node.templates.task, task)
+            m.assertEqual(task.request.server, "http://server/jellyfin")
+            m.assertEqual(task.request.userId, "viewer")
+            m.assertInvalid(task.request.templateId)
+            m.top.callFunc("deactivate")
+            m.top.enhancedAvailable = false
+        end function
+
+        @it("drills into a TOP collection even when its template matches")
+        function _()
+            item = m.createCollection("aaaaaaaa222233334444555555555555", "Parent")
+            item.Tags = ["Favorites", "ToP"]
+            m.node.templates.ids[item.Id] = "AAAAAAAA-2222-3333-4444-555555555555"
+
+            request = m.selectParent(item)
+
+            m.assertEqual(request.mode, "drilldown")
+            m.assertEqual(request.libraryId, item.Id)
+            m.assertInvalid(m.node.templates.task)
+            m.assertInvalid(m.node.templates.pending)
+            m.node.templates.ids.Delete(item.Id)
+            m.top.callFunc("deactivate")
+            m.top.enhancedAvailable = false
+        end function
+
+        @it("drills into a TOP collection without waiting for the template index")
+        function _()
+            item = m.createCollection("bbbbbbbb222233334444555555555555", "Parent")
+            item.Tags = ["TOP"]
+            indexTask = m.top.createChild("EnhancedCollectionTask")
+            indexTask.request = { server: "http://server", userId: "viewer", token: "fixture" }
+            m.node.templates.task = indexTask
+
+            request = m.selectParent(item)
+
+            m.assertEqual(request.mode, "drilldown")
+            m.assertEqual(request.libraryId, item.Id)
+            m.assertEqual(m.node.templates.task, indexTask)
+            m.assertInvalid(m.node.templates.pending)
+            m.top.callFunc("deactivate")
+            m.top.enhancedAvailable = false
+        end function
+
+        @it("resumes a waiting selection with the matching index GUID")
+        function _()
+            m.ensureSpinner()
+            item = m.createCollection("aaaaaaaa222233334444555555555555", "Visible")
+            m.node.pageState.request = { server: "http://server", userId: "viewer", token: "fixture" }
+            m.node.templates.fetched = true
+            m.top.enhancedAvailable = true
+            task = m.top.createChild("EnhancedCollectionTask")
+            task.request = m.node.pageState.request
+            m.node.templates.task = task
+            task.observeField("response", "onTemplateResponse")
+            m.node.templates.pending = { itemId: item.Id, item: item }
+            ids = {}
+            ids[item.Id] = "AAAAAAAA-2222-3333-4444-555555555555"
+
+            task.response = { ok: true, ids: ids }
+
+            m.assertEqual(m.node.templates.task.request.templateId, ids[item.Id])
+            m.assertEqual(m.node.templates.task.request.collectionId, item.Id)
+            m.top.callFunc("deactivate")
+            m.top.enhancedAvailable = false
+        end function
+
+        @it("cancels a pending template read without closing the picker")
+        function _()
+            m.ensureSpinner()
+            m.top.closeRequested = false
+            m.node.templates.task = m.top.createChild("EnhancedCollectionTask")
+            m.node.templates.task.request = { templateId: "template" }
+            m.node.templates.pending = { itemId: "selected" }
+
+            'bs:disable-next-line 1140
+            handled = onKeyEvent("back", true)
+
+            m.assertTrue(handled)
+            m.assertInvalid(m.node.templates.task)
+            m.assertInvalid(m.node.templates.pending)
+            m.assertFalse(m.top.closeRequested)
+        end function
+
+        @it("falls back to the selected library card when the matched design disappears")
+        function _()
+            m.ensureSpinner()
+            item = m.createCollection("selected", "Current")
+            task = m.top.createChild("EnhancedCollectionTask")
+            task.request = { templateId: "template" }
+            m.node.templates.task = task
+            m.node.templates.pending = { itemId: item.Id, item: item }
+            task.observeField("response", "onTemplateResponse")
+
+            task.response = { ok: false, status: 404 }
+
+            m.assertEqual(m.top.selectedCollection.item, item)
+            m.assertInvalid(m.top.selectedCollection.design)
+        end function
+
         @describe("selection and drilldown")
 
         @it("emits a selected collection")
@@ -218,12 +340,7 @@ namespace tests
             collector = CreateObject("roSGNode", "LogService")
             m.node.log = new Logger("Collections", collector)
             m.node.pageState.request = { server: "http://server", token: "token", userId: "user" }
-            scene = m.top.getScene()
-            if scene.findNode("loadingSpinner") = invalid then
-                spinnerNode = CreateObject("roSGNode", "Spinner")
-                spinnerNode.id = "loadingSpinner"
-                scene.appendChild(spinnerNode)
-            end if
+            m.ensureSpinner()
             item = m.createCollection("collection-1", "Favorites")
 
             'bs:disable-next-line 1140
@@ -305,6 +422,37 @@ namespace tests
             handled = onKeyEvent("back", false)
 
             m.assertFalse(handled)
+        end function
+
+        function selectParent(item as object) as dynamic
+            m.ensureSpinner()
+            m.node.pageState.request = { server: "http://server", userId: "viewer", token: "fixture" }
+            m.node.templates.fetched = true
+            m.top.enhancedAvailable = true
+            'bs:disable-next-line 1140
+            renderCollections([item])
+            grid = m.node.collectionsGrid
+            task = m.node.collectionsTask
+            m.node.collectionsGrid = { content: grid.content, itemSelected: 0 }
+            m.node.collectionsTask = {}
+
+            'bs:disable-next-line 1140
+            onCollectionSelected()
+
+            request = m.node.collectionsTask.request
+            m.node.collectionsTask = task
+            m.node.collectionsGrid = grid
+            m.top.getScene().findNode("loadingSpinner").control = "stop"
+            return request
+        end function
+
+        function ensureSpinner()
+            scene = m.top.getScene()
+            if scene.findNode("loadingSpinner") = invalid then
+                spinnerNode = CreateObject("roSGNode", "Spinner")
+                spinnerNode.id = "loadingSpinner"
+                scene.appendChild(spinnerNode)
+            end if
         end function
 
         function setPosterSettings()

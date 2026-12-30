@@ -1,0 +1,207 @@
+namespace tests
+
+    @SGNode("EnhancedCollection")
+    @suite("Enhanced collection page")
+    class EnhancedCollectionTests extends rooibos.BaseTestSuite
+
+        @describe("authored layout")
+
+        @it("displays only authored headings and text inside one card")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            paragraph = "First" + Chr(10) + Chr(10) + "Second"
+            design = m.design([
+                { type: "heading1", text: "Title", "horizontal-align": "center" }
+                { type: "future-block", text: "Unknown" }
+                { type: "text", text: paragraph }
+            ])
+            design.sections[0]["section-style"] = "card"
+
+            m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
+
+            section = page.findNode("sections").getChild(0)
+            m.assertEqual(section.getChildCount(), 3)
+            m.assertEqual(section.getChild(0).subtype(), "Poster")
+            m.assertEqual(section.getChild(1).text, "Title")
+            m.assertEqual(section.getChild(1).horizAlign, "center")
+            m.assertEqual(section.getChild(2).text, paragraph)
+            m.assertTrue(section.getChild(2).translation[1] > section.getChild(1).translation[1])
+        end function
+
+        @it("sizes a four-column thumbnail grid inside the narrower cell")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            design = m.design([{ type: "columns", layout: "1:2", cells: [
+                { items: [m.grid(1)] }
+                { items: [{ type: "heading3", text: "Right" }] }
+            ] }])
+            design.artworkView = "Thumbnail"
+
+            m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
+
+            section = page.findNode("sections").getChild(0)
+            m.assertEqual(section.getChild(0).width, 123)
+            m.assertEqual(section.getChild(0).height, 69)
+            m.assertEqual(section.getChild(2).translation[0], 600)
+        end function
+
+        @it("keeps an image description independent of the surrounding section")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            design = m.design([{ type: "image", image: "images/portrait.jpg", text: "Portrait", "image-style": "card" }])
+
+            m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
+
+            section = page.findNode("sections").getChild(0)
+            m.assertEqual(section.getChildCount(), 2)
+            m.assertEqual(section.getChild(1).audioGuideText, "Portrait")
+            m.assertEqual(section.getChild(1).loadDisplayMode, "scaleToFit")
+        end function
+
+        @it("renders a flush full-width opening image at its authored aspect ratio")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            design = m.design([{ type: "image", image: "images/cover.jpg", edgeToEdge: true, imageAspectRatio: 16.0 / 9.0 }])
+            design.openingSpacing = "none"
+
+            m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
+            section = page.findNode("sections").getChild(0)
+            cover = section.getChild(0)
+            m.assertEqual(page.findNode("collectionViewport").translation, [0, 0])
+            m.assertEqual(section.translation[0] + cover.translation[0], 0)
+            m.assertEqual(cover.width, 1920)
+            m.assertEqual(cover.height, 1080)
+        end function
+
+        @it("reserves the pinned banner outside the scrolling viewport")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            design = m.design([{ type: "text", text: "First paragraph" }])
+            design.pinnedBanner = "images/banner.jpg"
+            design.openingSpacing = "none"
+
+            m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
+            banner = page.findNode("pinnedBanner")
+            m.assertTrue(banner.visible)
+            m.assertEqual(banner.uri, design.templateUrl + "/images/banner.jpg")
+            m.assertEqual(page.findNode("collectionViewport").translation, [0, 240])
+        end function
+
+        @it("declines a page with no usable blocks")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            design = m.design([{ type: "image" }, { type: "future" }, { type: "media-grid", titles: [] }])
+
+            m.assertFalse(page.callFunc("present", design, "http://server", "fixture"))
+        end function
+
+        @it("prefers a current thumbnail over backdrop and primary artwork")
+        function _()
+            m.node.media = { server: "https://server/jellyfin", thumbnail: true }
+            item = { Id: "movie", ImageTags: { Primary: "a", Thumb: "b" }, BackdropImageTags: ["c"] }
+
+            'bs:disable-next-line 1140
+            uri = artworkUrl(item, 320, 180)
+
+            m.assertTrue(Instr(1, uri, "/jellyfin/Items/movie/Images/Thumb?tag=b") > 0)
+        end function
+
+        @describe("remote navigation")
+
+        @it("restores the same scrolled title after a detail page closes")
+        function _()
+            m.preparePage([m.grid(6)])
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+            scroll = m.top.findNode("document").translation
+            m.assertTrue(scroll[1] < 0)
+            m.top.callFunc("deactivate")
+            m.top.callFunc("activate")
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertEqual(m.top.selectedTitle.item.Name, "Title 6")
+            m.assertEqual(m.top.findNode("document").translation, scroll)
+            m.assertTrue(m.top.findNode("titleFocus").visible)
+        end function
+
+        @it("scrolls a text-only page without creating a focus target")
+        function _()
+            m.preparePage(m.prose())
+
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            m.assertTrue(m.top.findNode("document").translation[1] < 0)
+            m.assertFalse(m.top.findNode("titleFocus").visible)
+        end function
+
+        @it("reaches the next grid across a long text section")
+        function _()
+            blocks = [m.grid(1)]
+            blocks.Append(m.prose())
+            blocks.Push(m.grid(2))
+            m.preparePage(blocks)
+
+            for stepIndex = 1 to 20
+                'bs:disable-next-line 1140
+                onKeyEvent("down", true)
+            end for
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertEqual(m.top.selectedTitle.item.Name, "Title 2")
+        end function
+
+        @it("requests the picker on Back")
+        function _()
+            m.preparePage([{ type: "heading2", text: "Introduction" }])
+
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.assertTrue(m.top.closeRequested)
+        end function
+
+        function preparePage(blocks as object)
+            m.node.sections.removeChildrenIndex(m.node.sections.getChildCount(), 0)
+            m.node.view = { offset: 0, limit: 0, height: 972, selected: -1, targets: [], images: [], active: false }
+            m.top.selectedTitle = invalid
+            m.top.closeRequested = false
+            m.assertTrue(m.top.callFunc("present", m.design(blocks), "http://server", "fixture"))
+            m.top.callFunc("activate")
+        end function
+
+        function design(blocks as object) as object
+            members = {}
+            for index = 1 to 6
+                itemId = "1111111111111111111111111111111" + index.ToStr()
+                members[itemId] = { Id: itemId, Name: "Title " + index.ToStr(), Type: "Movie" }
+            end for
+            return { name: "Metadata", sections: [{ name: "Section", items: blocks }], artworkView: "Poster", members: members, templateUrl: "http://server/template" }
+        end function
+
+        function grid(count as integer) as object
+            titles = []
+            for index = 1 to count
+                titles.Push({ itemId: "1111111111111111111111111111111" + index.ToStr() })
+            end for
+            return { type: "media-grid", titles: titles, columns: 4 }
+        end function
+
+        function prose() as object
+            blocks = []
+            for index = 1 to 40
+                blocks.Push({ type: "text", text: "Paragraph" })
+            end for
+            return blocks
+        end function
+
+    end class
+
+end namespace

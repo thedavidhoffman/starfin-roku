@@ -21,16 +21,12 @@ and caption lines; horizontal spacing and card geometry follow the shared layout
 
 ## Plugin discovery and artwork
 
-After login or saved-session restoration, `DvdDiscoveryTask` requests
-`Starbase/Info` with a 3,000 ms timeout, preserving the configured server base
-path and existing `Authorization: MediaBrowser` authentication. Home does not wait
-for discovery. A successful response supplies the installed Starbase version for Settings.
-Home shows DVDs when `modules.dvd.hasContent` is true. Discovery records
-`modules.enhancedCollections.hasContent` independently, including on servers with
-only saved collection templates. Roku has no template editor. Unknown modules are ignored.
-Two empty modules still report the installed plugin version.
-The task keeps request execution and correlation separate from response
-interpretation; the interpreter maps HTTP outcomes into the discovery result.
+[Starbase discovery](starbase-discovery.md) supplies the DVD module independently
+of other plugin features. Home does not wait for discovery. MainScene builds
+the DVD card presentation from the current session and the module's artwork
+tag when `modules.dvd.hasContent` is true. Home checks the server, user and
+token against its active request. The library receives `videoFiltersAvailable`
+when the viewer opens it.
 
 `modules.dvd.libraryImageTag` is opaque. Starfin URL-encodes it into
 `Starbase/Dvd/Images/Home?tag=<encoded-tag>&width=600`. Home artwork is
@@ -39,20 +35,8 @@ usable with local placeholder artwork. No random session query, polling, or
 client ETag file cache is used. New tags are picked up on a new authenticated
 connection; the plugin owns tag changes after upload/reset/default replacement.
 
-404 means the endpoint is unavailable (including an older backend). Timeout,
-network errors, 5xx, malformed success and unexpected responses are temporary
-failures. Neither result is persisted and discovery is not retried until the next
-authenticated connection or app restart. A 15-second task watchdog treats a missing
-task response as a temporary failure without sending another request. Unexpected discovery and optional card-construction errors
-leave ordinary Home libraries available. 401 uses session-expiry handling; 403 reports access
-denied without expiring an otherwise working session. Both keep the card hidden.
-
-DvdDiscovery owns task cancellation and generation/node correlation. Its response
-handler validates the current task result and releases the task before publishing
-the accepted presentation and authentication/access events. MainScene
-passes its session-scoped presentation to HomePage. Server/user/token matching
-prevents stale availability or credentials from crossing sessions. Sign-out and
-login routing reset discovery. Returning from playback does not rediscover or
+Discovery and optional card-construction failures leave ordinary Home libraries
+available. Returning from playback does not rediscover or
 rebuild the retained DVD browser; it refreshes only per-disc user data for saved
 resume availability.
 

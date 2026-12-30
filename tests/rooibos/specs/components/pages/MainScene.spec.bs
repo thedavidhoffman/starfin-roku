@@ -1,3 +1,4 @@
+import "pkg:/source/starbase/Starbase.bs"
 import "pkg:/source/EventBus.bs"
 import "pkg:/source/Char.bs"
 
@@ -128,11 +129,87 @@ namespace tests
             resetDynamicPages()
         end function
 
+        @describe("Starbase capability routing")
+
+        @it("enables an already open picker independently of the DVD library")
+        function _()
+            picker = CreateObject("roSGNode", "Collections")
+            m.node.dynamicPageHost.appendChild(picker)
+            m.node.collectionsPage = picker
+
+            m.node.starbaseController.capabilities = m.starbaseCapabilities(false, true)
+
+            m.assertTrue(picker.enhancedAvailable)
+            m.assertFalse(m.node.homePage.dvdPresentation.available)
+        end function
+
+        @it("projects the current session and artwork tag only into the DVD Home presentation")
+        function _()
+            m.node.starbaseController.capabilities = m.starbaseCapabilities(true, false)
+
+            presentation = m.node.homePage.dvdPresentation
+            m.assertTrue(presentation.available)
+            m.assertEqual(presentation.libraryImageTag, "artwork")
+            m.assertEqual(presentation.server, m.node.session.server)
+            m.assertEqual(presentation.userId, m.node.session.userId)
+            m.assertEqual(presentation.token, m.node.session.token)
+            m.assertInvalid(presentation.modules)
+        end function
+
+        @it("clears both consumers on session reset")
+        function _()
+            picker = CreateObject("roSGNode", "Collections")
+            m.node.dynamicPageHost.appendChild(picker)
+            m.node.collectionsPage = picker
+            m.node.starbaseController.capabilities = m.starbaseCapabilities(true, true)
+
+            m.node.starbaseController.callFunc("reset")
+
+            m.assertFalse(picker.enhancedAvailable)
+            m.assertFalse(m.node.homePage.dvdPresentation.available)
+            m.assertInvalid(m.node.homePage.dvdPresentation.token)
+        end function
+
+        @it("routes a current discovery rejection to the active account")
+        function _()
+            m.node.authController = { expireActiveSessionRequested: invalid }
+
+            m.node.starbaseController.authenticationRequired = {
+                sessionGeneration: m.node.sessionGeneration
+                response: { authExpired: true, status: 401 }
+            }
+
+            m.assertEqual(m.node.authController.expireActiveSessionRequested.accountKey, "account-1")
+        end function
+
+        @it("ignores discovery authentication expiry from a previous session")
+        function _()
+            m.node.authController = { expireActiveSessionRequested: invalid }
+
+            m.node.starbaseController.authenticationRequired = {
+                sessionGeneration: m.node.sessionGeneration - 1
+                response: { authExpired: true, status: 401 }
+            }
+
+            m.assertInvalid(m.node.authController.expireActiveSessionRequested)
+        end function
+
+        function starbaseCapabilities(dvdAvailable as boolean, collectionsAvailable as boolean) as object
+            capabilities = Starbase.EmptyCapabilities()
+            capabilities.installed = true
+            capabilities.version = "2.1"
+            capabilities.modules.dvd.hasContent = dvdAvailable
+            capabilities.modules.dvd.libraryImageTag = "artwork"
+            capabilities.modules.dvd.videoFiltersAvailable = true
+            capabilities.modules.enhancedCollections.hasContent = collectionsAvailable
+            return capabilities
+        end function
+
         @describe("Home media navigation")
 
         @it("does not open the DVD browser when discovery is unavailable")
         function _()
-            m.node.dvdDiscovery.presentation = { available: false }
+            m.node.starbaseController.capabilities = Starbase.EmptyCapabilities()
 
             'bs:disable-next-line 1140
             dvdHandleHomeSelected()
@@ -143,7 +220,7 @@ namespace tests
         @it("opens the DVD browser with the existing session and visible shell")
         function _()
             m.node.homePage.visible = true
-            m.node.dvdDiscovery.presentation = { available: true }
+            m.node.starbaseController.capabilities = m.starbaseCapabilities(true, false)
 
             'bs:disable-next-line 1140
             dvdHandleHomeSelected()
@@ -152,6 +229,7 @@ namespace tests
             m.assertInvalid(m.node.dvdPlayerPage)
             m.assertEqual(m.node.dvdLibraryPage.loadRequest.server, "http://server")
             m.assertEqual(m.node.dvdLibraryPage.loadRequest.token, "token")
+            m.assertTrue(m.node.dvdLibraryPage.loadRequest.videoFiltersAvailable)
             m.assertTrue(m.node.header.visible)
             m.assertFalse(m.node.homePage.visible)
             'bs:disable-next-line 1140
@@ -160,7 +238,7 @@ namespace tests
 
         @it("DVD browser closure restores the Home surface")
         function _()
-            m.node.dvdDiscovery.presentation = { available: true }
+            m.node.starbaseController.capabilities = m.starbaseCapabilities(true, false)
             'bs:disable-next-line 1140
             dvdHandleHomeSelected()
             page = m.node.dvdLibraryPage
@@ -893,6 +971,71 @@ namespace tests
             m.assertEqual(m.node.dynamicPageHost.getChildCount(), 1)
         end function
 
+        @it("returns from an enhanced collection to the retained picker card")
+        function _()
+            picker = CreateObject("roSGNode", "Collections")
+            m.node.dynamicPageHost.appendChild(picker)
+            m.node.collectionsPage = picker
+            grid = picker.findNode("collectionsGrid")
+            content = CreateObject("roSGNode", "ContentNode")
+            content.createChild("ContentNode").title = "First"
+            content.createChild("ContentNode").title = "Second"
+            grid.content = content
+            grid.jumpToItem = 1
+            picker.selectedCollection = {
+                itemId: "second"
+                item: { Id: "second", Name: "Second" }
+                design: { sections: [{ items: [{ type: "heading1", text: "Header" }] }], members: {} }
+            }
+
+            'bs:disable-next-line 1140
+            collectionsHandleCollectionSelected()
+            m.assertFalse(picker.visible)
+            m.assertFalse(m.node.header.visible)
+            m.node.enhancedCollectionPage.closeRequested = true
+
+            m.assertTrue(picker.visible)
+            m.assertTrue(grid.hasFocus())
+            m.assertEqual(grid.itemFocused, 1)
+            m.assertTrue(m.node.header.visible)
+            m.assertInvalid(m.node.enhancedCollectionPage)
+        end function
+
+        @it("restores the retained enhanced page when movie details close")
+        function _()
+            page = CreateObject("roSGNode", "EnhancedCollection")
+            design = { sections: [{ items: [{ type: "text", text: "Overview" }] }], members: {} }
+            m.assertTrue(page.callFunc("present", design, "http://server", "fixture"))
+            m.node.dynamicPageHost.appendChild(page)
+            m.node.enhancedCollectionPage = page
+            page.visible = false
+
+            'bs:disable-next-line 1140
+            movieHandleCloseRequested()
+
+            m.assertTrue(page.visible)
+            m.assertTrue(page.hasFocus())
+            m.assertFalse(m.node.header.visible)
+        end function
+
+        @it("uses VideoLibrary when the saved sections are unsupported")
+        function _()
+            picker = CreateObject("roSGNode", "Collections")
+            m.node.dynamicPageHost.appendChild(picker)
+            m.node.collectionsPage = picker
+            picker.selectedCollection = {
+                itemId: "selected"
+                item: { Id: "selected", Name: "Selected" }
+                design: { sections: [{ items: [{ type: "future" }] }], members: {} }
+            }
+
+            'bs:disable-next-line 1140
+            collectionsHandleCollectionSelected()
+
+            m.assertInvalid(m.node.enhancedCollectionPage)
+            m.assertEqual(m.node.videoLibraryPage.loadRequest.libraryId, "selected")
+        end function
+
         @it("opens grouped collections in collection-content mode")
         function _()
             parentPage = CreateObject("roSGNode", "VideoLibrary")
@@ -1344,6 +1487,19 @@ namespace tests
         end function
 
         @describe("settings propagation")
+
+        @it("shows the installed Starbase version in Settings with no available content")
+        function _()
+            m.node.starbaseController.capabilities = m.starbaseCapabilities(false, false)
+            m.node.header.overlayRequested = { id: "settings", componentName: "SettingsDialog", openFunction: "openSettings", closeField: "closeRequested" }
+
+            'bs:disable-next-line 1140
+            navHandleHeaderOverlayRequested()
+
+            m.assertEqual(m.node.overlayHost.getChild(0).starbaseVersion, "2.1")
+            m.node.overlayHost.callFunc("closeOverlay", false)
+            m.node.starbaseController.callFunc("reset")
+        end function
 
         @it("routes the active session into the Settings dialog")
         function _()

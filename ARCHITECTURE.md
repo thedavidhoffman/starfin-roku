@@ -41,6 +41,15 @@ owners of their own loading and rendering lifecycles.
   `components/` for feature UI. Keep each SceneGraph component's XML and script
   together. Use `settings/` for Settings editor UI and its session adapters.
   Create a directory when the feature has code that belongs in it.
+- `features/starbase/` owns session-scoped plugin discovery. All three builds
+  map the controller to `components/controllers`, the task to `components/tasks`,
+  and shared discovery contracts to `source/starbase`. See
+  [Starbase Discovery](.docs/feature/starbase-discovery.md).
+- `features/collections/` owns the Collections picker, EnhancedCollection page,
+  their tasks, and CollectionDesign rules. All three builds map these to
+  `components/pages`, `components/tasks`, and `source/collections`. MainScene
+  routes selections and retains the picker and enhanced page across detail
+  navigation. See [Enhanced Collections](.docs/feature/enhanced-collections.md).
 - `features/live-tv/` owns the guide, player, recording and schedule tasks, On Now task,
   browse preferences, and guide rules. All three builds retain the existing package
   paths. The session-scoped RecordingFolderResolver owns recording-folder discovery
@@ -422,14 +431,15 @@ DvdPlayer also owns a cancellable blocking filter spinner from selection through
 replacement readiness; acknowledgment alone does not clear it. The dialog closes
 on selection, and failures use AppMessage. No filter preference is persisted.
 
-DVD discovery is owned by `DvdDiscovery` under the DVD feature, with an authenticated
-three-second `/Starbase/Info` request in `DvdDiscoveryTask` per authenticated
-connection, with no automatic retries. A 15-second task watchdog releases missing
-responses; optional discovery and card failures stay within
-the DVD feature. MainScene passes
-new authenticated sessions, resets discovery on logout/login routing, and routes
-the session-scoped plugin version, independent module flags and DVD artwork tag to consumers plus correlated authentication/access events. The feature owns cancellation, response correlation,
-and session-only discovery state. Its HomeEntry helper composes a local DVDs card
+StarbaseController owns one authenticated discovery attempt per connection,
+task cancellation, response correlation and the credential-free capabilities
+snapshot. MainScene starts discovery on authentication, resets it on logout
+and login routing, and forwards each module to its consumer. Settings reads
+the installed version independently of module availability. Authentication
+expiry events carry the session generation so stale failures cannot affect a
+new account. Other discovery failures are logged and silently disable Starbase.
+
+The DVD feature's HomeEntry helper composes a local DVDs card
 into My Media without adding it to server library data or Recently Added queries.
 Home owns row visibility and focus; MainScene routes selection and browser return.
 The header has no DVD entry. Discovery does not load libraries, poll, or participate

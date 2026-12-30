@@ -1,26 +1,35 @@
 namespace tests
 
-    @SGNode("DvdDiscovery")
-    @suite("DVD plugin discovery")
-    class DvdDiscoveryTests extends rooibos.BaseTestSuite
+    @SGNode("StarbaseController")
+    @suite("Starbase discovery")
+    class StarbaseControllerTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
             m.top.callFunc("reset")
-            m.node.discovery.session = { server: "http://server", token: "test-token", userId: "user" }
+            m.node.discovery.session = { server: "http://server", token: "test-token", userId: "user", sessionGeneration: 12 }
         end function
 
         protected override function afterEach()
             m.top.callFunc("reset")
         end function
 
-        function responseEvent(status as string, authExpired = false as boolean) as object
+        function responseEvent(status as integer) as object
             task = m.node.discovery.task
             if task = invalid then
-                task = m.top.createChild("DvdDiscoveryTask")
-                task.request = { server: "http://server", token: "test-token", userId: "user", requestId: m.node.discovery.generation }
+                task = m.top.createChild("StarbaseDiscoveryTask")
+                session = m.node.discovery.session
+                task.request = { server: session.server, token: session.token, userId: session.userId, requestId: m.node.discovery.generation }
                 m.node.discovery.task = task
             end if
-            return { source: task, data: { requestId: m.node.discovery.generation, discoveryStatus: status, version: "1.0", dvdHasContent: true, libraryImageTag: "tag", authExpired: authExpired }, getRoSGNode: function()
+            capabilities = {
+                installed: true
+                version: "1.0"
+                modules: {
+                    dvd: { hasContent: true, libraryImageTag: "tag", videoFiltersAvailable: false }
+                    enhancedCollections: { hasContent: false }
+                }
+            }
+            return { source: task, data: { requestId: m.node.discovery.generation, status: status, ok: status = 200, capabilities: capabilities, authExpired: status = 401 }, getRoSGNode: function()
                 return m.source
             end function, getData: function()
                 return m.data
@@ -31,13 +40,13 @@ namespace tests
 
         @it("ends discovery after a temporary failure without scheduling another attempt")
         function _()
-            event = m.responseEvent("temporaryFailure")
+            event = m.responseEvent(503)
             generation = m.node.discovery.generation
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
             m.assertInvalid(m.node.discovery.task)
             m.assertEqual(m.node.discovery.generation, generation)
             m.assertInvalid(m.top.findNode("retryTimer"))
@@ -45,81 +54,88 @@ namespace tests
 
         @it("publishes availability after successful discovery")
         function _()
-            event = m.responseEvent("available")
+            event = m.responseEvent(200)
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertTrue(m.top.presentation.available)
-            m.assertEqual(m.top.presentation.libraryImageTag, "tag")
-            m.assertEqual(m.top.presentation.server, "http://server")
-            m.assertEqual(m.top.presentation.userId, "user")
-            m.assertEqual(m.top.presentation.token, "test-token")
+            m.assertTrue(m.top.capabilities.modules.dvd.hasContent)
+            m.assertEqual(m.top.capabilities.modules.dvd.libraryImageTag, "tag")
+            m.assertInvalid(m.top.capabilities.server)
+            m.assertInvalid(m.top.capabilities.userId)
+            m.assertInvalid(m.top.capabilities.token)
             m.assertInvalid(m.node.discovery.task)
         end function
 
         @it("keeps the installed version visible when both modules are empty")
         function _()
-            event = m.responseEvent("available")
-            event.data.dvdHasContent = false
-            event.data.enhancedCollectionsHasContent = false
+            event = m.responseEvent(200)
+            event.data.capabilities.modules.dvd.hasContent = false
+            event.data.capabilities.modules.enhancedCollections.hasContent = false
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertTrue(m.top.presentation.installed)
-            m.assertEqual(m.top.presentation.version, "1.0")
-            m.assertFalse(m.top.presentation.available)
-            m.assertFalse(m.top.presentation.enhancedCollectionsHasContent)
+            m.assertTrue(m.top.capabilities.installed)
+            m.assertEqual(m.top.capabilities.version, "1.0")
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
+            m.assertFalse(m.top.capabilities.modules.enhancedCollections.hasContent)
         end function
 
         @it("does not retry an absent plugin")
         function _()
-            event = m.responseEvent("absent")
+            event = m.responseEvent(404)
 
             'bs:disable-next-line 1140
             onResponse(event)
 
             m.assertInvalid(m.node.discovery.task)
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
         end function
 
-        @it("does not retry access denied")
+        @it("disables both modules silently on HTTP 403")
         function _()
-            event = m.responseEvent("accessDenied")
+            event = m.responseEvent(403)
+            m.top.capabilities = event.data.capabilities
+            previousAuthentication = m.top.authenticationRequired
 
             'bs:disable-next-line 1140
             onResponse(event)
 
             m.assertInvalid(m.node.discovery.task)
-            m.assertNotInvalid(m.top.accessDenied)
+            m.assertFalse(m.top.capabilities.installed)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
+            m.assertFalse(m.top.capabilities.modules.enhancedCollections.hasContent)
+            m.assertEqual(m.top.authenticationRequired, previousAuthentication)
         end function
 
         @it("does not retry expired authentication")
         function _()
-            event = m.responseEvent("temporaryFailure", true)
+            event = m.responseEvent(401)
 
             'bs:disable-next-line 1140
             onResponse(event)
 
             m.assertInvalid(m.node.discovery.task)
             m.assertTrue(m.top.authenticationRequired.response.authExpired)
+            m.assertEqual(m.top.authenticationRequired.sessionGeneration, 12)
+            m.assertInvalid(m.top.authenticationRequired.request)
         end function
 
         @it("reset cancels the active task and clears session credentials")
         function _()
-            m.responseEvent("available")
+            m.responseEvent(200)
 
             m.top.callFunc("reset")
 
             m.assertInvalid(m.node.discovery.session)
             m.assertInvalid(m.node.discovery.task)
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
         end function
 
         @it("stops and removes the current discovery task")
         function _()
-            m.responseEvent("available")
+            m.responseEvent(200)
             task = m.node.discovery.task
 
             'bs:disable-next-line 1140
@@ -131,7 +147,7 @@ namespace tests
 
         @it("ends discovery when a task never responds")
         function _()
-            m.responseEvent("available")
+            m.responseEvent(200)
             generation = m.node.discovery.generation
             m.node.discovery.requestClock = { TotalMilliseconds: function()
                 return 15000
@@ -141,14 +157,14 @@ namespace tests
             onRequestTimeout()
 
             m.assertInvalid(m.node.discovery.task)
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
             m.assertEqual(m.node.discovery.generation, generation)
             m.assertInvalid(m.top.findNode("retryTimer"))
         end function
 
         @it("ignores an old timeout while a newer request is still running")
         function _()
-            m.responseEvent("available")
+            m.responseEvent(200)
             task = m.node.discovery.task
             m.node.discovery.requestClock = { TotalMilliseconds: function()
                 return 100
@@ -162,31 +178,31 @@ namespace tests
 
         @it("ends discovery after a malformed current task response")
         function _()
-            event = m.responseEvent("available")
-            event.data = { requestId: m.node.discovery.generation, discoveryStatus: "available", version: [] }
+            event = m.responseEvent(200)
+            event.data.capabilities.version = []
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
             m.assertInvalid(m.node.discovery.task)
         end function
 
         @it("ends discovery when a current response lacks correlation data")
         function _()
-            event = m.responseEvent("available")
+            event = m.responseEvent(200)
             event.data = {}
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
             m.assertInvalid(m.node.discovery.task)
         end function
 
         @it("ends discovery when reading a current response throws")
         function _()
-            event = m.responseEvent("available")
+            event = m.responseEvent(200)
             event.getData = function()
                 throw "Simulated response failure"
             end function
@@ -194,31 +210,53 @@ namespace tests
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
             m.assertInvalid(m.node.discovery.task)
         end function
 
         @it("ignores a stale request ID from the current task")
         function _()
-            event = m.responseEvent("available")
+            event = m.responseEvent(200)
             event.data.requestId = m.node.discovery.generation - 1
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
             m.assertNotInvalid(m.node.discovery.task)
         end function
 
-        @it("ignores a response from a replaced session")
+        @it("keeps the new account's task when an old account responds")
         function _()
-            event = m.responseEvent("available")
+            oldEvent = m.responseEvent(200)
+            m.top.callFunc("reset")
+            m.node.discovery.session = { server: "http://server", userId: "other", token: "other-token", sessionGeneration: 13 }
+            current = m.responseEvent(200)
+            current.data.capabilities.modules.dvd.hasContent = false
+            current.data.capabilities.modules.enhancedCollections.hasContent = true
+
+            'bs:disable-next-line 1140
+            onResponse(oldEvent)
+
+            m.assertFalse(m.top.capabilities.installed)
+            m.assertTrue(m.node.discovery.task.isSameNode(current.source))
+
+            'bs:disable-next-line 1140
+            onResponse(current)
+
+            m.assertTrue(m.top.capabilities.modules.enhancedCollections.hasContent)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
+        end function
+
+        @it("ignores a response after sign-out")
+        function _()
+            event = m.responseEvent(200)
             m.top.callFunc("reset")
 
             'bs:disable-next-line 1140
             onResponse(event)
 
-            m.assertFalse(m.top.presentation.available)
+            m.assertFalse(m.top.capabilities.modules.dvd.hasContent)
         end function
 
     end class

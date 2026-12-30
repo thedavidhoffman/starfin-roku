@@ -1,0 +1,243 @@
+import "pkg:/source/appearance/ResolutionProfile.bs"
+import "pkg:/source/media-presentation/ItemImage.bs"
+import "pkg:/source/collections/CollectionDesign.bs"
+import "pkg:/source/api/JellyfinImage.bs"
+import "pkg:/source/Number.bs"
+
+'-------------------------------------------------------------------------------
+' stackBlocks
+'-------------------------------------------------------------------------------
+function stackBlocks(group as object, blocks as dynamic, x as integer, y as integer, width as integer, allowColumns as boolean) as integer
+    if not Arrays.IsArray(blocks) then return 0
+    height = 0
+    for each block in blocks
+        if not Arrays.IsAssocArray(block) then continue for
+        gap = height > 0 ? 24 : 0
+        top = y + height + gap
+        used = 0
+        if block.type = CollectionDesign.Block.Columns and allowColumns then
+            used = renderColumns(group, block, x, top, width)
+        else if block.type = CollectionDesign.Block.Grid then
+            used = renderGrid(group, block, x, top, width)
+        else if block.type = CollectionDesign.Block.Image then
+            if allowColumns and block.edgeToEdge = true then
+                used = renderImage(group, block, -96, top, 1920, true)
+            else
+                used = renderImage(group, block, x, top, width, false)
+            end if
+        else
+            used = renderText(group, block, x, top, width)
+        end if
+        if used > 0 then height += gap + used
+    end for
+    return height
+end function
+
+'-------------------------------------------------------------------------------
+' renderColumns
+'-------------------------------------------------------------------------------
+function renderColumns(group as object, block as object, x as integer, y as integer, width as integer) as integer
+    if not Arrays.IsArray(block.cells) then return 0
+    if block.cells.Count() <> 2 then return 0
+    available = width - 36
+    leftWidth = Number.ToInteger(available / 2)
+    if block.layout = CollectionDesign.Layout.NarrowLeft then leftWidth = Number.ToInteger(available / 3)
+    if block.layout = CollectionDesign.Layout.WideLeft then leftWidth = Number.ToInteger(available * 2 / 3)
+    leftHeight = 0
+    rightHeight = 0
+    if Arrays.IsAssocArray(block.cells[0]) then leftHeight = stackBlocks(group, block.cells[0].items, x, y, leftWidth, false)
+    if Arrays.IsAssocArray(block.cells[1]) then rightHeight = stackBlocks(group, block.cells[1].items, x + leftWidth + 36, y, available - leftWidth, false)
+    if leftHeight > rightHeight then return leftHeight
+    return rightHeight
+end function
+
+'-------------------------------------------------------------------------------
+' renderText
+'-------------------------------------------------------------------------------
+function renderText(group as object, block as object, x as integer, y as integer, width as integer) as integer
+    if type(block.text) <> "String" and type(block.text) <> "roString" then return 0
+    if block.text.Trim() = "" then return 0
+    if block.type = CollectionDesign.Block.Heading1 then
+        fontName = "font:LargeBoldSystemFont"
+    else if block.type = CollectionDesign.Block.Heading2 then
+        fontName = "font:MediumBoldSystemFont"
+    else if block.type = CollectionDesign.Block.Heading3 then
+        fontName = "font:SmallBoldSystemFont"
+    else if block.type = CollectionDesign.Block.Text then
+        fontName = "font:SmallSystemFont"
+    else
+        return 0
+    end if
+    label = group.createChild("Label")
+    label.translation = [x, y]
+    label.width = width
+    label.font = fontName
+    label.wrap = true
+    label.numLines = 0
+    alignment = block["horizontal-align"]
+    if alignment = CollectionDesign.Alignment.Center or alignment = CollectionDesign.Alignment.Right then label.horizAlign = alignment
+    if block.type = CollectionDesign.Block.Text then label.color = &hDEE7F3FF
+    label.text = block.text
+    return Number.ToInteger(label.boundingRect().height + 0.99)
+end function
+
+'-------------------------------------------------------------------------------
+' createSurface
+'-------------------------------------------------------------------------------
+function createSurface(group as object, width as integer) as object
+    panel = group.createChild("Poster")
+    panel.uri = "pkg:/images/settings/" + ResolutionProfile.GetName() + "/settings-card-glass.9.png"
+    panel.width = width
+    return panel
+end function
+
+'-------------------------------------------------------------------------------
+' renderImage
+'-------------------------------------------------------------------------------
+function renderImage(group as object, block as object, x as integer, y as integer, width as integer, edgeToEdge = false as boolean) as integer
+    uri = CollectionDesign.ImageUrl(m.media.templateUrl, block.image)
+    if uri = "" then return 0
+    inset = 0
+    height = Number.ToInteger(width * 1.5)
+    if height > 720 then height = 720
+    if edgeToEdge then
+        ratio = Number.ToFloat(block.imageAspectRatio, 16.0 / 9.0)
+        if ratio <= 0 then ratio = 16.0 / 9.0
+        height = Number.ToInteger(width / ratio)
+    else if block["image-style"] = CollectionDesign.Style.Card then
+        inset = 14
+        frame = createSurface(group, width)
+        frame.translation = [x, y]
+        frame.height = height
+    end if
+    poster = createImage(group, uri, x + inset, y + inset, width - inset * 2, height - inset * 2)
+    if inset > 0 then
+        frame.visible = false
+        poster.AddFields({ imageFrame: frame })
+    end if
+    poster.audioGuideText = Strings.ToString(block.text)
+    return height
+end function
+
+'-------------------------------------------------------------------------------
+' createImage
+'-------------------------------------------------------------------------------
+function createImage(group as object, uri as string, x as integer, y as integer, width as integer, height as integer) as object
+    poster = group.createChild("Poster")
+    poster.translation = [x, y]
+    poster.width = width
+    poster.height = height
+    poster.loadWidth = width
+    poster.loadHeight = height
+    poster.loadDisplayMode = "scaleToFit"
+    if uri <> "" then
+        agent = CreateObject("roHttpAgent")
+        agent.SetCertificatesFile("common:/certs/ca-bundle.crt")
+        agent.SetHeaders(m.media.headers)
+        poster.setHttpAgent(agent)
+        top = group.translation[1] + y
+        poster.AddFields({ imageIndex: m.view.images.Count() })
+        poster.observeField("loadStatus", "onImageStatus")
+        m.view.images.Push({ node: poster, uri: uri, y: top, bottom: top + height, failed: false })
+    end if
+    return poster
+end function
+
+'-------------------------------------------------------------------------------
+' onImageStatus
+'-------------------------------------------------------------------------------
+sub onImageStatus(event as object)
+    poster = event.getRoSGNode()
+    if poster.uri = "" then return
+    if event.getData() = "failed" then
+        m.view.images[poster.imageIndex].failed = true
+        if m.view.active and m.media.statusTask = invalid then
+            ' Poster reports decode and HTTP failures identically. Confirm auth before expiring a session.
+            task = m.top.createChild("EnhancedCollectionTask")
+            m.media.statusTask = task
+            task.request = { server: m.media.server, token: m.media.token, imageUrl: poster.uri }
+            task.observeField("response", "onImageStatusResponse")
+            task.control = TaskControl.Command.Run
+        end if
+    else if event.getData() = "ready" and poster.hasField("imageFrame") then
+        if poster.bitmapWidth <= 0 or poster.bitmapHeight <= 0 then return
+        scale = poster.width / poster.bitmapWidth
+        if poster.bitmapHeight * scale > poster.height then scale = poster.height / poster.bitmapHeight
+        frame = poster.imageFrame
+        frame.width = poster.bitmapWidth * scale + 28
+        frame.height = poster.bitmapHeight * scale + 28
+        frame.translation = [poster.translation[0] + (poster.width - frame.width) / 2, poster.translation[1] + (poster.height - frame.height) / 2]
+        frame.visible = true
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' onImageStatusResponse
+'-------------------------------------------------------------------------------
+sub onImageStatusResponse(event as object)
+    if m.media.statusTask = invalid then return
+    if not event.getRoSGNode().isSameNode(m.media.statusTask) then return
+    releaseImageStatusTask()
+    if event.getData().authExpired = true then AuthToken.PublishRejection(m.media.token)
+end sub
+
+'-------------------------------------------------------------------------------
+' releaseImageStatusTask
+'-------------------------------------------------------------------------------
+sub releaseImageStatusTask()
+    task = m.media.statusTask
+    if task = invalid then return
+    task.unobserveField("response")
+    task.control = TaskControl.Command.Stop
+    m.top.removeChild(task)
+    m.media.statusTask = invalid
+end sub
+
+'-------------------------------------------------------------------------------
+' renderGrid
+'-------------------------------------------------------------------------------
+function renderGrid(group as object, block as object, x as integer, y as integer, width as integer) as integer
+    items = CollectionDesign.ResolveTitles(block.titles, m.media.members)
+    if items.Count() = 0 then return 0
+    columns = block.columns
+    if columns <> 4 and columns <> 5 and columns <> 6 then
+        idealWidth = m.media.thumbnail ? 390 : 260
+        columns = Number.ToInteger((width + 24) / idealWidth)
+        if columns < 1 then columns = 1
+    end if
+    cellWidth = Number.ToInteger((width + 24) / columns) - 24
+    imageHeight = Number.ToInteger(cellWidth * (m.media.thumbnail ? 0.5625 : 1.5))
+    rowHeight = imageHeight + 50
+    for index = 0 to items.Count() - 1
+        item = items[index]
+        cellX = x + (index mod columns) * (cellWidth + 24)
+        cellY = y + Number.ToInteger(index / columns) * (rowHeight + 28)
+        uri = artworkUrl(item, cellWidth, imageHeight)
+        poster = createImage(group, uri, cellX, cellY, cellWidth, imageHeight)
+        placeholder = m.media.thumbnail ? "pkg:/images/media-card/thumbnail-placeholder-441x249.png" : "pkg:/images/media-card/poster-placeholder-252x378.png"
+        poster.failedBitmapUri = placeholder
+        if uri = "" then poster.uri = placeholder
+        poster.audioGuideText = Strings.ToString(item.Name)
+        caption = group.createChild("Label")
+        caption.translation = [cellX, cellY + imageHeight + 4]
+        caption.width = cellWidth
+        caption.height = 44
+        caption.horizAlign = CollectionDesign.Alignment.Center
+        caption.vertAlign = "center"
+        caption.font = "font:SmallestSystemFont"
+        caption.text = Strings.ToString(item.Name)
+        top = group.translation[1] + cellY
+        m.view.targets.Push({ item: item, x: group.translation[0] + cellX, y: top, width: cellWidth, bottom: top + rowHeight })
+    end for
+    return cellY - y + rowHeight
+end function
+
+'-------------------------------------------------------------------------------
+' artworkUrl
+'-------------------------------------------------------------------------------
+function artworkUrl(item as object, width as integer, height as integer) as string
+    if m.media.thumbnail then return ItemImage.GetThumbnailUrl(m.media.server, item, width, height)
+    primary = ItemImage.GetUrl(m.media.server, item, JellyfinImage.Type.Primary, width, height)
+    if primary <> "" then return primary
+    return ItemImage.GetLandscapeUrl(m.media.server, item, width, height)
+end function

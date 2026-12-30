@@ -2,14 +2,15 @@ import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/ui/TimerControl.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/diagnostics/Logger.bs"
-import "pkg:/components/pages/DvdPlayer/Helpers/DiscoveryContracts.bs"
+import "pkg:/source/starbase/Starbase.bs"
 
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    m.log = new Logger("DvdDiscovery", m.global.logService)
+    m.log = new Logger("StarbaseController", m.global.logService)
     m.discovery = { task: invalid, generation: 0, session: invalid, requestTimer: m.top.findNode("requestTimer"), requestClock: invalid }
+    m.top.capabilities = Starbase.EmptyCapabilities()
     m.discovery.requestTimer.observeField("fire", "onRequestTimeout")
 end sub
 
@@ -20,7 +21,7 @@ sub reset()
     m.discovery.generation++
     m.discovery.session = invalid
     releaseTask()
-    m.top.presentation = { available: false }
+    m.top.capabilities = Starbase.EmptyCapabilities()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -40,10 +41,10 @@ end sub
 '-------------------------------------------------------------------------------
 ' discover
 '-------------------------------------------------------------------------------
-sub discover(session as object)
+sub discover(session as object, sessionGeneration as integer)
     reset()
     if type(session) <> "roAssociativeArray" then return
-    m.discovery.session = { server: session.server, token: session.token, userId: session.userId }
+    m.discovery.session = { server: session.server, token: session.token, userId: session.userId, sessionGeneration: sessionGeneration }
     startDiscovery()
 end sub
 
@@ -57,7 +58,7 @@ sub startDiscovery()
         m.discovery.generation++
         session = m.discovery.session
         request = { server: session.server, token: session.token, userId: session.userId, requestId: m.discovery.generation }
-        task = m.top.createChild("DvdDiscoveryTask")
+        task = m.top.createChild("StarbaseDiscoveryTask")
         if task = invalid then throw "Unable to create discovery task."
         m.discovery.task = task
         task.request = request
@@ -68,7 +69,7 @@ sub startDiscovery()
     catch error
         failed = true
     end try
-    if failed then finishDiscoveryFailure()
+    if failed then finishDiscoveryFailure("could not start request")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -80,72 +81,52 @@ sub onResponse(event as object)
     try
         if not event.getRoSGNode().isSameNode(m.discovery.task) then return
         response = event.getData()
-        if type(response) = "roAssociativeArray" then
-            if response.requestId <> invalid and response.requestId <> m.discovery.generation then return
-        end if
-        if not validDiscoveryResponse(response) then
+        if type(response) <> "roAssociativeArray" or response.requestId = invalid then
             response = invalid
-        else if response.discoveryStatus = DvdDiscovery.Status.TemporaryFailure and response.authExpired <> true then
+        else if response.requestId <> m.discovery.generation then
+            return
+        else if response.ok = true and not validCapabilities(response.capabilities) then
             response = invalid
         end if
     catch error
         response = invalid
     end try
+
     if response = invalid then
-        finishDiscoveryFailure()
-        return
-    end if
-    releaseTask()
-    publishDiscoveryResponse(response)
-end sub
-
-'-------------------------------------------------------------------------------
-' publishDiscoveryResponse
-'-------------------------------------------------------------------------------
-sub publishDiscoveryResponse(response as object)
-    request = m.discovery.session
-    imageTag = ""
-    if type(response.libraryImageTag) = "String" or type(response.libraryImageTag) = "roString" then imageTag = response.libraryImageTag
-    installed = response.discoveryStatus = DvdDiscovery.Status.Available
-    m.top.presentation = {
-        installed: installed
-        version: response.version
-        available: installed and response.dvdHasContent = true
-        enhancedCollectionsHasContent: installed and response.enhancedCollectionsHasContent = true
-        videoFiltersAvailable: installed and response.videoFiltersAvailable = true
-        libraryImageTag: imageTag
-        server: request.server
-        token: request.token
-        userId: request.userId
-    }
-    if response.authExpired = true then
-        m.top.authenticationRequired = { request: request, response: response }
-    else if response.discoveryStatus = DvdDiscovery.Status.AccessDenied then
-        m.top.accessDenied = { request: request, response: response }
+        finishDiscoveryFailure("invalid task response")
+    else if response.authExpired = true then
+        sessionGeneration = m.discovery.session.sessionGeneration
+        releaseTask()
+        m.top.capabilities = Starbase.EmptyCapabilities()
+        m.top.authenticationRequired = { sessionGeneration: sessionGeneration, response: response }
+    else if response.ok = true then
+        releaseTask()
+        m.top.capabilities = response.capabilities
+    else
+        reason = Strings.ToString(response.failureKind, "invalid discovery response")
+        if response.status <> invalid and response.status <> 0 and response.status <> 200 then reason = "HTTP " + Strings.ToString(response.status)
+        finishDiscoveryFailure(reason)
     end if
 end sub
 
 '-------------------------------------------------------------------------------
-' validDiscoveryResponse
+' validCapabilities
 '-------------------------------------------------------------------------------
-function validDiscoveryResponse(response as dynamic) as boolean
-    if type(response) <> "roAssociativeArray" then return false
-    if response.requestId = invalid then return false
-    discoveryStatus = response.discoveryStatus
-    if discoveryStatus <> DvdDiscovery.Status.Available and discoveryStatus <> DvdDiscovery.Status.Absent and discoveryStatus <> DvdDiscovery.Status.AccessDenied and discoveryStatus <> DvdDiscovery.Status.TemporaryFailure then return false
-    if discoveryStatus <> DvdDiscovery.Status.Available then return true
-    if type(response.version) <> "String" and type(response.version) <> "roString" then return false
-    return Strings.Trim(response.version) <> ""
+function validCapabilities(capabilities as dynamic) as boolean
+    if type(capabilities) <> "roAssociativeArray" or capabilities.installed <> true then return false
+    if type(capabilities.version) <> "String" and type(capabilities.version) <> "roString" then return false
+    if Strings.Trim(capabilities.version) = "" or type(capabilities.modules) <> "roAssociativeArray" then return false
+    return type(capabilities.modules.dvd) = "roAssociativeArray" and type(capabilities.modules.enhancedCollections) = "roAssociativeArray"
 end function
 
 '-------------------------------------------------------------------------------
 ' finishDiscoveryFailure
 '-------------------------------------------------------------------------------
-sub finishDiscoveryFailure()
+sub finishDiscoveryFailure(reason as string)
     releaseTask()
     if m.discovery.session = invalid then return
-    m.top.presentation = { available: false }
-    m.log.write("Optional DVD discovery unavailable.")
+    m.top.capabilities = Starbase.EmptyCapabilities()
+    m.log.write("Optional Starbase discovery unavailable (" + reason + ").")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -155,5 +136,5 @@ sub onRequestTimeout()
     if m.discovery.task = invalid or m.discovery.requestClock = invalid then return
     ' Ignore a queued timer event from an earlier request.
     if m.discovery.requestClock.TotalMilliseconds() < 15000 then return
-    finishDiscoveryFailure()
+    finishDiscoveryFailure("task timed out")
 end sub

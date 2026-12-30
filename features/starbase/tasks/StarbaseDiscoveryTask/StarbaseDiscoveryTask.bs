@@ -4,7 +4,7 @@ import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/Url.bs"
 import "pkg:/source/api/HttpClient.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
-import "pkg:/components/pages/DvdPlayer/Helpers/DiscoveryContracts.bs"
+import "pkg:/source/starbase/Starbase.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -32,8 +32,8 @@ sub executeRequest()
         result = interpretDiscoveryResponse(response)
     catch error
         result = interpretDiscoveryResponse(invalid)
-        log = new Logger("DvdDiscoveryTask", m.global.logService)
-        log.error("Optional DVD discovery failed.")
+        log = new Logger("StarbaseDiscoveryTask", m.global.logService)
+        log.error("Optional Starbase discovery failed.")
     end try
     result.requestId = requestId
     m.top.response = result
@@ -43,21 +43,13 @@ end sub
 ' interpretDiscoveryResponse
 '-------------------------------------------------------------------------------
 function interpretDiscoveryResponse(response as dynamic) as object
-    result = { ok: false, discoveryStatus: DvdDiscovery.Status.TemporaryFailure, version: "", libraryImageTag: "", dvdHasContent: false, enhancedCollectionsHasContent: false, videoFiltersAvailable: false, authExpired: false }
+    result = { ok: false, capabilities: Starbase.EmptyCapabilities(), authExpired: false }
     if type(response) <> "roAssociativeArray" then return result
 
-    result.authExpired = response.authExpired = true
+    result.authExpired = response.status = 401 and response.authExpired = true
     result.status = response.status
     result.failureKind = response.failureKind
     result.errorMessage = response.errorMessage
-    if response.status = 404 then
-        result.discoveryStatus = DvdDiscovery.Status.Absent
-        return result
-    end if
-    if response.status = 401 or response.status = 403 then
-        result.discoveryStatus = DvdDiscovery.Status.AccessDenied
-        return result
-    end if
     if response.status <> 200 or response.ok <> true then return result
 
     data = response.data
@@ -67,18 +59,19 @@ function interpretDiscoveryResponse(response as dynamic) as object
     if version = "" then return result
 
     if type(data.modules) <> "roAssociativeArray" then return result
-    result.version = version
+    result.capabilities.installed = true
+    result.capabilities.version = version
+    modules = result.capabilities.modules
     result.ok = true
-    result.discoveryStatus = DvdDiscovery.Status.Available
     dvd = data.modules.dvd
     if type(dvd) = "roAssociativeArray" then
-        if type(dvd.hasContent) = "Boolean" or type(dvd.hasContent) = "roBoolean" then result.dvdHasContent = dvd.hasContent
-        if type(dvd.videoFiltersAvailable) = "Boolean" or type(dvd.videoFiltersAvailable) = "roBoolean" then result.videoFiltersAvailable = dvd.videoFiltersAvailable
-        if type(dvd.libraryImageTag) = "String" or type(dvd.libraryImageTag) = "roString" then result.libraryImageTag = dvd.libraryImageTag
+        if type(dvd.hasContent) = "Boolean" or type(dvd.hasContent) = "roBoolean" then modules.dvd.hasContent = dvd.hasContent
+        if type(dvd.videoFiltersAvailable) = "Boolean" or type(dvd.videoFiltersAvailable) = "roBoolean" then modules.dvd.videoFiltersAvailable = dvd.videoFiltersAvailable
+        if type(dvd.libraryImageTag) = "String" or type(dvd.libraryImageTag) = "roString" then modules.dvd.libraryImageTag = dvd.libraryImageTag
     end if
     collections = data.modules.enhancedCollections
     if type(collections) = "roAssociativeArray" then
-        if type(collections.hasContent) = "Boolean" or type(collections.hasContent) = "roBoolean" then result.enhancedCollectionsHasContent = collections.hasContent
+        if type(collections.hasContent) = "Boolean" or type(collections.hasContent) = "roBoolean" then modules.enhancedCollections.hasContent = collections.hasContent
     end if
     return result
 end function

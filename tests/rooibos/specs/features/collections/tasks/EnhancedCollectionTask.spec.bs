@@ -1,0 +1,102 @@
+import "pkg:/source/api/HttpClient.bs"
+
+namespace tests
+
+    @SGNode("EnhancedCollectionTask")
+    @suite("Enhanced collection requests")
+    class EnhancedCollectionTaskTests extends rooibos.BaseTestSuite
+
+        @describe("authenticated template discovery")
+
+        @it("preserves the server path and returns normalized IDs without publishing server-wide names")
+        function _()
+            m.top.request = { server: "https://server/jellyfin/", userId: "viewer", token: "fixture" }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+                if requestUrl <> "https://server/jellyfin/Starbase/EnhancedCollections/Templates" or method <> "GET" then return { ok: false }
+                if Instr(1, headers.Authorization, "fixture") = 0 then return { ok: false }
+                return { ok: true, data: [{ id: "AAAAAAAA-2222-3333-4444-555555555555", name: "Private" }, {}, invalid] }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.ids.Count(), 1)
+            m.assertEqual(m.top.response.ids["aaaaaaaa222233334444555555555555"], "AAAAAAAA-2222-3333-4444-555555555555")
+        end function
+
+        @it("returns authentication expiry on an image access rejection")
+        function _()
+            m.top.request = { server: "https://server", token: "fixture", imageUrl: "https://server/Items/movie/Images/Primary" }
+            m.stubCall(HttpClient.Request, { ok: false, status: 401, authExpired: true })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.authExpired)
+        end function
+
+        @describe("opening a design")
+
+        @it("reads root sections and all direct member pages for the signed-in viewer")
+        function _()
+            m.top.request = m.designRequest()
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+                if method <> "GET" or Instr(1, headers.Authorization, "fixture") = 0 then return { ok: false }
+                if requestUrl = "https://server/jellyfin/Starbase/EnhancedCollections/Templates/AAAAAAAA-2222-3333-4444-555555555555" then
+                    return { ok: true, data: { artworkView: "Thumbnail", pinnedBanner: "images/banner.jpg", openingSpacing: "none", sections: [{ items: [{ type: "text", text: "Intro" }] }] } }
+                end if
+                query = LCase(requestUrl)
+                if Instr(1, query, "/jellyfin/users/viewer/items?") = 0 or Instr(1, query, "recursive=false") = 0 then return { ok: false }
+                if Instr(1, query, "parentid=aaaaaaaa222233334444555555555555") = 0 then return { ok: false }
+                if Instr(1, query, "startindex=0") > 0 then return { ok: true, data: { TotalRecordCount: 2, Items: [{ Id: "11111111111111111111111111111111" }] } }
+                if Instr(1, query, "startindex=1") > 0 then return { ok: true, data: { TotalRecordCount: 2, Items: [{ Id: "22222222222222222222222222222222" }] } }
+                return { ok: false }
+            end function)
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            design = m.top.response.design
+            m.assertEqual(design.sections[0].items[0].text, "Intro")
+            m.assertEqual(design.artworkView, "Thumbnail")
+            m.assertEqual(design.pinnedBanner, "images/banner.jpg")
+            m.assertEqual(design.openingSpacing, "none")
+            m.assertEqual(design.members.Count(), 2)
+        end function
+
+        @it("preserves a deleted template response for standard navigation")
+        function _()
+            m.top.request = m.designRequest()
+            m.stubCall(HttpClient.Request, { ok: false, status: 404 })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.status, 404)
+            m.assertInvalid(m.top.response.design)
+        end function
+
+        @it("rejects a design belonging to a different collection")
+        function _()
+            m.top.request = m.designRequest()
+            m.stubCall(HttpClient.Request, { ok: true, data: { collectionId: "11111111111111111111111111111111", sections: [{}] } })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+        end function
+
+        function designRequest() as object
+            return {
+                server: "https://server/jellyfin"
+                userId: "viewer"
+                token: "fixture"
+                templateId: "AAAAAAAA-2222-3333-4444-555555555555"
+                collectionId: "aaaaaaaa222233334444555555555555"
+            }
+        end function
+
+    end class
+
+end namespace
