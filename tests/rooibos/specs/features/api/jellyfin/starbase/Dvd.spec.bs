@@ -1,0 +1,139 @@
+import "pkg:/source/api/Dvd.bs"
+
+namespace tests
+
+    @suite("Starbase DVD endpoints")
+    class DvdApiTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.stubCall(JellyfinApi.Get, function(path, params, options)
+                return { path: path, options: options, method: "GET" }
+            end function)
+            m.stubCall(JellyfinApi.Post, function(path, body, params, options)
+                return { path: path, body: body, options: options, method: "POST" }
+            end function)
+            m.stubCall(JellyfinApi.Delete, function(path, params, options)
+                return { path: path, options: options, method: "DELETE" }
+            end function)
+        end function
+
+        @describe("discovery and manifest requests")
+
+        @it("loads the catalog")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.GetLibraries(5)
+
+            m.assertEqual(result.method, "GET")
+            m.assertEqual(result.path, "/Starbase/Dvd/Libraries")
+            m.assertEqual(result.options.sessionGeneration, 5)
+        end function
+
+        @it("keeps a supplied library path with its leading slash")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.GetLibrary("/Starbase/Dvd/Libraries/one", 5)
+
+            m.assertEqual(result.method, "GET")
+            m.assertEqual(result.path, "/Starbase/Dvd/Libraries/one")
+            m.assertEqual(result.options.sessionGeneration, 5)
+        end function
+
+        @it("adds the leading slash to a manifest link")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.GetDiscManifest("Starbase/Dvd/Discs/one/Manifest", 5)
+
+            m.assertEqual(result.method, "GET")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Manifest")
+            m.assertEqual(result.options.sessionGeneration, 5)
+        end function
+
+        @it("limits filter discovery to three seconds")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.GetFilters(5)
+
+            m.assertEqual(result.method, "GET")
+            m.assertEqual(result.path, "/Starbase/Dvd/Filters")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertEqual(result.options.timeoutMs, 3000)
+        end function
+
+        @describe("native session requests")
+
+        @it("posts the serialized start request")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.CreateSession("Starbase/Dvd/Discs/one/Sessions", "start", 5)
+
+            m.assertEqual(result.method, "POST")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Sessions")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertFalse(result.options.displayRequest)
+            m.assertEqual(result.options.timeoutMs, 10000)
+            m.assertEqual(result.options.jsonFlags, "d")
+            m.assertEqual(result.body, "start")
+        end function
+
+        @it("polls the supplied status link")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.GetSession("/Starbase/Dvd/Discs/one/Sessions/two", 5)
+
+            m.assertEqual(result.method, "GET")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Sessions/two")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertFalse(result.options.displayRequest)
+            m.assertEqual(result.options.timeoutMs, 10000)
+            m.assertEqual(result.options.jsonFlags, "d")
+        end function
+
+        @it("preserves the command body and diagnostics action")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.SendCommand("Starbase/Dvd/Discs/one/Sessions/two/Commands", "command", 5, "progress")
+
+            m.assertEqual(result.method, "POST")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Sessions/two/Commands")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertFalse(result.options.displayRequest)
+            m.assertEqual(result.options.timeoutMs, 10000)
+            m.assertEqual(result.options.jsonFlags, "d")
+            m.assertEqual(result.body, "command")
+            m.assertEqual(result.options.logAction, "progress")
+        end function
+
+        @it("sends an empty heartbeat")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.SendHeartbeat("Starbase/Dvd/Discs/one/Sessions/two/Heartbeat", 5)
+
+            m.assertEqual(result.method, "POST")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Sessions/two/Heartbeat")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertFalse(result.options.displayRequest)
+            m.assertEqual(result.options.timeoutMs, 10000)
+            m.assertEqual(result.options.jsonFlags, "d")
+            m.assertEqual(result.body, "")
+        end function
+
+        @it("requests the playlist for readiness")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.GetPlaylist("Starbase/Dvd/Discs/one/Sessions/two/Media/three/index.m3u8", 5)
+
+            m.assertEqual(result.method, "GET")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Sessions/two/Media/three/index.m3u8")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertFalse(result.options.displayRequest)
+            m.assertEqual(result.options.timeoutMs, 10000)
+            m.assertEqual(result.options.jsonFlags, "d")
+        end function
+
+        @it("deletes the original session")
+        function _()
+            result = JellyfinApi.Starbase.Dvd.DeleteSession("Starbase/Dvd/Discs/one/Sessions/two", 5)
+
+            m.assertEqual(result.method, "DELETE")
+            m.assertEqual(result.path, "/Starbase/Dvd/Discs/one/Sessions/two")
+            m.assertEqual(result.options.sessionGeneration, 5)
+            m.assertFalse(result.options.displayRequest)
+            m.assertEqual(result.options.timeoutMs, 10000)
+            m.assertEqual(result.options.jsonFlags, "d")
+        end function
+
+    end class
+
+end namespace

@@ -1,0 +1,171 @@
+namespace tests
+
+    @SGNode("DvdLibraryTask")
+    @suite("DVD scanned library task")
+    class DvdLibraryTaskTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.hadSessionField = m.global.hasField("authSession")
+            if m.hadSessionField then m.previousSession = AuthSession.Current()
+            AuthSession.RegisterFields(m.global)
+            AuthSession.Set({ server: "http://server/jellyfin/", token: "test-token", userId: "viewer", accountKey: "account" })
+            m.generation = AuthSession.Current().sessionGeneration
+            m.stubCall(AuthToken.PublishRejection, "fingerprint")
+            m.libraryId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            m.discId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+            m.top.request = { sessionGeneration: m.generation, requestId: 7, action: "dvdDemoCatalog", library: { id: m.libraryId, libraryPath: "/Starbase/Dvd/Libraries/" + m.libraryId }, title: { id: m.discId, manifestPath: "Starbase/Dvd/Discs/" + m.discId + "/Manifest" } }
+            testState = getGlobalAa()
+            testState.dvdRequests = []
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
+                testState = getGlobalAa()
+                testState.dvdRequests.Push({ url: requestUrl, headers: headers })
+                return testState.dvdReply
+            end function)
+        end function
+
+        protected override function afterEach()
+            if m.hadSessionField then
+                m.global.authSession = m.previousSession
+            else
+                m.global.removeField("authSession")
+            end if
+            getGlobalAa().Delete("dvdRequests")
+            getGlobalAa().Delete("dvdReply")
+        end function
+
+        @describe("authenticated current contracts")
+
+        @it("loads the library catalog with the session header and base path")
+        function _()
+            testState = getGlobalAa()
+            testState.dvdReply = { ok: true, data: { schemaVersion: "starbase-dvd-library-catalog/1", libraries: [m.top.request.library] } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(m.top.response.action, "dvdDemoCatalog")
+            m.assertEqual(getGlobalAa().dvdRequests.Count(), 1)
+            request = getGlobalAa().dvdRequests[0]
+            m.assertEqual(request.url, "http://server/jellyfin/Starbase/Dvd/Libraries")
+            m.assertTrue(Instr(1, request.headers.Authorization, "MediaBrowser ") = 1)
+            m.assertTrue(Instr(1, request.headers.Authorization, "test-token") > 0)
+        end function
+
+        @it("loads selected library titles without fetching manifests")
+        function _()
+            request = m.top.request
+            request.action = "dvdLibrary"
+            m.top.request = request
+            testState = getGlobalAa()
+            testState.dvdReply = { ok: true, data: { schemaVersion: 1, id: m.libraryId, titles: [request.title] } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(m.top.response.action, "dvdLibrary")
+            m.assertEqual(m.top.response.payload[0].id, m.discId)
+            m.assertEqual(getGlobalAa().dvdRequests[0].url, "http://server/jellyfin/Starbase/Dvd/Libraries/" + m.libraryId)
+            m.assertEqual(getGlobalAa().dvdRequests.Count(), 1)
+        end function
+
+        @it("loads a native-session manifest for the selected disc")
+        function _()
+            request = m.top.request
+            request.action = "dvdDemoLoad"
+            m.top.request = request
+            testState = getGlobalAa()
+            testState.dvdReply = { ok: true, data: { schemaVersion: "starbase-dvd-disc/1", id: m.discId, libraryId: m.libraryId, mode: "native-session", session: { schemaVersion: "starbase-dvd-session/1", startPath: "Starbase/Dvd/Discs/" + m.discId + "/Sessions" } } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(m.top.response.action, "dvdDemoLoad")
+            m.assertEqual(m.top.response.payload.session.schemaVersion, "starbase-dvd-session/1")
+        end function
+
+        @it("defaults to the disc manifest when the player omits the action")
+        function _()
+            request = m.top.request
+            request.Delete("action")
+            m.top.request = request
+            testState = getGlobalAa()
+            testState.dvdReply = { ok: false, status: 404 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(testState.dvdRequests[0].url, "http://server/jellyfin/" + request.title.manifestPath)
+            m.assertEqual(m.top.response.status, 404)
+            m.assertEqual(m.top.response.action, "dvdDemoLoad")
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+        @it("retains the library action and request ID when validation fails")
+        function _()
+            m.top.request = { action: "dvdLibrary", requestId: 8 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.action, "dvdLibrary")
+            m.assertEqual(m.top.response.requestId, 8)
+            m.assertEqual(getGlobalAa().dvdRequests.Count(), 0)
+        end function
+
+        @it("marks authentication rejection as published by JellyfinApi")
+        function _()
+            testState = getGlobalAa()
+            testState.dvdReply = { ok: false, status: 401, authExpired: true }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.authExpired)
+            m.assertTrue(m.top.response.authRejectionPublished)
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+        @it("rejects a stale catalog request before sending credentials")
+        function _()
+            m.top.request = { sessionGeneration: m.generation - 1, requestId: 9, action: "dvdDemoCatalog" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.staleSession)
+            m.assertEqual(getGlobalAa().dvdRequests.Count(), 0)
+        end function
+
+        @it("rejects a manifest link belonging to another disc")
+        function _()
+            request = m.top.request
+            request.action = "dvdDemoLoad"
+            request.title.manifestPath = "/Starbase/Dvd/Discs/" + m.libraryId + "/Manifest"
+            m.top.request = request
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(getGlobalAa().dvdRequests.Count(), 0)
+        end function
+
+        @it("reports malformed catalog data as a correlated failure")
+        function _()
+            testState = getGlobalAa()
+            testState.dvdReply = { ok: true, data: invalid }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertEqual(m.top.response.requestId, 7)
+        end function
+
+    end class
+
+end namespace

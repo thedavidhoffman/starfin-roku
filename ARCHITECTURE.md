@@ -60,6 +60,10 @@ owners of their own loading and rendering lifecycles.
   `components/pages`, `components/tasks`, and `source/collections`. MainScene
   routes selections and retains the picker and enhanced page across detail
   navigation. See [Enhanced Collections](.docs/feature/enhanced-collections.md).
+- `features/dvd/` owns the library browser, native player, dialogs, controls,
+  settings UI, helpers and tasks. The build maps shared namespaces to
+  `source/dvd` and packages component scripts with their owners. See
+  [DVD playback](.docs/feature/dvd-menu-demo.md).
 - `features/live-tv/` owns the guide, player, recording and schedule tasks, On Now task,
   browse preferences, and guide rules. All three builds retain the existing package
   paths. The session-scoped RecordingFolderResolver owns recording-folder discovery
@@ -295,7 +299,7 @@ the normal routing checks.
 
 ## Media flow
 
-The DVD library and native playback feature is isolated under `components/pages/DvdPlayer`.
+The DVD library and native playback feature is under `features/dvd`.
 Its StartupArtwork helper owns the authenticated, rounded poster shown only during
 initial loading, reusing the library selection's poster request and scaling its
 card size and mask together by 1.5×,
@@ -316,8 +320,8 @@ rectangle mode bypasses sheet loading. Folder cards remain four-column thumbnail
 `DvdLibraryPage` owns correlated catalog and library requests, automatic
 single-library entry, placeholder library cards, metadata grouping, poster presentation,
 and retained grid focus. Its `DvdPosterCard` owns authenticated image loading and
-stale-load isolation. `Helpers/LibraryModel.bs` stays feature-local. Multi-disc
-selection uses `Catalog/DvdDiscDialog` through the top-level OverlayHost.
+stale-load isolation. `helpers/LibraryModel.bs` stays feature-local. Multi-disc
+selection uses `Dialogs/DvdDiscDialog` through the top-level OverlayHost.
 The feature-local Paths namespace validates returned UUID-scoped relative paths,
 including metadata poster version queries, for tasks and rendering.
 MainScene passes explicit session context and retains the hidden browser while
@@ -339,15 +343,17 @@ Lifecycle owns final-position capture, exit/restart/failure teardown, and detach
 the session worker before releasing media. The session task classifies a missing
 established session; DvdPlayer owns one automatic reopen from an expired menu,
 clearing old commands and using a new session identity. A shared resource-release path leaves
-the worker running to complete stop/DELETE and its cleanup-completion signal. Resume/DvdResumeDialog reuses the DVD catalog list content with
+the worker running to complete stop/DELETE and its cleanup-completion signal. Dialogs/DvdResumeDialog reuses DvdPickerContent with
 two rows through OverlayHost. MainScene only routes these overlay events.
 DvdLibraryPage owns correlated bookmark refresh and pending selection by group key.
 The session task signals cleanup through a per-session completion node; MainScene
 hands that node back to the browser on immediate player exit. The browser observes
 completion before refreshing user data, without owning or cancelling the session
 worker. Initial startup choices are consumed when a session snapshot is accepted.
-Static mappings and the old DvdPlaybackTask are removed. All DVD helpers remain
-under DvdPlayer/Helpers; MainScene retains only shell routing/session handoff.
+Static mappings and the old DvdPlaybackTask are removed. DVD tasks pass the generation from MainScene to
+JellyfinApi.Starbase.Dvd for every request. The player and browser retain explicit
+credentials for Roku media and image loading. If the generation changes, the worker
+abandons remaining requests and still signals cleanup completion.
 The existing playback controllers are not involved. See
 [.docs/feature/dvd-menu-demo.md](.docs/feature/dvd-menu-demo.md).
 
@@ -384,7 +390,7 @@ the client never chooses manifest variants. Immutable sheet path/dimensions own
 image identity independently of sprite mappings and menu background identity.
 
 DvdPlayer's feature-local Timeline helper owns current-snapshot cache lifetime and
-visible timeline presentation. Shared source/DvdTimeline.bs owns pure numeric/range
+visible timeline presentation. features/dvd/helpers/DvdTimeline.bs owns pure numeric/range
 validation and binary position lookup. Visible updates lazily prepare the accepted
 mapping once and combine it with local Video position; hidden controls skip that
 work. Every accepted snapshot invalidates the cache, including equal revisions;

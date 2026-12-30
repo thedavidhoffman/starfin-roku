@@ -1,0 +1,71 @@
+import "pkg:/source/dvd/Contracts.bs"
+import "pkg:/source/dvd/Paths.bs"
+import "pkg:/source/api/JellyfinAuth.bs"
+
+'-------------------------------------------------------------------------------
+' dvdHomeAvailable
+'-------------------------------------------------------------------------------
+function dvdHomeAvailable() as boolean
+    try
+        data = m.top.dvdPresentation
+        request = m.homeState.request
+        if data = invalid or request = invalid then return false
+        return data.available = true and
+            data.server = request.server and
+            data.userId = request.userId and
+            data.token = request.token
+    catch error
+        return false
+    end try
+end function
+
+'-------------------------------------------------------------------------------
+' onDvdPresentationChanged
+'-------------------------------------------------------------------------------
+sub onDvdPresentationChanged()
+    if m.homeState.layout.loading or m.homeState.request = invalid then return
+    libraries = m.homeState.sectionItems[HomeLayout.Section.Libraries]
+    if libraries = invalid then libraries = []
+    if isHomeSectionEnabled(HomeLayout.Section.Libraries) then
+        setHomeRowContent(HomeLayout.Section.Libraries, "My Media", libraries)
+    else
+        m.homeState.rows.Delete(HomeLayout.Section.Libraries)
+    end if
+    renderRows()
+end sub
+
+'-------------------------------------------------------------------------------
+' addDvdHomeCard
+'-------------------------------------------------------------------------------
+sub addDvdHomeCard(content as object)
+    try
+        if not dvdHomeAvailable() or not isHomeSectionEnabled(HomeLayout.Section.Libraries) then return
+        item = { Id: DvdMenu.LocalItem.Library, Name: "DVDs" }
+        card = CreateObject("roSGNode", "ContentNode")
+        card.title = item.Name
+        card.addFields({ raw: item, imageAspect: VideoCardPresentation.Type.Thumbnail, fitArtwork: true, showArtworkBackground: true, tracksPlaybackProgress: false, showWatchedIndicator: false })
+        card.addFields(MediaCardContent.Build(item, false))
+        data = m.top.dvdPresentation
+        if type(data.libraryImageTag) = "String" or type(data.libraryImageTag) = "roString" then
+            if data.libraryImageTag <> "" then
+                path = "Starbase/Dvd/Images/Home?tag=" + Encode.Url(data.libraryImageTag)
+                if DvdPaths.IsImage(path, "Home") then
+                    media = JellyfinAuth.BuildMediaRequest(data.server, path + "&width=600", data.token, data.userId)
+                    card.HDPosterUrl = media.url
+                    card.addFields({ imageHeaders: media.headers })
+                end if
+            end if
+        end if
+        content.appendChild(card)
+    catch error
+        m.log.error("Optional DVD card could not be created.")
+    end try
+end sub
+
+'-------------------------------------------------------------------------------
+' focusDvdLibrary
+'-------------------------------------------------------------------------------
+sub focusDvdLibrary()
+    captureHomeFocus(HomeLayout.Section.Libraries, DvdMenu.LocalItem.Library)
+    restoreHomeFocus()
+end sub

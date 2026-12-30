@@ -1,0 +1,276 @@
+namespace tests
+
+    @SGNode("DvdLibraryPage")
+    @suite("DVD library browser navigation")
+    class DvdLibraryPageTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.top.callFunc("deactivate")
+            m.top.loadRequest = { sessionGeneration: -7, server: "http://server", token: "token", userId: "user" }
+            m.node.bookmarks.stale = false
+            m.node.library.entryPending = false
+            m.node.library.active = true
+            m.node.library.view = "catalog"
+            m.node.library.libraries = []
+            m.node.library.groups = []
+            m.node.library.catalogKey = ""
+            m.node.library.key = ""
+            m.node.library.index = 0
+            m.top.closeRequested = false
+        end function
+
+        protected override function afterEach()
+            m.top.callFunc("deactivate")
+        end function
+
+        function catalogEvent(libraries as object) as object
+            task = m.top.createChild("DvdLibraryTask")
+            task.request = { sessionGeneration: m.top.loadRequest.sessionGeneration, requestId: 1 }
+            m.node.library.task = task
+            m.node.library.generation = 1
+            return { source: task, data: { requestId: 1, ok: true, payload: libraries }, getRoSGNode: function()
+                return m.source
+            end function, getData: function()
+                return m.data
+            end function }
+        end function
+
+        @describe("startup poster handoff")
+
+        @it("copies the group's displayed artwork without changing the disc")
+        function _()
+            disc = { id: "disc", posterPath: "disc-poster" }
+            group = { posterPath: "group-poster", metadataId: "metadata" }
+            m.node.layout.spec = { artworkSize: [309, 464], numColumns: 5 }
+
+            'bs:disable-next-line 1140
+            selectDisc(disc, group)
+
+            m.assertEqual(m.top.discSelected.id, "disc")
+            m.assertEqual(m.top.discSelected.startupArtwork.path, "group-poster")
+            m.assertEqual(m.top.discSelected.startupArtwork.size, [309, 464])
+            m.assertEqual(m.top.discSelected.startupArtwork.columns, 5)
+            m.assertInvalid(disc.startupArtwork)
+        end function
+
+        @it("passes the same group artwork when selecting a disc from the picker")
+        function _()
+            disc = { id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }
+            m.node.layout.spec = { artworkSize: [309, 464], numColumns: 5 }
+            m.node.library.key = "group"
+            m.node.library.groups = [{ discs: [disc], posterPath: "group-poster", metadataId: "metadata" }]
+
+            m.top.callFunc("handleDiscPickerClosed", "group", disc)
+
+            m.assertEqual(m.top.discSelected.id, disc.id)
+            m.assertEqual(m.top.discSelected.startupArtwork.path, "group-poster")
+            m.assertEqual(m.top.discSelected.startupArtwork.size, [309, 464])
+        end function
+
+        @describe("library discovery")
+
+        @it("ignores a stale catalog without opening a library")
+        function _()
+            event = m.catalogEvent([])
+            event.data = { requestId: 1, staleSession: true, ok: false }
+
+            'bs:disable-next-line 1140
+            onLibraryResponse(event)
+
+            m.assertInvalid(m.node.library.task)
+            m.assertFalse(m.node.library.active)
+            m.assertInvalid(m.top.loadRequest.library)
+        end function
+
+        @it("waits for detached cleanup before requesting fresh bookmarks")
+        function _()
+            m.node.library.view = "library"
+            m.top.loadRequest = { sessionGeneration: -7, library: { id: "one" } }
+            completion = CreateObject("roSGNode", "Node")
+            completion.addFields({ completed: false })
+            generation = m.node.bookmarks.generation
+
+            m.top.callFunc("resumeAfterPlayback", completion)
+
+            m.assertTrue(m.node.bookmarks.stale)
+            m.assertInvalid(m.node.bookmarks.task)
+            m.assertEqual(m.node.bookmarks.generation, generation)
+
+            completion.completed = true
+
+            m.assertInvalid(m.node.bookmarks.completion)
+            m.assertEqual(m.node.bookmarks.generation, generation + 1)
+            m.assertEqual(m.node.bookmarks.task.request.library.id, "one")
+            m.assertEqual(m.node.bookmarks.task.request.action, "dvdLibrary")
+        end function
+
+        @it("requests bookmarks immediately when cleanup finished before the browser resumed")
+        function _()
+            m.node.library.view = "library"
+            m.top.loadRequest = { sessionGeneration: -7, library: { id: "one" } }
+            completion = CreateObject("roSGNode", "Node")
+            completion.addFields({ completed: true })
+            generation = m.node.bookmarks.generation
+
+            m.top.callFunc("resumeAfterPlayback", completion)
+
+            m.assertInvalid(m.node.bookmarks.completion)
+            m.assertEqual(m.node.bookmarks.generation, generation + 1)
+            m.assertEqual(m.node.bookmarks.task.request.library.id, "one")
+            m.assertEqual(m.node.bookmarks.task.request.action, "dvdLibrary")
+        end function
+
+        @it("refreshes bookmarks with the library generation and no credentials")
+        function _()
+            m.node.library.view = "library"
+            m.top.loadRequest = { sessionGeneration: -7, server: "http://server", token: "token", library: { id: "one" } }
+
+            'bs:disable-next-line 1140
+            refreshBookmarks()
+
+            request = m.node.bookmarks.task.request
+            m.assertEqual(request.sessionGeneration, -7)
+            m.assertEqual(request.library.id, "one")
+            m.assertInvalid(request.token)
+            m.assertInvalid(request.server)
+        end function
+
+        @it("keeps the selected card when bookmark data arrives")
+        function _()
+            m.node.library.view = "library"
+            m.node.library.key = "b"
+            groups = [
+                { key: "a", name: "First", year: "", discs: [{ id: "one" }], posterPath: "", metadataId: "" }
+                { key: "b", name: "Second", year: "", discs: [{ id: "two" }], posterPath: "", metadataId: "" }
+            ]
+            'bs:disable-next-line 1140
+            renderGroups(groups)
+            card = m.node.nodes.grid.content.getChild(1)
+            task = m.top.createChild("DvdLibraryTask")
+            m.node.bookmarks.task = task
+            m.node.bookmarks.stale = true
+            event = { source: task, generation: m.node.bookmarks.generation, getRoSGNode: function()
+                return m.source
+            end function, getData: function()
+                return { requestId: m.generation, ok: true, payload: [{ id: "two", userData: { resume: true } }] }
+            end function }
+
+            'bs:disable-next-line 1140
+            onBookmarksResponse(event)
+
+            m.assertTrue(m.node.library.groups[1].discs[0].userData.resume)
+            m.assertTrue(card.isSameNode(m.node.nodes.grid.content.getChild(1)))
+            m.assertEqual(m.node.library.index, 1)
+            m.assertFalse(m.node.bookmarks.stale)
+        end function
+
+        @it("opens a single library directly without an overlay")
+        function _()
+            'bs:disable-next-line 1001
+            m.stubCall(loadLibrary)
+            event = m.catalogEvent([{ id: "one", name: "DVDs", libraryPath: "Starbase/Dvd/Libraries/one" }])
+
+            'bs:disable-next-line 1140
+            onLibraryResponse(event)
+
+            m.assertEqual(m.node.library.view, "library")
+            m.assertEqual(m.top.loadRequest.library.id, "one")
+            m.assertInvalid(m.top.overlayRequested)
+        end function
+
+        @it("renders multiple libraries as placeholder poster cards")
+        function _()
+            event = m.catalogEvent([{ id: "one", name: "Doctor Who", titleCount: 5 }, { id: "two", name: "Disney", titleCount: 2 }])
+
+            'bs:disable-next-line 1140
+            onLibraryResponse(event)
+
+            m.assertEqual(m.node.library.view, "catalog")
+            m.assertEqual(m.node.nodes.grid.content.getChildCount(), 2)
+            m.assertEqual(m.node.nodes.grid.content.getChild(0).title, "Doctor Who")
+            m.assertEqual(m.node.nodes.grid.content.getChild(0).posterPath, "")
+            m.assertEqual(m.node.nodes.grid.content.getChild(1).caption, "2 DVDs")
+        end function
+
+        @it("returns to the selected library card when backing out of a drilldown")
+        function _()
+            m.node.library.view = "library"
+            m.node.library.libraries = [{ id: "one", name: "One" }, { id: "two", name: "Two" }]
+            m.node.library.catalogKey = "two"
+
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.assertEqual(m.node.library.view, "catalog")
+            m.assertEqual(m.node.library.key, "two")
+            m.assertEqual(m.node.library.index, 1)
+            m.assertFalse(m.top.closeRequested)
+        end function
+
+        @it("closes the browser from a single library")
+        function _()
+            m.node.library.view = "library"
+            m.node.library.libraries = [{ id: "one" }]
+
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.assertTrue(m.top.closeRequested)
+        end function
+
+        @it("shows an empty state when no libraries exist")
+        function _()
+            event = m.catalogEvent([])
+
+            'bs:disable-next-line 1140
+            onLibraryResponse(event)
+
+            m.assertFalse(m.node.nodes.grid.visible)
+            m.assertTrue(m.node.nodes.status.text.Instr("No enabled DVD libraries") >= 0)
+        end function
+
+        @it("ignores responses from a replaced request")
+        function _()
+            event = m.catalogEvent([{ id: "old" }])
+            m.node.library.generation = 2
+
+            'bs:disable-next-line 1140
+            onLibraryResponse(event)
+
+            m.assertEqual(m.node.library.libraries.Count(), 0)
+            m.assertEqual(m.node.library.generation, 2)
+        end function
+
+        @describe("simple card presentation")
+
+        @it("keeps the year and separate disc count on grouped title cards")
+        function _()
+            m.node.library.view = "library"
+            groups = [
+                { key: "a", name: "Film", year: "1981", discs: [{ name: "Long repeated filename" }], posterPath: "", metadataId: "" }
+                { key: "b", name: "Series", year: "1979", discs: [{}, {}, {}], posterPath: "", metadataId: "" }
+            ]
+
+            'bs:disable-next-line 1140
+            renderGroups(groups)
+
+            m.assertEqual(m.node.nodes.grid.content.getChild(0).caption, "1981")
+            m.assertEqual(m.node.nodes.grid.content.getChild(1).caption, "1979")
+            m.assertEqual(m.node.nodes.grid.content.getChild(1).discCountLabel, "3 discs")
+            m.assertInvalid(m.top.findNode("overview"))
+        end function
+
+        @it("requests header focus from the first row")
+        function _()
+            m.node.nodes.grid.visible = false
+            m.top.focusExitUp = false
+
+            'bs:disable-next-line 1140
+            onKeyEvent("up", true)
+
+            m.assertTrue(m.top.focusExitUp)
+        end function
+
+    end class
+
+end namespace

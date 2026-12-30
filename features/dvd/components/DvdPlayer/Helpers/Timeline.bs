@@ -1,0 +1,78 @@
+import "pkg:/source/dvd/DvdTimeline.bs"
+import "pkg:/source/String.bs"
+
+'-------------------------------------------------------------------------------
+' syncTimeline
+'-------------------------------------------------------------------------------
+sub syncTimeline()
+    if not m.nodes.controls.visible then return
+    presentation = getTimelinePresentation()
+    diagnosticKey = m.playback.id + ":" + presentation.reason
+    if m.timeline.diagnosticKey <> diagnosticKey then
+        m.timeline.diagnosticKey = diagnosticKey
+        m.log.write("Timeline available=" + presentation.available.ToStr() + " reason=" + presentation.reason + " playbackId=" + m.playback.id)
+    end if
+    m.nodes.controls.timeline = presentation
+end sub
+
+'-------------------------------------------------------------------------------
+' getTimelinePresentation
+'-------------------------------------------------------------------------------
+function getTimelinePresentation() as object
+    unavailable = { available: false, reason: "inactive" }
+    if not m.loading.active or m.loading.failed or m.resume.closing then return unavailable
+    unavailable.reason = "not-title-playback"
+    if m.native.state <> DvdSession.State.Playing and m.native.state <> DvdSession.State.AwaitingCompletion then return unavailable
+    snapshot = m.native.snapshot
+    unavailable.reason = "no-active-video"
+    if snapshot = invalid or m.playback.video = invalid or m.playback.failed then return unavailable
+    unavailable.reason = "missing-timeline-capability"
+    if type(snapshot.capabilities) <> "roAssociativeArray" then return unavailable
+    if snapshot.capabilities.titleTimeline <> true then return unavailable
+    unavailable.reason = "missing-playback-descriptor"
+    playback = snapshot.playback
+    if type(playback) <> "roAssociativeArray" then return unavailable
+    unavailable.reason = "playback-id-mismatch"
+    if not DvdPaths.SameId(playback.playbackId, m.playback.id) then return unavailable
+    unavailable.reason = "missing-title-identity"
+    identity = playback.titleIdentity
+    if type(identity) <> "roAssociativeArray" then return unavailable
+    unavailable.reason = "disc-id-mismatch"
+    if not DvdPaths.SameId(identity.discId, m.session.title.id) then return unavailable
+    unavailable.reason = "invalid-title-number"
+    titleNumber = DvdTimeline.ReadNumber(identity.titleNumber)
+    if titleNumber = invalid then return unavailable
+    if titleNumber <= 0 then return unavailable
+    unavailable.reason = "missing-timeline-descriptor"
+    descriptor = playback.titleTimeline
+    if type(descriptor) <> "roAssociativeArray" then return unavailable
+    unavailable.reason = "backend-" + Strings.ToString(descriptor.status, "missing-status") + ":" + Strings.ToString(descriptor.reasonCode, "unspecified")
+    if descriptor.status <> DvdTimeline.Status.Available then return unavailable
+    unavailable.reason = "unsupported-mapping"
+    mapping = descriptor.mapping
+    if type(mapping) <> "roAssociativeArray" then return unavailable
+    duration = DvdTimeline.ReadNumber(playback.durationSeconds)
+    position = DvdTimeline.ReadNumber(m.playback.video.position)
+    unavailable.reason = "invalid-timing"
+    if duration = invalid or position = invalid then return unavailable
+    if duration <= 0 or position < 0 then return unavailable
+    if mapping.type = DvdTimeline.Mapping.Piecewise then
+        if not m.timeline.rangesReady then
+            m.timeline.ranges = DvdTimeline.PrepareRanges(mapping.ranges, duration)
+            m.timeline.rangesReady = true
+        end if
+        elapsed = DvdTimeline.Position(m.timeline.ranges, position, duration)
+        unavailable.reason = "unmapped-position"
+        if elapsed = invalid then return unavailable
+        return { available: true, reason: "piecewise", elapsed: elapsed, duration: duration }
+    end if
+    unavailable.reason = "unsupported-mapping"
+    if mapping.type <> DvdTimeline.Mapping.Linear then return unavailable
+    offset = DvdTimeline.ReadNumber(mapping.titleOffsetSeconds)
+    unavailable.reason = "invalid-timing"
+    if offset = invalid then return unavailable
+    elapsed = offset + position
+    if elapsed < 0 then elapsed = 0
+    if elapsed > duration then elapsed = duration
+    return { available: true, reason: "linear", elapsed: elapsed, duration: duration }
+end function

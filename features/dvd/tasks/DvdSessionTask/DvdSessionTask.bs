@@ -1,0 +1,283 @@
+import "pkg:/source/starbase/Starbase.bs"
+import "pkg:/source/api/Dvd.bs"
+import "pkg:/source/Json.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/DateTime.bs"
+import "pkg:/source/diagnostics/Logger.bs"
+import "pkg:/source/dvd/FilterContracts.bs"
+import "pkg:/components/tasks/DvdSessionTask/Helpers/Filters.bs"
+import "pkg:/components/tasks/DvdSessionTask/Helpers/Scheduling.bs"
+import "pkg:/source/dvd/Paths.bs"
+import "pkg:/source/dvd/SessionContracts.bs"
+
+'-------------------------------------------------------------------------------
+' init
+'-------------------------------------------------------------------------------
+sub init()
+    m.top.functionName = "executeRequest"
+end sub
+
+'-------------------------------------------------------------------------------
+' executeRequest
+'-------------------------------------------------------------------------------
+sub executeRequest()
+    request = m.top.request
+    if request = invalid then request = {}
+    m.log = new Logger("DvdSessionTask", m.global.logService)
+    m.native = { request: request, path: "", started: false, snapshot: invalid, revision: -1, commandId: "", pendingFilter: invalid, staleSession: false, authRejectionPublished: false, errorCode: "", mediaId: "", heartbeat: CreateObject("roTimespan") }
+    m.schedule = { clock: CreateObject("roTimespan"), statusAt: 0, retryId: "", retryAt: 0, stillRetryAt: 0, menuTimer: invalid, menuReport: invalid }
+    m.port = CreateObject("roMessagePort")
+    m.top.observeField("cancelRequested", m.port)
+    m.top.observeField("command", m.port)
+    message = ""
+    try
+        message = runSession()
+    catch error
+        message = "The native DVD session returned invalid data."
+    end try
+    sessionErrorCode = m.native.errorCode
+    ' Cleanup survives a detached page and even a lost start response.
+    if m.native.started and not m.native.staleSession and not m.native.authRejectionPublished then
+        try
+            saveFinalPosition()
+            if not m.native.staleSession and not m.native.authRejectionPublished then
+                result = sessionRequest(DvdSession.Operation.Delete, m.native.path)
+                if not result.ok and result.status <> 404 and result.status <> 410 and message = "" then message = "DVD cleanup failed; the server session will expire automatically."
+            end if
+        catch error
+            if message = "" then message = "DVD cleanup failed; the server session will expire automatically."
+        end try
+    end if
+    m.top.response = { action: DvdSession.Event.Closed, requestId: request.requestId, message: message, errorMessage: message, errorCode: sessionErrorCode, staleSession: m.native.staleSession, authRejectionPublished: m.native.authRejectionPublished }
+    if m.top.cleanupCompletion <> invalid then m.top.cleanupCompletion.completed = true
+end sub
+
+'-------------------------------------------------------------------------------
+' runSession
+'-------------------------------------------------------------------------------
+function runSession() as string
+    request = m.native.request
+    if request.sessionGeneration = invalid then return "Missing DVD session generation."
+    path = Strings.ToString(request.startPath)
+    if not DvdPaths.IsScoped(path, "Discs", request.discId) then return "Invalid native DVD session endpoint."
+    parts = DvdPaths.Segments(path)
+    if parts.Count() <> 5 or parts[4] <> "Sessions" then return "Invalid native DVD session endpoint."
+    if not DvdPaths.SameId(request.requestId, request.requestId) then return "Invalid session identity."
+    m.native.path = path + "/" + request.requestId
+    if m.top.cancelRequested then return ""
+    m.native.started = true
+    body = Json.Object([Json.Pair("requestId", request.requestId), Json.Pair("startMode", Strings.ToString(request.startMode, DvdSession.StartMode.Normal)), Json.Pair("filterId", DvdFilter.None)])
+    result = requestWithRetry(DvdSession.Operation.Create, path, body)
+    if m.top.cancelRequested or result.staleSession = true or result.authRejectionPublished = true then return ""
+    if not result.ok then
+        failure = ParseJson(Strings.ToString(result.responseText))
+        if type(failure) = "roAssociativeArray" then m.native.errorCode = Strings.ToString(failure.error)
+        return Strings.ToString(result.errorMessage, "Unable to start the DVD.")
+    end if
+    acceptSnapshot(result.data)
+    while not m.top.cancelRequested
+        if m.native.pendingFilter <> invalid then
+            reconcilePendingFilter()
+            if m.native.pendingFilter <> invalid then
+                if m.native.pendingFilter.expired then return "Unable to confirm the filter change. Reopen the DVD to try again."
+            end if
+        end if
+        snapshot = m.native.snapshot
+        if snapshot.state = DvdSession.State.Failed then
+            m.native.errorCode = Strings.ToString(snapshot.errorCode)
+            return Strings.ToString(snapshot.error, "Native DVD session failed.")
+        end if
+        if snapshot.state = DvdSession.State.Stopped then return ""
+        command = m.top.command
+        commandPending = command <> invalid
+        if commandPending then commandPending = command.requestId <> m.native.commandId
+        commandReady = commandPending
+        if commandPending then
+            if command.requestId = m.schedule.retryId then commandReady = m.schedule.clock.TotalMilliseconds() >= m.schedule.retryAt
+        end if
+        ' A command wake-up must not first issue an unrelated status GET.
+        if commandReady then
+            result = sendCommand(command)
+            if not result.ok and result.status <> 409 and result.keepSession <> true then return Strings.ToString(result.errorMessage, "DVD command failed.")
+        else if not commandPending and stillDeadlineDelay() = 0 then
+            m.schedule.stillRetryAt = m.schedule.clock.TotalMilliseconds() + 1000
+            command = { requestId: CreateObject("roDeviceInfo").GetRandomUUID(), action: DvdSession.Action.StillComplete, revision: snapshot.revision }
+            result = sendCommand(command, false)
+            if not result.ok and result.status <> 409 then return Strings.ToString(result.errorMessage, "Unable to continue after DVD still.")
+        else if m.native.heartbeat.TotalMilliseconds() >= 30000 then
+            result = requestWithRetry(DvdSession.Operation.Heartbeat, snapshot.heartbeatPath)
+            if not result.ok then return Strings.ToString(result.errorMessage, "Unable to keep the DVD session alive.")
+        else if m.schedule.statusAt <> invalid and m.schedule.clock.TotalMilliseconds() >= m.schedule.statusAt then
+            ' Bound retries even if a server returns an older snapshot.
+            m.schedule.statusAt = m.schedule.clock.TotalMilliseconds() + 2000
+            result = requestWithRetry(DvdSession.Operation.Status, m.native.snapshot.statusPath)
+            if not result.ok then return Strings.ToString(result.errorMessage, "Unable to read DVD session status.")
+            acceptSnapshot(result.data)
+        end if
+        if m.top.cancelRequested then exit while
+        if m.native.snapshot.state <> DvdSession.State.Stopped and m.native.snapshot.state <> DvdSession.State.Failed then wait(nextSessionWait(), m.port)
+    end while
+    return ""
+end function
+
+'-------------------------------------------------------------------------------
+' sendCommand
+'-------------------------------------------------------------------------------
+function sendCommand(command as object, notifyPage = true as boolean) as object
+    if command.action = DvdSession.Action.SetFilter then return sendFilterCommand(command)
+    pairs = [Json.Pair("requestId", command.requestId), Json.Pair("action", command.action)]
+    if command.playbackId <> invalid then
+        pairs.Push(Json.Pair("playbackId", command.playbackId))
+    end if
+    if command.revision <> invalid then pairs.Push(Json.NumberPair("revision", command.revision))
+    if command.button <> invalid then pairs.Push(Json.NumberPair("button", command.button))
+    if command.menuInstance <> invalid then pairs.Push(Json.Pair("menuInstance", command.menuInstance))
+    if command.menuSequence <> invalid then pairs.Push(Json.NumberPair("menuSequence", command.menuSequence))
+    if command.positionSeconds <> invalid then pairs.Push(Json.NumberPair("positionSeconds", command.positionSeconds))
+    commandClock = invalid
+    if command.action = DvdSession.Action.Button then
+        commandClock = CreateObject("roTimespan")
+        m.log.write("Timing menu-command-send sessionId=" + m.native.request.requestId + " requestId=" + command.requestId + " button=" + Strings.ToString(command.button))
+    end if
+    result = requestWithRetry(DvdSession.Operation.Command, m.native.snapshot.commandPath, Json.Object(pairs), command.action)
+    if commandClock <> invalid then
+        responseState = ""
+        if type(result.data) = "roAssociativeArray" then responseState = Strings.ToString(result.data.state)
+        m.log.write("Timing menu-command-response sessionId=" + m.native.request.requestId + " requestId=" + command.requestId + " elapsedMs=" + commandClock.TotalMilliseconds().ToStr() + " status=" + Strings.ToString(result.status) + " state=" + responseState)
+    end if
+    if m.top.cancelRequested or result.staleSession = true or result.authRejectionPublished = true or m.native.errorCode = DvdSession.Failure.SessionUnavailable then return result
+    if result.ok then
+        if command.action = DvdSession.Action.MenuState then m.schedule.menuReport = { instance: command.menuInstance, sequence: command.menuSequence }
+        acceptSnapshot(result.data, not notifyPage)
+    else if result.status = 409 then
+        status = requestWithRetry(DvdSession.Operation.Status, m.native.snapshot.statusPath)
+        if not status.ok then return status
+        acceptSnapshot(status.data, not notifyPage)
+        snapshot = m.native.snapshot
+        ' EOF may beat encoder completion. Keep the identical command pending.
+        if command.action = DvdSession.Action.Complete and snapshot.playback <> invalid then
+            if DvdPaths.SameId(snapshot.playback.playbackId, command.playbackId) then
+                m.schedule.retryId = command.requestId
+                m.schedule.retryAt = m.schedule.clock.TotalMilliseconds() + 1000
+                if notifyPage and not m.top.cancelRequested then m.top.response = { action: DvdSession.Event.Snapshot, requestId: m.native.request.requestId, payload: snapshot }
+                return result
+            end if
+        end if
+    end if
+    if notifyPage then
+        m.schedule.retryId = ""
+        m.native.commandId = command.requestId
+        m.top.response = { action: DvdSession.Event.Command, requestId: m.native.request.requestId, commandId: command.requestId, ok: result.ok, conflict: result.status = 409, payload: m.native.snapshot }
+    end if
+    return result
+end function
+
+'-------------------------------------------------------------------------------
+' acceptSnapshot
+'-------------------------------------------------------------------------------
+sub acceptSnapshot(data as dynamic, publishSnapshot = true as boolean)
+    if type(data) <> "roAssociativeArray" then throw "Missing session snapshot."
+    if data.schemaVersion <> Starbase.Dvd.SchemaVersion.SessionV1 or not DvdPaths.SameId(data.sessionId, m.native.request.requestId) then throw "Invalid session identity."
+    if data.statusPath <> m.native.path or data.stopPath <> m.native.path then throw "Invalid session paths."
+    if data.commandPath <> m.native.path + "/Commands" or data.heartbeatPath <> m.native.path + "/Heartbeat" then throw "Invalid command paths."
+    revision = Number.ToInteger(data.revision, -1)
+    if revision < 0 then throw "Invalid session revision."
+    if revision < m.native.revision then return
+    if revision > m.native.revision then
+        if data.state = DvdSession.State.Playing or data.state = DvdSession.State.AwaitingCompletion then
+            playback = data.playback
+            if playback = invalid then throw "Missing playback."
+            if playback.streamFormat <> "hls" or playback.loop <> false or playback.canSeek <> false then throw "Unsupported playback."
+            path = Strings.ToString(playback.playlistPath)
+            parts = DvdPaths.Segments(path)
+            if parts.Count() <> 9 then throw "Invalid playback path."
+            if not DvdPaths.IsScoped(path, "Discs", m.native.request.discId) then throw "Invalid playback disc."
+            if parts[4] <> "Sessions" or not DvdPaths.SameId(parts[5], data.sessionId) or parts[6] <> "Media" or not DvdPaths.SameId(parts[7], playback.playbackId) or parts[8] <> "index.m3u8" then throw "Invalid playback identity."
+            if m.native.mediaId <> playback.playbackId then
+                ' Do not hand Roku an unpublished playlist; 503 requests wait two seconds.
+                playlistClock = CreateObject("roTimespan")
+                m.log.write("Timing playlist-wait-start sessionId=" + m.native.request.requestId + " playbackId=" + playback.playbackId + " revision=" + revision.ToStr())
+                result = requestWithRetry(DvdSession.Operation.Playlist, path)
+                m.log.write("Timing playlist-wait-end sessionId=" + m.native.request.requestId + " playbackId=" + playback.playbackId + " elapsedMs=" + playlistClock.TotalMilliseconds().ToStr() + " status=" + Strings.ToString(result.status))
+                if not result.ok then throw "DVD playlist could not be published."
+                m.native.mediaId = playback.playbackId
+            end if
+        end if
+        m.log.write("Timing snapshot-publish sessionId=" + m.native.request.requestId + " revision=" + revision.ToStr() + " state=" + data.state)
+    end if
+    m.native.snapshot = data
+    m.native.revision = revision
+    ' A command acknowledgment already carries this snapshot. Pending filter
+    ' completion also publishes its own acknowledgment through this same path.
+    filterPublished = reconcilePendingFilter()
+    if publishSnapshot and not filterPublished and not m.top.cancelRequested then m.top.response = { action: DvdSession.Event.Snapshot, requestId: m.native.request.requestId, payload: data }
+    scheduleStatusPoll()
+end sub
+
+'-------------------------------------------------------------------------------
+' requestWithRetry
+'-------------------------------------------------------------------------------
+function requestWithRetry(operation as string, path as string, body = invalid as dynamic, logAction = "" as string) as object
+    result = { ok: false, errorMessage: "DVD session cancelled." }
+    for attempt = 0 to 2
+        if m.top.cancelRequested then return result
+        result = sessionRequest(operation, path, body, logAction)
+        if result.ok or result.staleSession = true then return result
+        status = Number.ToInteger(result.status, 0)
+        if status > 0 and status < 500 then return result
+        if attempt < 2 then
+            deadline = CreateObject("roTimespan")
+            while deadline.TotalMilliseconds() < 2000 and not m.top.cancelRequested
+                wait(100, m.port)
+            end while
+        end if
+    end for
+    return result
+end function
+
+'-------------------------------------------------------------------------------
+' sessionRequest
+'-------------------------------------------------------------------------------
+function sessionRequest(operation as string, path as string, body = invalid as dynamic, logAction = "" as string) as object
+    generation = m.native.request.sessionGeneration
+    if operation = DvdSession.Operation.Create then
+        result = JellyfinApi.Starbase.Dvd.CreateSession(path, body, generation)
+    else if operation = DvdSession.Operation.Status then
+        result = JellyfinApi.Starbase.Dvd.GetSession(path, generation)
+    else if operation = DvdSession.Operation.Command then
+        result = JellyfinApi.Starbase.Dvd.SendCommand(path, body, generation, logAction)
+    else if operation = DvdSession.Operation.Heartbeat then
+        result = JellyfinApi.Starbase.Dvd.SendHeartbeat(path, generation)
+    else if operation = DvdSession.Operation.Playlist then
+        result = JellyfinApi.Starbase.Dvd.GetPlaylist(path, generation)
+    else if operation = DvdSession.Operation.Delete then
+        result = JellyfinApi.Starbase.Dvd.DeleteSession(path, generation)
+    else
+        throw "Unknown DVD operation."
+    end if
+
+    if result.staleSession = true then m.native.staleSession = true
+    if result.authRejectionPublished = true then m.native.authRejectionPublished = true
+    if operation = DvdSession.Operation.Playlist or operation = DvdSession.Operation.Delete then return result
+    if result.ok then
+        m.native.heartbeat.Mark()
+    else if result.status = 404 and m.native.snapshot <> invalid and operation <> DvdSession.Operation.Create then
+        m.native.errorCode = DvdSession.Failure.SessionUnavailable
+    end if
+    return result
+end function
+
+'-------------------------------------------------------------------------------
+' saveFinalPosition
+'-------------------------------------------------------------------------------
+sub saveFinalPosition()
+    command = m.top.finalCommand
+    if command = invalid then return
+    body = Json.Object([Json.Pair("requestId", command.requestId), Json.Pair("action", DvdSession.Action.Stop), Json.Pair("playbackId", command.playbackId), Json.NumberPair("positionSeconds", command.positionSeconds)])
+    for attempt = 0 to 2
+        result = sessionRequest(DvdSession.Operation.Command, m.native.path + "/Commands", body, DvdSession.Action.Stop)
+        if result.ok or result.staleSession = true then return
+        status = Number.ToInteger(result.status, 0)
+        if status > 0 and status < 500 then return
+    end for
+end sub

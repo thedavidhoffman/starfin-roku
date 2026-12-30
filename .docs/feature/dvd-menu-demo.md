@@ -86,12 +86,11 @@ artwork and native grid highlights aligned. Each recycled card creates a fresh
 Poster and checks node identity before applying load events; missing, loading,
 and failed artwork retain a local placeholder.
 
-MainScene retains the hidden browser while DvdPlayer is open. Back from the DVD restores the app header and focuses the retained browser grid without fetching
-library data or rebuilding poster nodes. Selection and scroll position remain intact.
+MainScene retains the hidden browser while DvdPlayer is open. Back from the DVD restores the app header and focuses the retained browser grid without waiting for bookmark refresh or rebuilding poster nodes. Selection and scroll position remain intact.
 Reopening DVDs from Home creates a new browser and fetches fresh data. Each successful library load replaces the groups and grid content rather than appending; entries removed by the backend disappear on that load. Entries are not filtered by metadata, poster availability, disc number, or side number.
 Loading blocks selection until its correlated request completes. Closing a page
-cancels its request and ignores stale responses. Authentication expiry follows
-the existing task observation route. Account/session reset removes both pages.
+cancels its request and ignores stale responses. JellyfinApi reports current authentication failures
+to AuthController. Account/session reset removes both pages.
 Identify, scanning, and metadata configuration remain in Jellyfin administration.
 
 ## DVD title layout settings
@@ -167,17 +166,24 @@ choices. Authored audio choices are owned by libdvdnav on the server.
 
 ### Ownership
 
+The DVD implementation lives in `features/dvd/`. The library and player share
+`DvdPickerContent` through the disc and resume dialogs. The disc list uses
+`DvdPickerItem`. Each dialog maps the picker's `selectedItem` to its own result.
+SettingsContent hosts the feature's settings panel and SettingsStore persists
+the account preference.
+
 `DvdPlayer` owns the current session revision, command queue, focus, and visible
 media. Feature-local `Rendering.bs` handles menu artwork, previews, and button
 geometry; `MenuModel.bs` contains only aspect-ratio fitting. `Playback.bs` owns
 finite Roku Video units and reports actual player events. `SessionContracts.bs`
-names the native states, commands, and task events. No DVD helpers move to source.
+names the native states, commands, and task events.
 
-`DvdSessionTask` owns the authenticated HTTP session lifetime: start, serialized
-commands, status polls, 30-second heartbeats, and DELETE cleanup. `DvdLibraryTask`
-loads the library catalog, titles and disc manifests. MainScene passes the selected
-DVD title to the player as `request.title`. MainScene owns only routing and the
-explicit server/token/user session handoff. Existing playback controllers and
+`DvdSessionTask` owns startup, serialized commands, status polls, 30-second
+heartbeats and cleanup. `DvdLibraryTask` loads the catalog, titles and manifests.
+`DvdFiltersTask` loads the filter catalog. All three call
+[`JellyfinApi.Starbase.Dvd`](jellyfin-api.md) with the session generation captured
+when MainScene opened the browser. MainScene passes the selected title in
+`request.title`. Pages retain credentials for native media and artwork only. Existing playback controllers and
 watched-state flows are not involved. The old `DvdPlaybackTask` is removed.
 
 ### Lifecycle and commands
@@ -445,7 +451,10 @@ notifies the browser after worker cleanup, preventing bookmark refresh from
 racing the save without blocking navigation behind network timeouts. Pending
 title selection waits for cleanup and refresh; folder navigation and Back remain
 available. Browser deactivation releases the completion observer.
-Forced page teardown leaves that cleanup to the detached worker. Completed media
+Forced page teardown leaves that cleanup to the detached worker. A stale session
+or an authentication rejection published by the API ends remaining requests.
+The worker still signals completion. The final position may be lost and the
+backend expires any remaining session. Completed media
 is not saved again on exit; actual EOF still sends `complete`.
 
 After playback, DvdLibraryPage refreshes library user data and merges it by disc ID
@@ -909,10 +918,10 @@ stop/resume; confirm timeline stability and rejection of the previous stream's d
 
 ### Recovery and current verification coverage
 
-Manifest loading, native-session requests, and filter discovery forward expired
-authentication to MainScene's existing account-scoped sign-in recovery. Requests
-from detached players are ignored. Access-denied responses remain distinct from
-expired authentication.
+JellyfinApi publishes current token rejections to AuthController, including those
+from a detached worker. Responses from a previous generation cannot expire the
+current account. DVD pages release their tasks without publishing another rejection.
+Access-denied responses remain distinct from expired authentication.
 
 Filter catalogs follow the controlled three-category contract. Parsing/shape
 failure uses the existing load-failure/retry presentation and disables effect
@@ -994,7 +1003,7 @@ continuation and EOF retries retain their existing fast schedules. Closing contr
 cannot slow an outstanding filter acknowledgment. Stop/DELETE cleanup and heartbeats
 remain independent of visibility.
 
-`source/DvdTimeline.bs` owns pure numeric validation, whole-mapping preparation and
+`features/dvd/helpers/DvdTimeline.bs` owns pure numeric validation, whole-mapping preparation and
 binary position lookup. The page's Timeline helper owns a lazy cache for the current
 accepted snapshot. Hidden controls do no timeline validation or presentation writes.
 The first visible update validates all ranges, including later invalid entries;

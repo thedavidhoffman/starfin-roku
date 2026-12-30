@@ -2,7 +2,7 @@
 
 `features/api/jellyfin/JellyfinApi.bs` provides the shared request functions for
 authenticated Jellyfin and Starbase endpoints. Import `pkg:/source/api/JellyfinApi.bs`
-from task-side code. Collections, movie details and playback metadata use this API.
+from task-side code. Collections, DVD, movie details and playback metadata use this API.
 
 Shared transport and payload helpers live directly in `features/api/`.
 Jellyfin endpoints live alongside `JellyfinApi.bs` and Starbase extensions
@@ -57,6 +57,22 @@ continues to use the original request credentials.
 - `JellyfinApi.Starbase.EnhancedCollections.GetTemplates(sessionGeneration)`
   requests the template index. `GetTemplate(templateId, sessionGeneration)`
   also returns the relative template path used to resolve artwork.
+
+## Starbase DVD
+
+Import `pkg:/source/api/Dvd.bs` for `JellyfinApi.Starbase.Dvd`. Each operation requires
+the generation captured when MainScene opened the DVD browser.
+
+- `GetLibraries`, `GetLibrary` and `GetDiscManifest` load the catalog, titles and disc.
+  Bookmark refresh uses the same library endpoint. `GetFilters` has a three-second timeout.
+- `CreateSession`, `GetSession`, `SendCommand`, `SendHeartbeat`, `GetPlaylist` and
+  `DeleteSession` use a ten-second timeout and double-precision JSON parsing.
+  Commands carry their action for logging. Playlist readiness uses the API,
+  while Roku Video performs streaming.
+
+Tasks validate server-provided links against the selected library, disc, session
+or playback identity. The API accepts those links with or without a leading slash.
+The session worker owns retries, cancellation and [cleanup](dvd-menu-demo.md).
 
 ## Session changes and errors
 
