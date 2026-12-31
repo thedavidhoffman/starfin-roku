@@ -1,0 +1,47 @@
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+
+' A response callback can request a retry before the Task that published the
+' response has finished running. Roku ignores control = "RUN" while the Task
+' is still in RUN, so the retry never starts and the caller can wait forever.
+'
+' Rotate through caller-owned Task nodes to start the request on an idle node.
+' See https://developer.roku.com/dev/docs/threads
+class TaskPool
+    private nodes as object
+    private nextIndex as integer
+
+    '---------------------------------------------------------------------------
+    ' new
+    '---------------------------------------------------------------------------
+    sub new(nodes as object)
+        m.nodes = nodes
+        m.nextIndex = 0
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' Run
+    '---------------------------------------------------------------------------
+    function Run(request as object) as boolean
+        for offset = 0 to m.nodes.Count() - 1
+            index = (m.nextIndex + offset) mod m.nodes.Count()
+            task = m.nodes[index]
+            if task.state = TaskControl.State.Running then continue for
+
+            m.nextIndex = (index + 1) mod m.nodes.Count()
+            task.request = request
+            task.control = TaskControl.Command.Run
+            return true
+        end for
+        return false
+    end function
+
+    '---------------------------------------------------------------------------
+    ' Stop
+    '---------------------------------------------------------------------------
+    sub Stop()
+        ' Keep the rotation position across cancellation and immediate replacement.
+        for each task in m.nodes
+            task.control = TaskControl.Command.Stop
+        end for
+    end sub
+end class

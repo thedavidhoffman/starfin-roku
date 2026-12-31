@@ -1,3 +1,4 @@
+import { latestPlaybackInfo } from '../support/playback-info.mjs';
 import assert from 'node:assert/strict';
 import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { captureEvidence } from '../support/evidence.mjs';
@@ -73,7 +74,8 @@ describe('Starfin unified media options', function () {
       await openOptions(environment, true);
       await waitFor(async () => await value(environment, '#videoPlayer.state') === 'paused', 'playback to pause for options');
       await captureEvidence(this, 'media-options-playing-information');
-      const sourcePath = '#playbackController.0.#playbackInfoTask.response.payload.MediaSources.0';
+      const { path } = await latestPlaybackInfo(environment);
+      const sourcePath = path + '.payload.MediaSources.0';
       const serverIndex = await value(environment, `${sourcePath}.DefaultSubtitleStreamIndex`);
       const streams = await value(environment, `${sourcePath}.MediaStreams`);
       assert.ok(Array.isArray(streams), 'Negotiated source streams must be available.');
@@ -85,7 +87,7 @@ describe('Starfin unified media options', function () {
           if (type === 'Subtitle' && streamIndex === serverIndex) expectedIndex = serverIndex;
         }
       }
-      assert.equal(await value(environment, '#playbackController.0.#playbackInfoTask.response.subtitleStreamIndex'), expectedIndex);
+      assert.equal(await value(environment, path + '.subtitleStreamIndex'), expectedIndex);
       assert.equal(await value(environment, '#overlayHost.0.optionsContext.selection.subtitleStreamIndex'), -2);
       assert.equal(await value(environment, '#overlayHost.0.optionsContext.resolvedSubtitleStreamIndex'), expectedIndex);
 

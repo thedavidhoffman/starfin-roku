@@ -1,3 +1,4 @@
+import { latestPlaybackInfo } from '../support/playback-info.mjs';
 import assert from 'node:assert/strict';
 import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { waitFor } from '../support/lifecycle.mjs';
@@ -9,7 +10,6 @@ import { snapshotWatchItem, watchApi } from '../support/watch-browse.mjs';
 
 const movieTitle = 'The Super Mario Galaxy Movie';
 const burnInKey = 'subtitle-burn-in-mode';
-const playbackInfo = '#playbackController.0.#playbackInfoTask.response';
 
 async function focusListTitle(environment, list, title) {
   const count = await value(environment, list + '.content.getChildCount()');
@@ -40,6 +40,7 @@ async function waitForExternalTrack(environment, movieId, stream) {
   await waitForVideo(environment, movieId);
   let nativeState;
   return waitFor(async () => {
+    const { path: playbackInfo } = await latestPlaybackInfo(environment);
     const tracks = await value(environment, playbackInfo + '.externalSubtitleTracks');
     const selected = await value(environment, '#videoPlayer.subtitleTrack');
     const mode = await value(environment, '#videoPlayer.globalCaptionMode');
@@ -108,6 +109,7 @@ describe('Starfin external subtitle playback', function () {
     await environment.ecp.sendInput({ params: { contentId: movie.Id, mediaType: 'movie' } });
     await waitForVideo(environment, movie.Id);
 
+    const { path: playbackInfo } = await latestPlaybackInfo(environment);
     const sourceId = await value(environment, playbackInfo + '.payload.MediaSources.0.Id');
     const source = movie.MediaSources.find(entry => entry.Id === sourceId);
     assert.ok(source, 'The negotiated movie version must exist in Jellyfin.');

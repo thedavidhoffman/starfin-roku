@@ -9,6 +9,17 @@ namespace tests
     class VideoPlayerTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
+            scene = m.top.getScene()
+            m.loadingSpinner = scene.findNode("loadingSpinner")
+            if m.loadingSpinner = invalid then
+                m.loadingSpinner = CreateObject("roSGNode", "Spinner")
+                m.loadingSpinner.id = "loadingSpinner"
+                scene.appendChild(m.loadingSpinner)
+            end if
+
+            m.firstInfoTask = { state: "init", request: invalid, control: "" }
+            m.secondInfoTask = { state: "init", request: invalid, control: "" }
+            m.node.playbackInfoTaskPool = new TaskPool([m.firstInfoTask, m.secondInfoTask])
             m.node.playback.hasReportedStart = true
             m.node.playback.hasEmittedFinalProgress = false
             m.node.playback.episodeProgressReport = invalid
@@ -217,10 +228,7 @@ namespace tests
             m.node.playback.phase = "resolving"
             m.node.playback.requestId = 4
             m.node.activePlayback.request = { itemId: "active-item" }
-            m.node.playbackInfoTask = { response: { ok: true, requestId: 3 } }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: true, requestId: 3 }
 
             m.assertEqual(m.node.activePlayback.request.itemId, "active-item")
         end function
@@ -261,10 +269,7 @@ namespace tests
             m.node.playback.phase = "resolving"
             m.node.playback.requestId = 6
             m.node.pendingPlaybackRequest = { requestId: 6, itemId: "failed-item" }
-            m.node.playbackInfoTask = { response: { ok: false, requestId: 6, errorMessage: "Failed" } }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: 6, errorMessage: "Failed" }
 
             m.assertEqual(m.node.activePlayback.session.itemId, "movie-1")
             m.assertEqual(m.node.activePlayback.playSessionId, "old-session")
@@ -1380,7 +1385,7 @@ namespace tests
         @it("preserves an audio replacement through outgoing finished events")
         function _()
             m.prepareOrdinaryReplacement()
-            request = m.node.playbackInfoTask.request
+            request = m.firstInfoTask.request
             m.node.videoPlayer.state = "finished"
 
             'bs:disable-next-line 1140
@@ -1388,9 +1393,9 @@ namespace tests
             'bs:disable-next-line 1140
             onVideoStateChanged()
 
-            m.assertEqual(m.node.playbackInfoTask.request, request)
+            m.assertEqual(m.firstInfoTask.request, request)
             m.assertEqual(request.audioStreamIndex, 2)
-            m.assertEqual(m.node.playbackInfoTask.control, "run")
+            m.assertEqual(m.firstInfoTask.control, "run")
             m.assertEqual(m.node.playback.phase, "resolving")
             m.assertFalse(m.node.recovery.sameModeRetryUsed)
             m.assertInvalid(m.top.playbackProgressChanged)
@@ -1411,7 +1416,7 @@ namespace tests
             onVideoStateChanged()
 
             m.assertEqual(m.node.playback.requestId, requestId)
-            m.assertEqual(m.node.playbackInfoTask.request.videoMode, "transcode-no-remux")
+            m.assertEqual(m.secondInfoTask.request.videoMode, "transcode-no-remux")
             m.assertFalse(m.node.recovery.sameModeRetryUsed)
             m.assertEqual(m.top.playbackFailed, "")
         end function
@@ -1432,8 +1437,8 @@ namespace tests
 
             m.assertTrue(started)
             m.assertEqual(m.node.playback.requestId, requestId)
-            m.assertEqual(m.node.playbackInfoTask.request.itemId, "episode-2")
-            m.assertEqual(m.node.playbackInfoTask.control, "run")
+            m.assertEqual(m.secondInfoTask.request.itemId, "episode-2")
+            m.assertEqual(m.secondInfoTask.control, "run")
             m.assertFalse(m.top.playbackProgressChanged.isFinished)
             m.assertFalse(m.node.recovery.sameModeRetryUsed)
         end function
@@ -1466,13 +1471,10 @@ namespace tests
             request = PlaybackRequest.WithChanges(m.node.pendingPlaybackRequest, { audioStreamIndex: 3 })
             'bs:disable-next-line 1140
             dispatchStreamRestart(request, "new selection", "new selection")
-            m.node.playbackInfoTask.response = { ok: true, requestId: oldId }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: true, requestId: oldId }
 
             m.assertEqual(m.node.playback.phase, "resolving")
-            m.assertEqual(m.node.playbackInfoTask.request.audioStreamIndex, 3)
+            m.assertEqual(m.secondInfoTask.request.audioStreamIndex, 3)
             m.assertEqual(m.node.activePlayback.playSessionId, "old-session")
         end function
 
@@ -1497,16 +1499,78 @@ namespace tests
         function _()
             m.prepareOrdinaryReplacement()
             oldId = m.node.playback.requestId
-            m.node.playbackInfoTask.response = { ok: false, requestId: oldId, errorMessage: "failed" }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: oldId, errorMessage: "failed" }
 
             m.assertTrue(m.node.playback.requestId > oldId)
             m.assertTrue(m.node.recovery.sameModeRetryUsed)
             m.assertEqual(m.node.playback.phase, "resolving")
-            m.assertEqual(m.node.playbackInfoTask.request.audioStreamIndex, 2)
-            m.assertEqual(m.node.playbackInfoTask.request.startPositionTicks, 22000000000&)
+            m.assertEqual(m.firstInfoTask.control, "stop")
+            m.assertEqual(m.secondInfoTask.control, "run")
+            m.assertEqual(m.secondInfoTask.request.audioStreamIndex, 2)
+            m.assertEqual(m.secondInfoTask.request.startPositionTicks, 22000000000&)
+        end function
+
+        @it("resumes playback when the alternate task resolves the retry")
+        function _()
+            m.prepareOrdinaryReplacement()
+            firstId = m.firstInfoTask.request.requestId
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: firstId, errorMessage: "Failed" }
+            retryId = m.secondInfoTask.request.requestId
+
+            m.acceptRecoveryContent("playbackInfoTaskAlternate")
+            m.node.videoPlayer.state = "playing"
+            'bs:disable-next-line 1140
+            onVideoStateChanged()
+
+            m.assertTrue(retryId > firstId)
+            m.assertEqual(m.node.activePlayback.requestId, retryId)
+            m.assertEqual(m.node.activePlayback.playSessionId, "recovered-session")
+            m.assertEqual(m.node.playback.phase, "active")
+            m.assertTrue(m.node.playback.isPlaying)
+            m.assertFalse(m.loadingSpinner.visible)
+        end function
+
+        @it("dispatches the remux retry on the first task when the alternate reports failure")
+        function _()
+            m.prepareOrdinaryReplacement()
+            firstId = m.firstInfoTask.request.requestId
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: firstId, errorMessage: "Failed" }
+            secondId = m.secondInfoTask.request.requestId
+
+            m.top.findNode("playbackInfoTaskAlternate").response = { ok: false, requestId: secondId, errorMessage: "Failed again" }
+
+            m.assertTrue(secondId > firstId)
+            m.assertTrue(m.firstInfoTask.request.requestId > secondId)
+            m.assertEqual(m.firstInfoTask.request.videoMode, "transcode-allow-remux")
+            m.assertEqual(m.firstInfoTask.control, "run")
+            m.assertEqual(m.secondInfoTask.control, "stop")
+            m.assertEqual(m.node.playback.phase, "resolving")
+        end function
+
+        @it("closes playback when neither task can start a replacement")
+        function _()
+            m.firstInfoTask.state = "run"
+            m.secondInfoTask.state = "run"
+
+            m.prepareOrdinaryReplacement()
+
+            m.assertEqual(m.node.playback.phase, "stopped")
+            m.assertFalse(m.node.playback.startupPending)
+            m.assertTrue(m.top.closeRequested)
+            m.assertEqual(m.top.playbackFailed, "Unable to start playback. Please try again.")
+        end function
+
+        @it("dismisses the startup spinner when both tasks are busy during a retry")
+        function _()
+            m.prepareOrdinaryReplacement()
+            m.assertTrue(m.loadingSpinner.visible)
+            m.firstInfoTask.state = "run"
+            m.secondInfoTask.state = "run"
+
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: m.firstInfoTask.request.requestId, errorMessage: "Failed" }
+
+            m.assertEqual(m.loadingSpinner.control, "stop")
+            m.assertFalse(m.loadingSpinner.visible)
         end function
 
         @it("ignores a matching late response after replacement is cancelled")
@@ -1520,7 +1584,7 @@ namespace tests
             m.assertEqual(m.node.playback.phase, "stopped")
             m.assertEqual(m.node.activePlayback.playSessionId, "old-session")
             m.assertEqual(m.node.videoPlayer.control, "stop")
-            m.assertEqual(m.node.playbackInfoTask.control, "stop")
+            m.assertEqual(m.firstInfoTask.control, "stop")
         end function
 
         @it("ignores outgoing terminal events after cancellation")
@@ -1563,7 +1627,6 @@ namespace tests
             m.preparePrematureFinish(2200, 4370)
             m.node.videoPlayer.state = "playing"
             m.node.videoPlayer.position = 2200
-            m.node.playbackInfoTask = { control: "", request: invalid, response: invalid }
             request = PlaybackRequest.WithChanges(m.node.activePlayback.request, { server: "http://server", token: "token", userId: "user", startPositionTicks: 22000000000&, audioStreamIndex: 2 })
             'bs:disable-next-line 1140
             dispatchStreamRestart(request, "test audio change", "test audio change")
@@ -1574,7 +1637,7 @@ namespace tests
         @it("keeps the full transcode request running after outgoing error to finished")
         function _()
             m.prepareRecoveryTransition()
-            request = m.node.playbackInfoTask.request
+            request = m.firstInfoTask.request
             m.node.videoPlayer.state = "finished"
             m.node.videoPlayer.position = 0
 
@@ -1585,8 +1648,8 @@ namespace tests
 
             m.assertEqual(request.videoMode, "transcode-no-remux")
             m.assertEqual(request.startPositionTicks, 22000000000&)
-            m.assertEqual(m.node.playbackInfoTask.request, request)
-            m.assertEqual(m.node.playbackInfoTask.control, "run")
+            m.assertEqual(m.firstInfoTask.request, request)
+            m.assertEqual(m.firstInfoTask.control, "run")
             m.assertEqual(m.node.playback.phase, "resolving")
             m.assertTrue(m.node.playback.startupPending)
             m.assertEqual(m.node.playback.position, 2200.0)
@@ -1624,7 +1687,7 @@ namespace tests
             onVideoStateChanged()
 
             m.assertEqual(m.node.playback.requestId, requestId)
-            m.assertEqual(m.node.playbackInfoTask.control, "run")
+            m.assertEqual(m.firstInfoTask.control, "run")
             m.assertEqual(m.top.playbackFailed, "")
         end function
 
@@ -1665,14 +1728,11 @@ namespace tests
         function _()
             m.prepareRecoveryTransition()
             m.stubCall(AppMessage.Show, m.captureRequestFailureMessage)
-            m.node.playbackInfoTask.response = { ok: false, requestId: m.node.playback.requestId, errorMessage: "Request failed" }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: m.node.playback.requestId, errorMessage: "Request failed" }
 
             m.assertEqual(m.node.playback.phase, "stopped")
             m.assertTrue(m.top.playbackFailed <> "")
-            m.assertEqual(m.node.playbackInfoTask.control, "stop")
+            m.assertEqual(m.firstInfoTask.control, "stop")
         end function
 
         @it("allows removal to cancel pending recovery and preserve progress")
@@ -1683,7 +1743,8 @@ namespace tests
             stopForRemoval()
 
             m.assertEqual(m.node.playback.phase, "stopped")
-            m.assertEqual(m.node.playbackInfoTask.control, "stop")
+            m.assertEqual(m.firstInfoTask.control, "stop")
+            m.assertEqual(m.secondInfoTask.control, "stop")
             m.assertFalse(m.top.playbackProgressChanged.isFinished)
             m.assertEqual(m.top.playbackProgressChanged.positionTicks, 22000000000&)
         end function
@@ -1698,16 +1759,13 @@ namespace tests
             m.node.recovery.originalMode = PlaybackMode.Mode.Automatic
             m.node.recovery.effectiveMode = PlaybackMode.Mode.TranscodeAllowRemux
             m.node.recovery.sameModeRetryUsed = true
-            m.node.playbackInfoTask = { control: "", request: invalid, response: invalid }
             'bs:disable-next-line 1140
             onVideoStateChanged()
         end sub
 
-        private sub acceptRecoveryContent()
+        private sub acceptRecoveryContent(taskId = "playbackInfoTask" as string)
             request = m.node.pendingPlaybackRequest
-            m.node.playbackInfoTask.response = { ok: true, requestId: request.requestId, item: request.item, playSessionId: "recovered-session", startPositionTicks: 22000000000&, streamUrl: "http://server/video.m3u8", streamFormat: "hls", audioStreamIndex: 1, subtitleStreamIndex: -1, subtitleDeliveryMethod: "none" }
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode(taskId).response = { ok: true, requestId: request.requestId, item: request.item, playSessionId: "recovered-session", startPositionTicks: 22000000000&, streamUrl: "http://server/video.m3u8", streamFormat: "hls", audioStreamIndex: 1, subtitleStreamIndex: -1, subtitleDeliveryMethod: "none" }
         end sub
 
         private sub preparePrematureFinish(position as float, runtime as float)
@@ -1962,10 +2020,7 @@ namespace tests
             m.node.recovery.originalMode = PlaybackMode.Mode.TranscodeNoRemux
             m.node.recovery.effectiveMode = PlaybackMode.Mode.TranscodeNoRemux
             m.node.recovery.sameModeRetryUsed = true
-            m.node.playbackInfoTask = { response: { ok: false, requestId: 6, status: 403, failureKind: "accessDenied", errorMessage: "Forbidden" } }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: false, requestId: 6, status: 403, failureKind: "accessDenied", errorMessage: "Forbidden" }
 
             m.assertEqual(m.top.playbackFailed, "Unable to play this item. The server denied access.")
             m.assertTrue(m.top.closeRequested)
@@ -2279,8 +2334,8 @@ namespace tests
             onMediaOptionsApplyTimerFire()
 
             m.assertEqual(m.node.playback.requestId, previousRequestId + 1)
-            m.assertEqual(m.node.playbackInfoTask.request.audioStreamIndex, 3)
-            m.assertEqual(m.node.playbackInfoTask.request.subtitleStreamIndex, -1)
+            m.assertEqual(m.firstInfoTask.request.audioStreamIndex, 3)
+            m.assertEqual(m.firstInfoTask.request.subtitleStreamIndex, -1)
             m.assertEqual(m.node.activePlayback.subtitleStreamIndex, 2)
         end function
 
@@ -2500,7 +2555,6 @@ namespace tests
             m.node.videoPlayer.availableSubtitleTracks = []
             m.node.playback.duration = 120
             m.node.playback.position = 10
-            m.node.playbackInfoTask = { request: invalid, control: "" }
             m.node.mediaOptions.session = invalid
             m.node.mediaOptions.pendingCommit = {
                 session: {
@@ -2621,10 +2675,7 @@ namespace tests
         function _()
             m.prepareOptions({})
             m.node.playback.phase = "resolving"
-            m.node.playbackInfoTask.response = { ok: true, requestId: m.node.playback.requestId - 1, subtitleStreamIndex: 5 }
-
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: true, requestId: m.node.playback.requestId - 1, subtitleStreamIndex: 5 }
 
             m.assertEqual(m.node.activePlayback.subtitleStreamIndex, 2)
         end function
@@ -2677,7 +2728,6 @@ namespace tests
             m.node.activePlayback.context.item.RunTimeTicks = 6000000000&
             m.node.activePlayback.request.item = m.node.activePlayback.context.item
             m.node.pendingPlaybackRequest = invalid
-            m.node.playbackInfoTask = { control: "", request: invalid, response: invalid }
             m.node.mediaOptions.session = invalid
             m.node.overlay.area = "none"
             'bs:disable-next-line 1140
@@ -2698,9 +2748,7 @@ namespace tests
 
         private sub acceptAutomaticSkipRecovery()
             request = m.node.pendingPlaybackRequest
-            m.node.playbackInfoTask.response = { ok: true, requestId: request.requestId, item: request.item, playSessionId: "recovered-skip", startPositionTicks: request.startPositionTicks, streamUrl: "http://server/video.m3u8", streamFormat: "hls", audioStreamIndex: 1, subtitleStreamIndex: -1, subtitleDeliveryMethod: "none" }
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("playbackInfoTask").response = { ok: true, requestId: request.requestId, item: request.item, playSessionId: "recovered-skip", startPositionTicks: request.startPositionTicks, streamUrl: "http://server/video.m3u8", streamFormat: "hls", audioStreamIndex: 1, subtitleStreamIndex: -1, subtitleDeliveryMethod: "none" }
         end sub
 
         @it("restores a paused stream restart before skipping Intro")

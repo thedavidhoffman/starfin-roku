@@ -1,3 +1,4 @@
+import { latestPlaybackInfo } from '../support/playback-info.mjs';
 import assert from 'node:assert/strict';
 import { ensureAuthenticated } from '../support/authentication.mjs';
 import { addEvidenceMetadata } from '../support/evidence.mjs';
@@ -48,7 +49,7 @@ describe('Starfin stream restart position', function () {
       assert.ok(capturedPosition >= target && capturedPosition <= target + 5,
         `Initial playback must pause between ${target} and ${target + 5}; got ${capturedPosition}.`);
       const player = '#playbackController.0';
-      const previousRequest = await value(environment, `${player}.#playbackInfoTask.response.requestId`);
+      const previousRequest = (await latestPlaybackInfo(environment)).requestId;
       if (!await value(environment, '#playbackControls.visible')) await press(environment, 'Up');
       await environment.odc.callFunc({ base: 'scene', keyPath: '#playbackControls', funcName: 'focusMediaOptions' });
       await press(environment, 'Ok');
@@ -63,7 +64,6 @@ describe('Starfin stream restart position', function () {
       // an early landing play forward and conceal the rewind we are testing.
       const firstPlaying = await waitFor(async () => {
         const paths = {
-          requestId: `${player}.#playbackInfoTask.response.requestId`,
           mode: `${player}.playRequest.videoMode`,
           requestedTicks: `${player}.playRequest.startPositionTicks`,
           state: '#videoPlayer.state', position: '#videoPlayer.position',
@@ -71,9 +71,7 @@ describe('Starfin stream restart position', function () {
           actualStart: '#videoPlayer.bufferingStatus.actualStart',
           seekMode: '#videoPlayer.seekMode'
         };
-        const response = await environment.odc.getValues({ requests: Object.fromEntries(
-          Object.entries(paths).map(([key, keyPath]) => [key, { base: 'scene', keyPath }])) });
-        const snapshot = Object.fromEntries(Object.keys(paths).map(key => [key, response.results[key]?.value]));
+        const snapshot = await latestPlaybackInfo(environment, 'response', paths);
         return snapshot.requestId > previousRequest && snapshot.mode === 'transcode-no-remux'
           && snapshot.state === 'playing' && snapshot.position > 0 ? snapshot : false;
       }, 'first playing position after stream restart', 120000);

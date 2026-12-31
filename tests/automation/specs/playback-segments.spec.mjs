@@ -1,3 +1,4 @@
+import { latestPlaybackInfo } from '../support/playback-info.mjs';
 import assert from 'node:assert/strict';
 import { ensureAuthenticated } from '../support/authentication.mjs';
 import { captureEvidence, addEvidenceMetadata } from '../support/evidence.mjs';
@@ -250,8 +251,7 @@ describe('Starfin official Intro and Outro playback', function () {
       await environment.odc.callFunc({ base: 'scene', keyPath: '#playbackControls', funcName: 'focusMediaOptions' });
       await press(environment, 'Ok');
       await waitFor(async () => await value(environment, '#overlayHost.0.subtype()') === 'MediaOptionsDialog', 'Media Options');
-      const requestPath = '#playbackController.0.#playbackInfoTask.request';
-      const previousRequest = await value(environment, `${requestPath}.requestId`);
+      const previousRequest = (await latestPlaybackInfo(environment, 'request')).requestId;
       assert.ok(Number.isInteger(previousRequest), 'The active video playback request must have an ID.');
       await press(environment, 'Down');
       await press(environment, 'Right');
@@ -261,7 +261,7 @@ describe('Starfin official Intro and Outro playback', function () {
       await waitFor(async () => await value(environment, '#overlayHost.getChildCount()') === 0,
         'Media Options to close');
       if (type === 'Intro') {
-        await waitFor(async () => await value(environment, `${requestPath}.requestId`) > previousRequest
+        await waitFor(async () => (await latestPlaybackInfo(environment, 'request')).requestId > previousRequest
           && await value(environment, '#playbackController.0.playRequest.videoMode') === 'transcode-no-remux'
           && await value(environment, '#videoPlayer.state') === 'playing', 'changed stream to resume', 120000);
       } else {
@@ -275,7 +275,7 @@ describe('Starfin official Intro and Outro playback', function () {
             if (await value(environment, `${candidate}.subtype()`) === 'TVEpisodeUpNextAutoPlay'
               && await value(environment, `${candidate}.visible`) === true) return true;
           }
-          return await value(environment, `${requestPath}.requestId`) > previousRequest
+          return (await latestPlaybackInfo(environment, 'request')).requestId > previousRequest
             && await value(environment, '#playbackController.0.playRequest.videoMode') === 'transcode-no-remux'
             && await value(environment, '#videoPlayer.state') === 'playing';
         }, 'changed Outro stream to resume or complete automatically', 120000);

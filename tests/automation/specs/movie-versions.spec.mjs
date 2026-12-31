@@ -1,3 +1,4 @@
+import { latestPlaybackInfo } from '../support/playback-info.mjs';
 import assert from 'node:assert/strict';
 import { authorizationHeader } from '../support/jellyfin-auth.mjs';
 import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
@@ -121,8 +122,7 @@ describe('Starfin movie versions', function () {
         await environment.ecp.sendKeypress(environment.ecp.Key.Play);
         await waitFor(async () => await value(environment, '#videoPlayer.state') === 'paused', 'movie pause');
       }
-      const taskPath = '#playbackController.0.#playbackInfoTask';
-      const firstRequest = await value(environment, `${taskPath}.response.requestId`);
+      const firstRequest = (await latestPlaybackInfo(environment)).requestId;
       assert.ok(Number.isInteger(firstRequest), 'Initial playback negotiation must have a request ID.');
       await openOptions(environment, true);
       const capturedPosition = await value(environment, '#videoPlayer.position');
@@ -130,11 +130,12 @@ describe('Starfin movie versions', function () {
       await captureEvidence(this, `movie-versions-player-${paused ? 'paused' : 'playing'}-pending`);
       await closeOptions(environment);
       await waitFor(async () => {
+        const { path, requestId } = await latestPlaybackInfo(environment);
         const state = {
-          requestId: await value(environment, `${taskPath}.response.requestId`),
-          ok: await value(environment, `${taskPath}.response.ok`),
-          errorMessage: await value(environment, `${taskPath}.response.errorMessage`),
-          mediaSourceId: await value(environment, `${taskPath}.response.mediaSourceId`),
+          requestId,
+          ok: await value(environment, `${path}.ok`),
+          errorMessage: await value(environment, `${path}.errorMessage`),
+          mediaSourceId: await value(environment, `${path}.mediaSourceId`),
           requestedSourceId: await value(environment, '#playbackController.0.playRequest.mediaSourceId'),
           videoState: await value(environment, '#videoPlayer.state')
         };

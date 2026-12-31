@@ -1,6 +1,7 @@
 import "pkg:/components/subtitles/controllers/SubtitlePlaybackController.bs"
 import "pkg:/source/ui/Remote.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/diagnostics/ActivityLog.bs"
 import "pkg:/source/playback/MediaControl.bs"
 import "pkg:/source/ui/AnimationControl.bs"
@@ -52,6 +53,7 @@ import "pkg:/components/pages/Video/VideoPlayer/Helpers/PlaybackDiagnostics.bs"
 sub init()
     initReferences()
     initStartupArtwork()
+    initPlaybackInfoTaskPool()
     initHandlers()
 end sub
 
@@ -70,7 +72,6 @@ sub initReferences()
     m.musicVideoArtistLabel = m.top.findNode("musicVideoArtistLabel")
     m.musicVideoTitleLabel = m.top.findNode("musicVideoTitleLabel")
     m.playbackActionButton = m.top.findNode("playbackActionButton")
-    m.playbackInfoTask = m.top.findNode("playbackInfoTask")
     m.episodeQueueTask = m.top.findNode("episodeQueueTask")
     m.mediaSegmentsTask = m.top.findNode("mediaSegmentsTask")
     m.playstateTask = m.top.findNode("playstateTask")
@@ -155,12 +156,26 @@ sub initReferences()
 end sub
 
 '-------------------------------------------------------------------------------
+' initPlaybackInfoTaskPool
+'-------------------------------------------------------------------------------
+sub initPlaybackInfoTaskPool()
+    tasks = [
+        m.top.findNode("playbackInfoTask")
+        m.top.findNode("playbackInfoTaskAlternate")
+    ]
+    m.playbackInfoTaskPool = new TaskPool(tasks)
+
+    for each task in tasks
+        task.observeField("response", "onPlaybackInfoResponse")
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
     m.startupArtwork.logo.observeField("loadStatus", "onStartupArtworkLoadStatusChanged")
     m.startupArtwork.backdrop.observeField("loadStatus", "onStartupArtworkLoadStatusChanged")
-    m.playbackInfoTask.observeField("response", "onPlaybackInfoResponse")
     m.episodeQueueTask.observeField("response", "onEpisodeQueueResponse")
     m.mediaSegmentsTask.observeField("response", "onMediaSegmentsResponse")
     m.playbackCompletionTask.observeField("response", "onPlaybackCompletionResponse")
@@ -342,7 +357,7 @@ sub stopPlayback(preserveRecovery = false as boolean)
     clearStartupArtwork()
     m.playback.phase = PlaybackSession.Phase.Stopped
     if m.playback <> invalid then m.playback.startupPending = false
-    m.playbackInfoTask.control = TaskControl.Command.Stop
+    m.playbackInfoTaskPool.Stop()
     cancelMediaSegmentsLoad()
     m.mediaOptionsApplyTimer.control = TimerControl.Command.Stop
     stopPlaybackRecoveryTimers()

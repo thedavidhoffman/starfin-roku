@@ -1,3 +1,4 @@
+import { latestPlaybackInfo } from '../support/playback-info.mjs';
 import assert from 'node:assert/strict';
 import { ensureAuthenticated, relaunchAuthenticatedStarfin } from '../support/authentication.mjs';
 import { addEvidenceMetadata, captureEvidence } from '../support/evidence.mjs';
@@ -74,7 +75,7 @@ describe('Starfin remote OK and PLAY workflows', function () {
             await waitForVideo(environment, selected.id);
             assert.equal(await value(environment, '#dynamicPageHost.getChildCount()'), 0, 'Home PLAY must not create details.');
             if (row.kind === 'continueWatching') {
-              assert.equal(await value(environment, '#playbackController.0.#playbackInfoTask.response.startPositionTicks'), selected.savedPositionTicks,
+              assert.equal(await value(environment, (await latestPlaybackInfo(environment)).path + '.startPositionTicks'), selected.savedPositionTicks,
                 'Continue Watching must resume from the selected item saved position.');
             }
             await closeVideo(environment, '#homePage', selected.focus);

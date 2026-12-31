@@ -1,0 +1,96 @@
+import "pkg:/source/task-lifecycle/TaskPool.bs"
+
+namespace tests
+
+    @suite("TaskPool")
+    class TaskPoolTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.firstTask = { state: "init", control: "", request: invalid }
+            m.secondTask = { state: "init", control: "", request: invalid }
+            m.pool = new TaskPool([m.firstTask, m.secondTask])
+        end function
+
+        @describe("dispatch")
+
+        @it("starts the first task with the caller's request")
+        function _()
+            started = m.pool.Run({ requestId: 7, itemId: "movie" })
+
+            m.assertTrue(started)
+            m.assertEqual(m.firstTask.request, { requestId: 7, itemId: "movie" })
+            m.assertEqual(m.firstTask.control, "run")
+            m.assertInvalid(m.secondTask.request)
+        end function
+
+        @it("alternates even when the prior task has already stopped")
+        function _()
+            m.pool.Run({ requestId: 1 })
+            m.firstTask.state = "stop"
+
+            m.pool.Run({ requestId: 2 })
+
+            m.assertEqual(m.firstTask.request.requestId, 1)
+            m.assertEqual(m.secondTask.request.requestId, 2)
+            m.assertEqual(m.secondTask.control, "run")
+        end function
+
+        @it("wraps back to a completed task")
+        function _()
+            m.pool.Run({ requestId: 1 })
+            m.pool.Run({ requestId: 2 })
+            m.firstTask.state = "done"
+
+            m.pool.Run({ requestId: 3 })
+
+            m.assertEqual(m.firstTask.request.requestId, 3)
+            m.assertEqual(m.secondTask.request.requestId, 2)
+        end function
+
+        @it("skips a running task without replacing its input")
+        function _()
+            m.firstTask.state = "run"
+
+            started = m.pool.Run({ requestId: 2 })
+
+            m.assertTrue(started)
+            m.assertInvalid(m.firstTask.request)
+            m.assertEqual(m.secondTask.request.requestId, 2)
+        end function
+
+        @it("reports exhaustion without overwriting either running request")
+        function _()
+            m.firstTask.state = "run"
+            m.secondTask.state = "run"
+
+            started = m.pool.Run({ requestId: 3 })
+
+            m.assertFalse(started)
+            m.assertInvalid(m.firstTask.request)
+            m.assertInvalid(m.secondTask.request)
+        end function
+
+        @describe("cancellation")
+
+        @it("stops every task")
+        function _()
+            m.pool.Stop()
+
+            m.assertEqual(m.firstTask.control, "stop")
+            m.assertEqual(m.secondTask.control, "stop")
+        end function
+
+        @it("keeps the next slot when stopping for an immediate retry")
+        function _()
+            m.pool.Run({ requestId: 1 })
+            m.pool.Stop()
+
+            m.pool.Run({ requestId: 2 })
+
+            m.assertEqual(m.firstTask.control, "stop")
+            m.assertEqual(m.secondTask.request.requestId, 2)
+        end function
+
+    end class
+
+end namespace
