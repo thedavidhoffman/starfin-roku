@@ -112,6 +112,10 @@ appears below the API key in Device > General and defaults to Off. The old globa
 and deleted during normal settings saving, as described in the account subtitle
 document. Accounts without a saved burn-in value use During transcoding.
 
+Device > Video lists the five [video streaming modes](video-playback-options.md).
+Automatic is the default. Always attempt Direct Play is opt-in and applies
+across accounts on the device. Media Options can override it for the current playback session, including queued titles.
+
 Theme offers Blue, Black and Grey. Theme and watched-indicator changes preview
 through the existing dialog events; local persistence still occurs on close.
 Media shell uses two pages with standard option fonts and original card padding.

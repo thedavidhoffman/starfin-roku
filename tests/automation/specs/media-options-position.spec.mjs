@@ -55,7 +55,7 @@ describe('Starfin stream restart position', function () {
       await waitFor(async () => await value(environment, '#overlayHost.0.subtype()') === 'MediaOptionsDialog', 'Media Options');
       await press(environment, 'Down');
       await press(environment, 'Right');
-      for (let index = 0; index < 3; index++) await press(environment, 'Down');
+      for (let index = 0; index < 4; index++) await press(environment, 'Down');
       await press(environment, 'Ok');
       await press(environment, 'Back');
 

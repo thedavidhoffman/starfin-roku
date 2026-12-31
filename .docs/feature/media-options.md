@@ -24,9 +24,8 @@ Video, Video bitrate, Versions, Audio, Subtitles, and Chapters reuse SettingsCar
 for the glass background, category heading, and radio-list focus spacing. Cards occupy the
 existing right-hand pane at width 1030. Lists use 52-pixel rows starting at Y=68,
 with card height `84 + 52 * visibleRows` and at most ten visible rows. Longer
-lists scroll without dropping choices. Video uses a 660-pixel card; its focused
-mode description appears within the card at Y=300 with height 336. Video bitrate
-uses the same card height with five rows and help text at Y=360 with height 260.
+lists scroll without dropping choices. Video and Video bitrate use 660-pixel cards
+with five rows and help text at Y=360 with height 260.
 Other choice categories clear that description and fit their list. Version-loading status
 remains in the footer beneath the cards. Media Info keeps its existing layout.
 
@@ -36,8 +35,8 @@ source-specific resume and playback.
 
 Media Info preserves source and stream details in the scrollable information
 control. During playback it also includes clearly labeled playback diagnostics:
-transcoding, resolved streams, and session identity. Video retains the four
-existing playback modes and their descriptions. An unresolved detail-page subtitle
+transcoding, resolved streams, and session identity. Video shares the five
+[playback modes](video-playback-options.md) and their descriptions with Device settings. An unresolved detail-page subtitle
 selection displays Jellyfin Account Default; that option remains available after
 manual selections. Off remains an explicit choice. During
 playback the actual resolved track or Off is displayed without changing automatic
@@ -67,8 +66,9 @@ It includes source data, option lists, initial selection, an opening generation,
 and optional playback diagnostics. The dialog publishes `result` before the
 normal close event, with optional `videoMode`, `maxVideoBitrate`, `audioStreamIndex`,
 `subtitleStreamIndex`, and `chapter` fields. Missing fields mean unchanged;
-`maxVideoBitrate` uses bits per second and zero explicitly restores Device default. The choices are documented in
-[Video Playback Options](video-playback-options.md).
+`maxVideoBitrate` uses bits per second and zero explicitly restores Device default.
+The video mode and bitrate apply through manual queue navigation and autoplay.
+See [Video Playback Options](video-playback-options.md).
 Subtitle index -1 explicitly means Off and -2 means Jellyfin Account Default.
 For a version change it also publishes `mediaSourceId` and the retained
 `movieVersions` context, with final source-specific stream indices. Owners

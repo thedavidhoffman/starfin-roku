@@ -19,7 +19,11 @@ function buildStreamInfo(request as object, playbackInfo as dynamic, requestedAu
     directPlayAllowed = playbackFlags.enableDirectPlay = true
     transcodingAllowed = playbackFlags.enableDirectStream = true or playbackFlags.enableTranscoding = true
 
-    if directPlayAllowed and directPlaySupported then
+    liveTv = isLiveTvPlaybackRequest(request)
+    ' Jellyfin evaluates the selected bitrate cap against the source during negotiation.
+    hasBitrateLimit = PlaybackBitrate.Normalize(request.maxVideoBitrate) > 0
+    attemptDirectPlay = getPlaybackMode(request) = PlaybackMode.Mode.AlwaysAttemptDirectPlay and not liveTv and not hasBitrateLimit
+    if directPlayAllowed and (directPlaySupported or attemptDirectPlay) then
         streamFormat = PlaybackRequest.GetVideoStreamFormat(container)
         if isHttpDirectMediaSource(mediaSource) then
             streamUrl = Url.Resolve(request.server, mediaSource.Path)
@@ -29,13 +33,13 @@ function buildStreamInfo(request as object, playbackInfo as dynamic, requestedAu
                 Container: container
                 PlaySessionId: playSessionId
             }
-            if isLiveTvPlaybackRequest(request) <> true and mediaSourceId <> "" then streamParams.MediaSourceId = mediaSourceId
+            if not liveTv and mediaSourceId <> "" then streamParams.MediaSourceId = mediaSourceId
             if audioStreamIndex >= 0 then streamParams.AudioStreamIndex = audioStreamIndex
             if requestedSubtitleStreamIndex >= -1 then streamParams.SubtitleStreamIndex = requestedSubtitleStreamIndex
             streamUrl = Url.Resolve(request.server, "/Videos/" + request.itemId + "/stream") + Url.BuildQueryString(streamParams)
         end if
         playbackMethod = "DirectPlay"
-        m.log.write("Playback selection chose DirectPlay because the request allows direct play and Jellyfin reported SupportsDirectPlay=true alternativeHlsAvailable=" + boolToText(transcodingUrl <> ""))
+        m.log.write("Playback selection chose DirectPlay supportsDirectPlay=" + boolToText(directPlaySupported) + " alternativeHlsAvailable=" + boolToText(transcodingUrl <> ""))
     else if transcodingAllowed and transcodingUrl <> "" then
         streamUrl = Url.Resolve(request.server, transcodingUrl)
         streamFormat = "hls"

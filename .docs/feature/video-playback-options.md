@@ -1,11 +1,15 @@
 # Video Playback Options
 
-The Video category in [Media Options](media-options.md) provides four playback modes for the current movie or
-episode. The selected mode remains active while the user stays on that title's
-MediaShell page, including after playback stops and returns to the page. It is
-retained during same-title audio or subtitle restarts, but it is not saved as
-an application preference or carried into the next queued title. Loading a
-different title resets the page to Automatic playback.
+The Video and Video bitrate categories in [Media Options](media-options.md)
+set overrides for the current playback session. Previous, Next, immediate
+autoplay and the Up Next prompt keep both choices across the queue. Each item
+resolves its own audio and subtitles. Recovery can change the effective mode
+for one stream without changing the viewer's chosen mode for the next item.
+
+Returning to the same detail page keeps the current choices. Opening a title
+independently starts with the device streaming mode (Automatic by default)
+and Device default bitrate. Media Options never saves these overrides to
+device or account settings.
 
 The same dialog is available from the cog-and-summary button in the player.
 Playback uses the same `PlayerToolbarButton` component for Cast, transport, and Media Info.
@@ -56,6 +60,7 @@ chosen mode across versions. See [Movie Versions](movie-versions.md).
 | --- | --- | --- | --- | --- | --- |
 | Automatic | Enabled | Enabled | Enabled | Allowed | Allowed |
 | Automatic (Remux Disabled) | Enabled | Disabled | Enabled | Disabled | Allowed |
+| Always attempt Direct Play | Override at Device default bitrate only | Enabled | Enabled | Allowed | Allowed |
 | Force Transcode (Allow Remux) | Disabled | Enabled | Enabled | Allowed | Allowed |
 | Force Transcode (Remux Disabled) | Disabled | Disabled | Enabled | Disabled | Allowed |
 
@@ -91,6 +96,26 @@ while avoiding the video-remux path when fallback conversion is required.
 
 Audio stream copying remains allowed. Jellyfin may copy compatible audio or
 encode incompatible audio according to the Roku device profile.
+
+## Always attempt Direct Play
+
+Choose **Always attempt Direct Play** under Settings > Device > Video > Video
+streaming mode to set the device default. For the current session, choose **Attempt Direct Play**
+under Media Options > Video on the details page or during playback.
+Starfin requests playback information with the same flags as Automatic.
+At Device default bitrate, Starfin tries the original on-demand file even if Jellyfin reports
+that Direct Play is unsupported, whether or not a transcoding URL is available.
+With an explicit bitrate limit, Starfin follows Jellyfin's Direct Play decision
+so compatible files can still play directly. Clearing the limit restores the
+override. Live TV still follows Jellyfin's decision. Explicit transcoding, mandatory
+subtitle burn-in, incompatible multichannel AAC and non-default audio
+selection still take precedence.
+
+The original file can play without audio or the requested subtitles.
+Missing tracks alone do not trigger recovery.
+On a playback failure Starfin uses the Automatic recovery sequence, retrying
+the same mode once, then requesting transcoding with remux allowed and
+finally with remux disabled. These fallbacks require server support.
 
 ## Force Transcode With Remux Allowed
 
@@ -228,7 +253,7 @@ series-cast fallback is required. Episodes without usable people keep Cast hidde
 The unfocused-fill experiment is isolated to compact `PlayerToolbarButton`
 rendering. Removing that override restores the previous playback backgrounds.
 
-## Per-title maximum video bitrate
+## Playback session maximum video bitrate
 
 Media Options provides a Video bitrate category beside Video, with a
 Maximum video bitrate card offering Device default, 2 Mbps, 4 Mbps, 6 Mbps,
@@ -237,11 +262,10 @@ additional bandwidth." This is a video ceiling, not a network speed measurement
 or automatic adaptive quality setting.
 
 `maxVideoBitrate` is carried in the media selection and playback request in bits
-per second; absent or zero means Device default. Unsupported values normalize
-to zero. No device or account preference is saved. The selection applies to the
-current title, survives audio/subtitle changes, movie version switches, recovery,
-and return to its detail page. Loading another title or advancing a playback
-queue starts with Device default; extras and trailers do not inherit it.
+per second. Missing, zero and unsupported values mean Device default. The limit
+survives track changes, movie version switches, recovery and queue transitions.
+Choosing Device default clears the limit for the rest of the session. Extras
+and trailers do not inherit it.
 
 A selected limit adds a required VideoBitrate condition to the common video
 codec profile. It combines with the existing codec-specific conditions, so it
@@ -259,7 +283,7 @@ a compatible source within the limit.
 Coverage includes all offered limits, default/invalid normalization, required
 source bitrate boundaries, followup negotiation, staged dialog changes, combined
 restart and chapter position, recovery, movie version drafts, page restoration,
-and reset on a new title. Builds, device playback, and UI verification remain
+queue continuation and reset on a new session. Builds, device playback, and UI verification remain
 subject to the development-cycle gate. Runtime acceptance should compare the
 same source at Device default and 4 Mbps, inspect the actual FFmpeg video target,
 and exercise long-pause/resume, recovery, and concurrent stream changes.

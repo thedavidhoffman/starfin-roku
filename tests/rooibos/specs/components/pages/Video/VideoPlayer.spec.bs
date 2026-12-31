@@ -2975,7 +2975,7 @@ namespace tests
             m.assertEqual(m.node.videoPlayer.seek, 0)
         end function
 
-        @describe("per-title bitrate lifecycle")
+        @describe("playback session bitrate lifecycle")
 
         @it("restarts a bitrate-only change at the captured position")
         function _()
@@ -3014,7 +3014,35 @@ namespace tests
             m.assertEqual(request.maxVideoBitrate, 4000000)
         end function
 
-        @it("drops the override when advancing to another queued title")
+        @it("carries a cleared bitrate limit through queue navigation")
+        function _()
+            m.prepareOptions({})
+            m.node.activePlayback.request.maxVideoBitrate = 0
+
+            'bs:disable-next-line 1140
+            request = buildQueuePlaybackRequest({ itemId: "previous", item: { Id: "previous" } }, 0)
+
+            m.assertEqual(request.maxVideoBitrate, 0)
+        end function
+
+        @it("includes the accepted bitrate and original mode in the Up Next prompt")
+        function _()
+            m.prepareOptions({})
+            m.node.activePlayback.request.maxVideoBitrate = 4000000
+            m.node.recovery.originalMode = PlaybackMode.Mode.AlwaysAttemptDirectPlay
+            m.node.recovery.effectiveMode = PlaybackMode.Mode.TranscodeAllowRemux
+            m.node.activePlayback.queue.items = [{ itemId: "episode-1" }, { itemId: "episode-2", item: { Id: "episode-2", Type: "Episode" } }]
+            m.node.activePlayback.queue.index = 0
+
+            'bs:disable-next-line 1140
+            requested = requestUpNextAutoPlay()
+
+            m.assertTrue(requested)
+            m.assertEqual(m.top.upNextRequested.maxVideoBitrate, 4000000)
+            m.assertEqual(m.top.upNextRequested.videoMode, "always-attempt-direct-play")
+        end function
+
+        @it("carries the accepted bitrate to another queued title")
         function _()
             m.prepareOptions({})
             m.node.activePlayback.request.maxVideoBitrate = 4000000
@@ -3022,7 +3050,7 @@ namespace tests
             'bs:disable-next-line 1140
             request = buildQueuePlaybackRequest({ itemId: "next", item: { Id: "next" } }, 1)
 
-            m.assertInvalid(request.maxVideoBitrate)
+            m.assertEqual(request.maxVideoBitrate, 4000000)
         end function
 
     end class

@@ -92,7 +92,7 @@ describe('Starfin unified media options', function () {
       const original = await value(environment, '#playbackController.0.playRequest.videoMode');
       await environment.ecp.sendKeypress(environment.ecp.Key.Down);
       await environment.ecp.sendKeypress(environment.ecp.Key.Right);
-      for (let index = 0; index < 3; index++) await environment.ecp.sendKeypress(environment.ecp.Key.Down);
+      for (let index = 0; index < 4; index++) await environment.ecp.sendKeypress(environment.ecp.Key.Down);
       await environment.ecp.sendKeypress(environment.ecp.Key.Ok);
       assert.deepEqual(await value(environment, '#playbackController.0.playRequest.videoMode'), original);
       await closeOptions(environment);
@@ -109,7 +109,7 @@ describe('Starfin unified media options', function () {
       await openOptions(environment, true);
       await environment.ecp.sendKeypress(environment.ecp.Key.Down);
       await environment.ecp.sendKeypress(environment.ecp.Key.Right);
-      for (let index = 0; index < 3; index++) await environment.ecp.sendKeypress(environment.ecp.Key.Up);
+      for (let index = 0; index < 4; index++) await environment.ecp.sendKeypress(environment.ecp.Key.Up);
       await environment.ecp.sendKeypress(environment.ecp.Key.Ok);
       await closeOptions(environment);
       await waitFor(async () => {

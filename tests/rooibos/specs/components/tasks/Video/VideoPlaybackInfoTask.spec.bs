@@ -629,6 +629,7 @@ namespace tests
                     source.TranscodingUrl = "/final.m3u8"
                     source.MediaStreams[2].DeliveryUrl = "/final-four.srt"
                 end if
+                if capture.request.fixtureDvdSubtitle = true then source.MediaStreams[2] = { Type: "Subtitle", Index: 4, Codec: "dvdsub", DeliveryMethod: "Encode" }
                 if followup and capture.request.fixtureNoFinalUrl = true then source.TranscodingUrl = ""
                 if capture.request.fixtureLiveStream <> invalid then source.LiveStreamId = capture.request.fixtureLiveStream
                 if followup and capture.request.fixtureChangeSource = true then source.Id = "other"
@@ -711,6 +712,66 @@ namespace tests
 
             m.assertTrue(m.node.top.response.ok)
             m.assertEqual(m.node.top.response.audioStreamIndex, 1)
+        end function
+
+        @it("keeps Automatic from forcing the original file when no fallback is available")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "automatic", fixtureTranscodeOnly: true, fixtureNoFinalUrl: true, fixtureDvdSubtitle: true }, 4)
+
+            m.assertFalse(m.node.top.response.ok)
+            m.assertInvalid(m.node.top.response.streamUrl)
+        end function
+
+        @it("tries the original file when Jellyfin declines Direct Play and supplies no fallback")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", fixtureTranscodeOnly: true, fixtureNoFinalUrl: true, fixtureDvdSubtitle: true }, 4)
+            response = m.node.top.response
+
+            m.assertTrue(response.ok)
+            m.assertEqual(response.playMethod, "DirectPlay")
+            m.assertEqual(response.playSessionId, "final-session")
+            m.assertEqual(response.subtitleStreamIndex, 4)
+            m.assertInvalid(response.externalSubtitleTrack)
+            m.assertTrue(Instr(1, LCase(response.streamUrl), "/videos/item/stream?") > 0)
+            m.assertTrue(Instr(1, LCase(response.streamUrl), "static=true") > 0)
+        end function
+
+        @it("prefers the original file over an available transcode without disabling fallback")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", fixtureTranscodeOnly: true }, 4)
+            call = getGlobalAa().subtitleNegotiation.calls[1]
+
+            m.assertEqual(m.node.top.response.playMethod, "DirectPlay")
+            m.assertTrue(Instr(1, LCase(call.url), "enabledirectplay=true") > 0)
+            m.assertTrue(Instr(1, LCase(call.url), "enabledirectstream=true") > 0)
+            m.assertTrue(Instr(1, LCase(call.url), "enabletranscoding=true") > 0)
+        end function
+
+        @it("keeps mandatory subtitle burn-in ahead of the Direct Play preference")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", subtitleBurnInMode: "always" }, 4)
+
+            m.assertEqual(m.node.top.response.streamUrl, "http://server/final.m3u8")
+            m.assertEqual(m.node.top.response.playMethod, "Transcode")
+        end function
+
+        @it("preserves server selection of a non-default audio track with the Direct Play preference")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", fixtureDefaultAudio: 2 }, 4)
+
+            m.assertEqual(m.node.top.response.streamUrl, "http://server/final.m3u8")
+            m.assertEqual(m.node.top.response.audioStreamIndex, 2)
+        end function
+
+        @it("respects the server Direct Play decision for Live TV with the preference enabled")
+        function _()
+            request = { server: "https://server", itemId: "channel", item: { Type: "TvChannel" }, videoMode: "always-attempt-direct-play" }
+            playbackInfo = { MediaSources: [{ SupportsDirectPlay: false, TranscodingUrl: "/live.m3u8" }] }
+
+            'bs:disable-next-line 1140
+            stream = buildStreamInfo(request, playbackInfo, -1, -1, { enableDirectPlay: true, enableDirectStream: true, enableTranscoding: true })
+
+            m.assertEqual(stream.streamUrl, "https://server/live.m3u8")
         end function
 
         @it("publishes only the final negotiated URL session and subtitle metadata")
@@ -1017,7 +1078,37 @@ namespace tests
             m.assertInvalid(response.streamUrl)
         end function
 
-        @describe("per-title bitrate negotiation")
+        @describe("playback session bitrate negotiation")
+
+        @it("uses the negotiated transcode when a bitrate limit takes precedence over Attempt Direct Play")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", maxVideoBitrate: 4000000, fixtureTranscodeOnly: true }, 4)
+
+            m.assertEqual(m.node.top.response.playMethod, "Transcode")
+            m.assertEqual(m.node.top.response.streamUrl, "http://server/final.m3u8")
+        end function
+
+        @it("does not bypass a bitrate limit when Jellyfin offers no alternative stream")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", maxVideoBitrate: 4000000, fixtureTranscodeOnly: true, fixtureNoFinalUrl: true }, 4)
+
+            m.assertFalse(m.node.top.response.ok)
+            m.assertInvalid(m.node.top.response.streamUrl)
+        end function
+
+        @it("allows server-approved Direct Play with a bitrate limit")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", maxVideoBitrate: 4000000 }, 4)
+
+            m.assertEqual(m.node.top.response.playMethod, "DirectPlay")
+        end function
+
+        @it("restores Attempt Direct Play when the bitrate returns to Device default")
+        function _()
+            m.runSubtitleNegotiation({ videoMode: "always-attempt-direct-play", maxVideoBitrate: 0, fixtureTranscodeOnly: true }, 4)
+
+            m.assertEqual(m.node.top.response.playMethod, "DirectPlay")
+        end function
 
         @it("retains the video-only override through automatic subtitle renegotiation")
         function _()

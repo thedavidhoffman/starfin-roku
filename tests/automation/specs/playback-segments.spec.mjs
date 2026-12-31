@@ -255,7 +255,7 @@ describe('Starfin official Intro and Outro playback', function () {
       assert.ok(Number.isInteger(previousRequest), 'The active video playback request must have an ID.');
       await press(environment, 'Down');
       await press(environment, 'Right');
-      for (let i = 0; i < 3; i++) await press(environment, 'Down');
+      for (let i = 0; i < 4; i++) await press(environment, 'Down');
       await press(environment, 'Ok');
       await press(environment, 'Back');
       await waitFor(async () => await value(environment, '#overlayHost.getChildCount()') === 0,

@@ -4846,7 +4846,7 @@ namespace tests
             m.node.overlayHost.callFunc("closeOverlay")
         end function
 
-        @describe("title bitrate routing")
+        @describe("playback session bitrate routing")
 
         @it("routes the detail bitrate into playback")
         function _()
@@ -4857,6 +4857,41 @@ namespace tests
 
             m.assertEqual(m.node.playbackController.playRequest.maxVideoBitrate, 4000000)
             m.node.playbackController = m.top.findNode("playbackController")
+        end function
+
+        @it("passes the session playback overrides from Up Next into the next episode")
+        function _()
+            m.node.pendingUpNextAutoPlayRequest = {
+                nextItem: { itemId: "episode-2", item: { Id: "episode-2", Type: "Episode" } }
+                videoMode: "always-attempt-direct-play"
+                maxVideoBitrate: 4000000
+            }
+            'bs:disable-next-line 1140
+            showTVEpisodeUpNextAutoPlayPage({ itemId: "episode-1" })
+            m.node.playbackController = { playRequest: invalid }
+
+            'bs:disable-next-line 1140
+            tvEpisodeUpNextHandlePlaySelected()
+
+            request = m.node.playbackController.playRequest
+            m.node.playbackController = m.top.findNode("playbackController")
+            m.assertEqual(request.itemId, "episode-2")
+            m.assertEqual(request.maxVideoBitrate, 4000000)
+            m.assertEqual(request.videoMode, "always-attempt-direct-play")
+        end function
+
+        @it("uses device defaults when a new selection starts outside the queue")
+        function _()
+            m.node.playbackController = { playRequest: invalid }
+            m.node.settings[SettingsStore.Key.VideoStreamingMode] = "automatic-no-remux"
+
+            'bs:disable-next-line 1140
+            playerShow({ itemId: "other", item: { Id: "other", Type: "Episode" } })
+
+            request = m.node.playbackController.playRequest
+            m.node.playbackController = m.top.findNode("playbackController")
+            m.assertEqual(request.videoMode, "automatic-no-remux")
+            m.assertInvalid(request.maxVideoBitrate)
         end function
 
         @it("retains the bitrate when rebuilding the episode return page")
