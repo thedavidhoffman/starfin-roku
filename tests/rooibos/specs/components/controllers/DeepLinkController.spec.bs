@@ -7,7 +7,6 @@ namespace tests
         protected override function beforeEach()
             m.top.destinationRequested = invalid
             m.top.launchGateChanged = invalid
-            m.top.authenticationRequired = invalid
             m.node.deepLinkState.session = invalid
             m.node.deepLinkState.deferredInput = invalid
             m.node.deepLinkState.awaitingDestinationId = -1
@@ -32,6 +31,22 @@ namespace tests
             m.top.callFunc("submitInput", { contentId: "movie-1", mediaType: "movie" }, false)
 
             m.assertEqual(m.node.deepLinkState.deferredInput.contentId, "movie-1")
+        end function
+
+        @it("falls back to Home when both resolvers are busy during launch")
+        function _()
+            originalNodes = m.node.resolverTaskPool.nodes
+            m.node.resolverTaskPool.nodes = [{ state: "run" }, { state: "run" }]
+            m.node.resolverTaskPool.nextIndex = 0
+            m.top.callFunc("updateSession", { server: "https://server", token: "token", userId: "user", accountKey: "account" })
+
+            m.top.callFunc("submitInput", { contentId: "movie", mediaType: "movie" }, true)
+            m.node.resolverTaskPool.nodes = originalNodes
+            m.node.resolverTaskPool.nextIndex = 0
+
+            m.assertInvalid(m.node.deepLinkState.lifecycle.active)
+            m.assertEqual(m.top.destinationRequested.type, DeepLink.DestinationType.HomeFallback)
+            m.assertTrue(m.top.destinationRequested.isColdLaunch)
         end function
 
         @it("routes invalid launch input to Home")
@@ -76,16 +91,48 @@ namespace tests
             m.assertInvalid(m.top.destinationRequested)
         end function
 
-        @it("defers expired requests and asks the authentication owner to act")
+        @it("retains a rejected launch when the resolver finishes before session teardown")
         function _()
             input = { contentId: "episode-1", mediaType: "episode", isColdLaunch: true }
             entry = m.activateRequest(input)
 
             'bs:disable-next-line 1140
-            handleResolverResponse({ ok: false, authExpired: true, action: "deepLinkResolve", requestId: entry.request.requestId, errorMessage: "Expired", accountKey: "account-1" })
+            handleResolverResponse({ ok: false, authExpired: true, authRejectionPublished: true, action: "deepLinkResolve", requestId: entry.request.requestId })
+            m.top.callFunc("updateSession", invalid)
 
             m.assertEqual(m.node.deepLinkState.deferredInput, input)
-            m.assertEqual(m.top.authenticationRequired.accountKey, "account-1")
+            m.assertInvalid(m.node.deepLinkState.session)
+            m.assertInvalid(m.top.destinationRequested)
+        end function
+
+        @it("keeps the deferred launch when session teardown precedes a late 401")
+        function _()
+            input = { contentId: "episode-1", mediaType: "episode", isColdLaunch: true }
+            entry = m.activateRequest(input)
+
+            m.top.callFunc("updateSession", invalid)
+            'bs:disable-next-line 1140
+            handleResolverResponse({ ok: false, authExpired: true, authRejectionPublished: true, action: "deepLinkResolve", requestId: entry.request.requestId })
+
+            m.assertEqual(m.node.deepLinkState.deferredInput, input)
+            m.assertInvalid(m.node.deepLinkState.session)
+            m.assertInvalid(m.top.destinationRequested)
+        end function
+
+        @it("preserves the newest pending launch when the active lookup returns 401")
+        function _()
+            input = { contentId: "episode-1", mediaType: "episode", isColdLaunch: true }
+            entry = m.activateRequest(input)
+            latest = { contentId: "movie", mediaType: "movie", isColdLaunch: false }
+            LatestRequestLifecycle.Queue(m.node.deepLinkState.lifecycle, { contentId: "movie" }, latest)
+
+            'bs:disable-next-line 1140
+            handleResolverResponse({ ok: false, authExpired: true, authRejectionPublished: true, action: "deepLinkResolve", requestId: entry.request.requestId })
+
+            m.assertEqual(m.node.deepLinkState.deferredInput, latest)
+            m.assertInvalid(m.node.deepLinkState.lifecycle.active)
+            m.assertInvalid(m.node.deepLinkState.lifecycle.pending)
+            m.assertInvalid(m.top.destinationRequested)
         end function
 
         @it("routes current resolution failures to Home")
@@ -165,28 +212,31 @@ namespace tests
 
         @it("resolves the deferred launch with the selected server and releases readiness only after its destination")
         function _()
-            originalPool = m.node.deepLinkState.taskPool
+            originalNodes = m.node.resolverTaskPool.nodes
             first = CreateObject("roSGNode", "Group")
             second = CreateObject("roSGNode", "Group")
-            first.addFields({ request: {}, control: "" })
-            second.addFields({ request: {}, control: "" })
-            m.node.deepLinkState.taskPool = { nodes: [first, second], nextIndex: 0 }
+            first.addFields({ request: {}, control: "", state: "init" })
+            second.addFields({ request: {}, control: "", state: "init" })
+            m.node.resolverTaskPool.nodes = [first, second]
+            m.node.resolverTaskPool.nextIndex = 0
             m.top.callFunc("submitInput", { contentId: "movie", mediaType: "movie" }, true)
             m.assertEqual(first.control, "")
             m.assertTrue(m.node.deepLinkState.coldLaunchPending)
 
-            m.top.callFunc("updateSession", { server: "https://selected", token: "selected-token", userId: "user", accountKey: "selected-account" })
+            m.top.callFunc("updateSession", { sessionGeneration: 7, server: "https://selected", token: "selected-token", userId: "user", accountKey: "selected-account" })
 
             m.assertEqual(first.request.server, "https://selected")
             m.assertEqual(first.request.token, "selected-token")
             m.assertEqual(first.request.contentId, "movie")
+            m.assertEqual(first.request.sessionGeneration, 7)
             'bs:disable-next-line 1140
             handleResolverResponse({ ok: true, action: "deepLinkResolve", requestId: first.request.requestId, payload: { type: "playback", itemId: "movie" } })
             m.assertTrue(m.node.deepLinkState.coldLaunchPending)
             m.top.callFunc("reportDestinationReady", m.top.destinationRequested.destinationId)
             m.assertFalse(m.node.deepLinkState.coldLaunchPending)
             m.assertFalse(m.top.launchGateChanged.awaitingDestination)
-            m.node.deepLinkState.taskPool = originalPool
+            m.node.resolverTaskPool.nodes = originalNodes
+            m.node.resolverTaskPool.nextIndex = 0
         end function
 
     end class

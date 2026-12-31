@@ -1,7 +1,7 @@
 import "pkg:/source/media-presentation/UnwatchedEpisodeCount.bs"
 import "pkg:/source/MediaItem.bs"
 import "pkg:/source/task-lifecycle/LatestRequestLifecycle.bs"
-import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/String.bs"
 
 '-------------------------------------------------------------------------------
@@ -9,6 +9,7 @@ import "pkg:/source/String.bs"
 '-------------------------------------------------------------------------------
 sub init()
     initReferences()
+    m.countTaskPool = new TaskPool("UnwatchedEpisodeCountTask", "onResponse")
     initHandlers()
     onRequestChanged()
 end sub
@@ -19,8 +20,6 @@ end sub
 sub initReferences()
     m.refresh = {
         lifecycle: LatestRequestLifecycle.Create()
-        tasks: [m.top.findNode("countTask"), m.top.findNode("countTaskAlternate")]
-        nextIndex: 0
         countEnabled: UnwatchedEpisodeCount.Normalize(m.global.showUnwatchedEpisodeCount) <> UnwatchedEpisodeCount.Mode.Off
     }
 end sub
@@ -29,8 +28,6 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
-    m.refresh.tasks[0].observeField("response", "onResponse")
-    m.refresh.tasks[1].observeField("response", "onAlternateResponse")
     m.top.observeField("request", "onRequestChanged")
     m.global.observeField("showUnwatchedEpisodeCount", "onPreferenceChanged")
 end sub
@@ -61,9 +58,7 @@ sub queueRefresh(forceFull as boolean)
     if request <> invalid then refreshWhenCountHidden = request.refreshWhenCountHidden = true
     if UnwatchedEpisodeCount.Normalize(m.global.showUnwatchedEpisodeCount) = UnwatchedEpisodeCount.Mode.Off and refreshWhenCountHidden <> true then
         LatestRequestLifecycle.Deactivate(m.refresh.lifecycle)
-        for each task in m.refresh.tasks
-            task.control = TaskControl.Command.Stop
-        end for
+        m.countTaskPool.Stop()
         return
     end if
     if request = invalid or request.items = invalid then return
@@ -78,7 +73,7 @@ sub queueRefresh(forceFull as boolean)
         for each entry in [m.refresh.lifecycle.active, m.refresh.lifecycle.pending]
             if entry = invalid then continue for
             previous = entry.request
-            if previous.server <> request.server or previous.token <> request.token or previous.userId <> request.userId then continue for
+            if previous.sessionGeneration <> request.sessionGeneration then continue for
             if previous.isFull = true then isFull = true
             for each id in previous.itemIds
                 requested[id] = true
@@ -97,7 +92,7 @@ sub queueRefresh(forceFull as boolean)
         seen[id] = true
     end for
     ' Even empty or changed destinations supersede an older in-flight snapshot.
-    nextRequest = { server: request.server, token: request.token, userId: request.userId, itemIds: ids, isFull: isFull }
+    nextRequest = { sessionGeneration: request.sessionGeneration, server: request.server, token: request.token, userId: request.userId, itemIds: ids, isFull: isFull }
     LatestRequestLifecycle.Queue(m.refresh.lifecycle, nextRequest)
     startPendingRefresh()
 end sub
@@ -112,24 +107,16 @@ sub startPendingRefresh()
         LatestRequestLifecycle.Complete(m.refresh.lifecycle, { requestId: entry.request.requestId })
         return
     end if
-    task = m.refresh.tasks[m.refresh.nextIndex]
-    m.refresh.nextIndex = (m.refresh.nextIndex + 1) mod m.refresh.tasks.Count()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.countTaskPool.Run(entry.request) then
+        handleResponse({ ok: false, requestId: entry.request.requestId })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' onResponse
 '-------------------------------------------------------------------------------
-sub onResponse()
-    handleResponse(m.refresh.tasks[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateResponse
-'-------------------------------------------------------------------------------
-sub onAlternateResponse()
-    handleResponse(m.refresh.tasks[1].response)
+sub onResponse(event as object)
+    handleResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -148,7 +135,5 @@ end sub
 sub cancel()
     LatestRequestLifecycle.Deactivate(m.refresh.lifecycle)
     m.top.request = invalid
-    for each task in m.refresh.tasks
-        task.control = TaskControl.Command.Stop
-    end for
+    m.countTaskPool.Stop()
 end sub

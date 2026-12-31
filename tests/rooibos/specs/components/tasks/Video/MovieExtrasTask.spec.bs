@@ -4,6 +4,10 @@ namespace tests
     @suite("Movie extras task")
     class MovieExtrasTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "token", userId: "user", sessionGeneration: 7 })
+        end function
+
         @describe("catalog requests")
 
         @it("rejects missing request data")
@@ -57,7 +61,7 @@ namespace tests
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 return { ok: true, data: [] }
             end function)
-            m.top.request = { server: "server", token: "token", userId: "user", itemId: "movie" }
+            m.top.request = { server: "http://server", token: "token", userId: "user", itemId: "movie" }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -71,7 +75,7 @@ namespace tests
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 return { ok: true, data: { Items: [] } }
             end function)
-            m.top.request = { server: "server", token: "token", userId: "user", itemId: "movie" }
+            m.top.request = { server: "http://server", token: "token", userId: "user", itemId: "movie" }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -85,7 +89,7 @@ namespace tests
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 return { ok: false, failureKind: "unauthorized", errorMessage: "Unauthorized", statusCode: 401 }
             end function)
-            m.top.request = { server: "server", token: "token", userId: "user", itemId: "movie", requestId: 9 }
+            m.top.request = { server: "http://server", token: "token", userId: "user", itemId: "movie", requestId: 9 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -94,6 +98,18 @@ namespace tests
             m.assertEqual(m.top.response.statusCode, 401)
             m.assertEqual(m.top.response.failureKind, "unauthorized")
             m.assertEqual(m.top.response.requestId, 9)
+        end function
+
+        @it("rejects a previous generation before loading extras with the same credentials")
+        function _()
+            m.top.request = { sessionGeneration: 6, server: "http://server", token: "token", userId: "user", itemId: "movie", requestId: 4 }
+            m.stubCall(HttpClient.Request, { ok: true, data: [] })
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.staleSession)
+            m.assertEqual(m.top.response.requestId, 4)
         end function
 
     end class

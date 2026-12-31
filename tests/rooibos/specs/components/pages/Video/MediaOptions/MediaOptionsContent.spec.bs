@@ -7,8 +7,9 @@ namespace tests
     class MediaOptionsContentTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
-            m.node.controls.versionTasks = [m.top.findNode("versionTask"), m.top.findNode("versionTaskAlternate")]
-            m.node.versions.nextTask = 0
+            m.versionTasks = [{ state: "init", request: invalid, control: "" }, { state: "init", request: invalid, control: "" }]
+            m.node.versionTaskPool.nodes = m.versionTasks
+            m.node.versionTaskPool.nextIndex = 0
             m.top.optionsContext = {
                 item: { Id: "movie-1", Name: "Example", Chapters: [{ StartPositionTicks: 0 }] }
                 selection: { videoMode: "automatic", audioStreamIndex: 1, subtitleStreamIndex: 3 }
@@ -166,7 +167,7 @@ namespace tests
             m.publishAudioDefault(request, 2)
 
             m.assertEqual(m.top.findNode("optionList").checkedItem, -1)
-            m.assertEqual(m.node.controls.versionTasks[0].control, "stop")
+            m.assertEqual(m.versionTasks[0].control, "stop")
         end function
 
         @it("refreshes the cached version and ignores the previous version's response")
@@ -176,28 +177,25 @@ namespace tests
             context.refreshAudioDefault = true
             context.audioOptions.Push({ key: "7", label: "French", value: { streamIndex: 7 } })
             context.movieVersions.sources[1].MediaStreams.Push({ Type: "Audio", Index: 7, Language: "fra" })
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.top.optionsContext = context
-            originalRequest = m.node.controls.versionTasks[0].request
+            originalRequest = m.versionTasks[0].request
 
             m.choose(3, 1)
             m.top.findNode("categories").itemFocused = 4
             m.publishAudioDefault(originalRequest, 7)
 
-            versionRequest = m.node.controls.versionTasks[1].request
+            versionRequest = m.versionTasks[1].request
             m.assertEqual(versionRequest.itemId, "version-2")
             m.assertEqual(m.top.findNode("optionList").checkedItem, -1)
 
             versionItem = { Id: "version-2", MediaSources: [{ Id: "version-2", DefaultAudioStreamIndex: 7 }] }
-            'bs:disable-next-line 1140
-            handleVersionResponse({ ok: true, action: "movie", requestId: versionRequest.requestId, payload: versionItem })
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", requestId: versionRequest.requestId, payload: versionItem }
 
             m.assertEqual(m.top.findNode("optionList").checkedItem, 1)
             m.assertEqual(m.top.callFunc("getChanges").audioStreamIndex, -1)
         end function
 
         private function openWithAutomaticAudioRefresh() as object
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             context = m.top.optionsContext
             context.selection.audioStreamIndex = -1
             context.item.MediaSources = [{ DefaultAudioStreamIndex: 1 }]
@@ -205,7 +203,7 @@ namespace tests
             context.sessionGeneration = 7
             m.top.optionsContext = context
             m.top.findNode("categories").itemFocused = 3
-            return m.node.controls.versionTasks[0].request
+            return m.versionTasks[0].request
         end function
 
         private sub publishAudioDefault(request as object, audioIndex as integer)
@@ -563,10 +561,9 @@ namespace tests
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("version-2")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 1)
 
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             m.assertEqual(request.itemId, "version-2")
             m.assertInvalid(request.token)
             m.assertInvalid(request.server)
@@ -576,15 +573,30 @@ namespace tests
             m.assertEqual(m.top.callFunc("getChanges"), {})
         end function
 
+        @it("keeps the selected version when both metadata tasks are busy")
+        function _()
+            m.stubCall(AppMessage.Show, invalid)
+            m.versionTasks[0].state = "run"
+            m.versionTasks[1].state = "run"
+            context = TestMovieVersions.Context()
+            context.movieVersions.details.Delete("version-2")
+            m.top.optionsContext = context
+
+            m.choose(3, 1)
+
+            m.assertInvalid(m.node.versions.load.active)
+            m.assertEqual(m.top.findNode("versionStatus").text, "")
+            m.assertEqual(m.top.callFunc("getChanges"), {})
+        end function
+
         @it("accepts only the current version response")
         function _()
             versions = TestMovieVersions.Create()
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("version-2")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 1)
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             'bs:disable-next-line 1140
             handleVersionResponse({ ok: true, action: "movie", requestId: request.requestId, itemId: "version-2", payload: versions.details["version-2"] })
 
@@ -597,9 +609,8 @@ namespace tests
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("version-2")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 1)
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             m.choose(3, 0)
             'bs:disable-next-line 1140
             handleVersionResponse({ ok: true, action: "movie", requestId: request.requestId, payload: versions.details["version-2"] })
@@ -615,9 +626,8 @@ namespace tests
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("version-2")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 1)
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             'bs:disable-next-line 1140
             handleVersionResponse({ ok: true, action: "movie", requestId: request.requestId, payload: loaded })
 
@@ -641,9 +651,8 @@ namespace tests
             context.subtitleOptions = []
             context.chapterOptions = []
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 0)
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             'bs:disable-next-line 1140
             focusContent()
 
@@ -667,7 +676,6 @@ namespace tests
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("movie-1")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 0)
 
             m.assertEqual(m.top.callFunc("getChanges"), {})
@@ -678,12 +686,11 @@ namespace tests
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("version-2")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.stubCall(AppMessage.Show, sub(message, title)
             end sub)
             m.choose(1, 4)
             m.choose(3, 1)
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             'bs:disable-next-line 1140
             handleVersionResponse({ ok: false, action: "movie", requestId: request.requestId, errorMessage: "Unavailable" })
 
@@ -696,15 +703,14 @@ namespace tests
             context = TestMovieVersions.Context()
             context.movieVersions.details.Delete("version-2")
             m.top.optionsContext = context
-            m.node.controls.versionTasks = [{ request: invalid, control: "" }, { request: invalid, control: "" }]
             m.choose(3, 1)
-            request = m.node.controls.versionTasks[0].request
+            request = m.versionTasks[0].request
             m.assertEqual(m.top.callFunc("getChanges"), {})
             'bs:disable-next-line 1140
             handleVersionResponse({ ok: true, action: "movie", requestId: request.requestId, payload: TestMovieVersions.Create().details["version-2"] })
 
             m.assertEqual(m.node.selection.pending.mediaSourceId, "movie-1")
-            m.assertEqual(m.node.controls.versionTasks[0].control, "stop")
+            m.assertEqual(m.versionTasks[0].control, "stop")
         end function
 
         @it("keeps pane focus while a cached version refreshes its categories")

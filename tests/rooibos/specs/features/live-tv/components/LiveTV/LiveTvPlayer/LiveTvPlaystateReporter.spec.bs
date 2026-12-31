@@ -5,15 +5,36 @@ namespace tests
     class LiveTvPlaystateReporterTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
-            m.firstTask = { request: invalid, control: "" }
-            m.secondTask = { request: invalid, control: "" }
-            m.node.reporting.tasks = [m.firstTask, m.secondTask]
-            m.node.reporting.nextTask = 0
+            m.firstTask = { request: invalid, control: "", state: "init" }
+            m.secondTask = { request: invalid, control: "", state: "init" }
+            m.node.reportTaskPool.nodes = [m.firstTask, m.secondTask]
+            m.node.reportTaskPool.nextIndex = 0
             m.node.reporting.activeRequestId = invalid
             m.node.reporting.queue = []
         end function
 
         @describe("ordered reports")
+
+        @it("keeps a stop ahead of the next start until a task becomes available")
+        function _()
+            m.firstTask.state = "run"
+            m.secondTask.state = "run"
+            m.top.callFunc("enqueueReport", { status: "stop", playSessionId: "old" })
+            m.top.callFunc("enqueueReport", { status: "start", playSessionId: "new" })
+            m.assertInvalid(m.node.reporting.activeRequestId)
+            m.assertEqual(m.node.reporting.queue.Count(), 2)
+
+            m.secondTask.state = "done"
+            'bs:disable-next-line 1140
+            onReportTaskStateChanged({ getData: function()
+                return "done"
+            end function })
+
+            m.assertEqual(m.secondTask.request.playSessionId, "old")
+            m.assertEqual(m.secondTask.request.status, "stop")
+            m.assertEqual(m.node.reporting.queue.Count(), 1)
+            m.assertEqual(m.node.reporting.queue[0].playSessionId, "new")
+        end function
 
         @it("sends stop after in-flight progress and before the replacement stream starts")
         function _()
@@ -85,6 +106,21 @@ namespace tests
             'bs:disable-next-line 1140
             onReportResponse(event)
         end sub
+
+        @it("advances without republishing a rejection already handled by the API")
+        function _()
+            m.top.callFunc("enqueueReport", { status: "stop", token: "old" })
+            m.top.callFunc("enqueueReport", { status: "start", token: "new" })
+            event = { requestId: m.firstTask.request.requestId, getData: function()
+                return { requestId: m.requestId, authExpired: true, authRejectionPublished: true }
+            end function }
+            m.expectNotCalled(AuthToken.PublishRejection("old"))
+
+            'bs:disable-next-line 1140
+            onReportResponse(event)
+
+            m.assertEqual(m.secondTask.request.token, "new")
+        end function
 
     end class
 

@@ -163,16 +163,16 @@ state, playback tasks, page visibility, focus-restoration decisions, or navigati
 `VideoPlayer` assigns a local incrementing `requestId` by deriving another
 snapshot with `PlaybackRequest.WithRequestId()`. The correlated snapshot becomes
 the player's pending request. The player dispatches it through
-`m.playbackInfoTaskPool`, a pair of `VideoPlaybackInfoTask` nodes. Both
-response observers pass their event data to the same handler. Only a matching
-request ID during resolution can advance playback or trigger recovery.
+`m.playbackInfoTaskPool`. The pool creates one `VideoPlaybackInfoTask` during
+initialization. If a retry arrives while that task is running, it creates a
+second task and registers the same response handler before dispatch. Only a
+matching request ID during resolution can advance playback or trigger recovery.
 
-`TaskPool.Run` rotates through the supplied nodes, skipping running tasks.
-It returns false when none can start. VideoPlayer then ends the attempt
-through its normal failure path, dismissing the spinner. The pool owns no
-request IDs, pending work or retry policy. `Stop` stops all tasks without
-resetting the rotation, so an immediate retry can use the alternate node
-while the previous one finishes publishing its response.
+Once expanded, `TaskPool.Run` rotates through the two tasks and skips running
+nodes. If both are busy it returns false. VideoPlayer ends the attempt through
+its normal failure path, dismissing the spinner. `Stop` retains the allocated
+nodes and rotation position. Pool logs record expansion and contention without
+including request data.
 
 ## PlaybackResponse
 

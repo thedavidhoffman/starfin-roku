@@ -26,7 +26,8 @@ tuned-channel airing lookups and playstate reports publish a rejected token's
 fingerprint. A match with the current session returns the viewer to sign-in once,
 including when multiple startup requests receive a 401. A delayed playstate
 response identifies the token used for that report, even after retuning or
-leaving playback. The player skips stream recovery when negotiation returns a 401.
+leaving playback. JellyfinApi reports a negotiation 401. The player skips stream
+recovery and the login route removes it.
 
 ## Program options and recordings
 
@@ -186,6 +187,9 @@ playback started in the guide. It owns the video window and airing controls.
 The playback controller owns the active player, and both players use the
 existing Jellyfin playback-info and playstate tasks. Live TV sends its playback
 reports in order, and pending reports finish when the player closes or retunes.
+The reporter keeps the oldest report queued until its `TaskPool` accepts it.
+The pool creates one PlaystateTask initially and a second only when the first is busy.
+If both tasks are running, dispatch resumes when a task finishes.
 
 Fullscreen playback shows the airing's program title. The read-only timeline
 uses the program's scheduled start and end and Roku's rendered video timestamp

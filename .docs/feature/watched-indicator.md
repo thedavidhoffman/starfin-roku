@@ -141,7 +141,7 @@ totals remain unknown, rather than telling the parent series page that the
 season is fully watched.
 
 Latest-request generations reject stale results, including repeated requests
-for the same item. Paired tasks allow pending refreshes to start without
+for the same item. A `TaskPool` that grows from one task to two on demand lets pending refreshes start without
 restarting a Task that is still publishing its previous result. Cancellation,
 account/destination changes, and disabling the preference invalidate active
 work. A failed refresh retains the last server snapshot without an additional

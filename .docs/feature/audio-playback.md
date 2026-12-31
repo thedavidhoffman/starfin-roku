@@ -5,7 +5,7 @@ resolves each selected audio stream, advances on track completion, and owns the
 music screensaver lifecycle.
 
 Album loading and stream resolution each keep one active request and one
-replaceable pending request, alternating between two task nodes. Each request
+replaceable pending request. Each uses a separate `TaskPool` that grows from one task to two on demand. Each request
 captures its session and selection; only the latest matching generation can
 update playback. Closing the player or replacing its session cancels outstanding
 work without reusing generation IDs. Pause and resume preserve pending resolution.
@@ -69,7 +69,9 @@ Reports include one start, progress every 30 seconds while playing and on pause/
 or seek completion, and one stop for completion, skipping, interruption, or closure.
 Completion uses duration; interruption preserves the last valid position. Queued
 progress for the same session coalesces, while start/stop boundaries retain order.
-The reporter alternates task nodes and rejects superseded response identities.
+The reporter uses a `TaskPool` that grows from one task to two on demand and rejects superseded responses.
+When both tasks are busy, the active report waits for a task to finish.
+Waiting for capacity does not consume the retry for a terminal write.
 
 Closing returns immediately without cancelling terminal reporting. Home receives
 local progress immediately and waits for terminal settlement before refreshing

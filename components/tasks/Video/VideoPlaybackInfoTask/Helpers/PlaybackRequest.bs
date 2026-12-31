@@ -70,7 +70,6 @@ function negotiatePlaybackInfo(request as object) as object
     end if
     bitrateLimits = DeviceCapabilities.GetBitrateLimits()
     params = {
-        UserId: Strings.ToString(request.userId)
         StartTimeTicks: getStartPositionTicks(request)
         IsPlayback: true
         AutoOpenLiveStream: true
@@ -97,14 +96,14 @@ function negotiatePlaybackInfo(request as object) as object
     if requestedAudioStreamIndex >= 0 then params.AudioStreamIndex = requestedAudioStreamIndex
     if requestedSubtitleStreamIndex >= -1 then params.SubtitleStreamIndex = requestedSubtitleStreamIndex
 
-    requestUrl = request.server + "/Items/" + request.itemId + "/PlaybackInfo" + Url.BuildQueryString(params)
     alwaysBurnInSubtitleWhenTranscoding = SubtitleBurnIn.BurnDuringTranscode(subtitleBurnInMode, requestedSubtitleStreamIndex)
     body = buildPlaybackInfoBody(alwaysBurnInSubtitleWhenTranscoding, alwaysBurnSelectedSubtitle <> true, PlaybackBitrate.Normalize(request.maxVideoBitrate))
     m.log.write("Requested maximum video bitrate=" + PlaybackBitrate.Normalize(request.maxVideoBitrate).ToStr() + " bps (0=device default)")
     m.log.write("Subtitle burn-in mode=" + subtitleBurnInMode + " activeSubtitle=" + boolToText(resolvedRequestedSubtitleIndex >= 0) + " alwaysBurnInSubtitleWhenTranscoding=" + boolToText(alwaysBurnInSubtitleWhenTranscoding))
     logPlaybackRequest(request, body)
 
-    result = HttpClient.Request(requestUrl, "POST", invalid, body, JellyfinAuth.BuildTokenHeaders(request.token))
+    options = { sessionGeneration: request.sessionGeneration }
+    result = JellyfinApi.Items.PostPlaybackInfo(request.itemId, body, params, options)
     return {
         result: result
         audioIndex: requestedAudioStreamIndex
@@ -134,8 +133,7 @@ sub failPlaybackNegotiation(request as object, failure as object, mediaSource as
     if mediaSource <> invalid then liveStreamId = Strings.ToString(mediaSource.LiveStreamId)
     ' Release only a stream acquired by this negotiation, before recovery can retry.
     if liveStreamId <> "" and liveStreamId <> Strings.ToString(request.liveStreamId) then
-        closeUrl = request.server + "/LiveStreams/Close" + Url.BuildQueryString({ LiveStreamId: liveStreamId })
-        result = HttpClient.Request(closeUrl, "POST", invalid, "", JellyfinAuth.BuildTokenHeaders(request.token), true, 5000)
+        result = JellyfinApi.Playback.CloseLiveStream(request, liveStreamId)
         if result.ok <> true then m.log.error("Unable to close the live stream after failed playback negotiation.")
     end if
     m.top.response = PlaybackResponse.Failure(request, failure)

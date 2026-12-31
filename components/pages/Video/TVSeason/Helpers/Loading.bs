@@ -42,41 +42,22 @@ sub startPendingTVSeasonLoad()
     entry = LatestRequestLifecycle.TakeNext(m.pageState.detailsLoad)
     if entry = invalid then return
 
-    task = takeNextTVSeasonTask()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.detailsTaskPool.Run(entry.request) then
+        handleTVSeasonResponse({ ok: false, requestId: entry.request.requestId, action: TVSeasonTaskResponse.Action.Season, seasonId: entry.request.seasonId })
+    end if
 end sub
-
-'-------------------------------------------------------------------------------
-' takeNextTVSeasonTask
-'-------------------------------------------------------------------------------
-function takeNextTVSeasonTask() as object
-    task = m.pageState.detailsTaskPool.nodes[m.pageState.detailsTaskPool.nextIndex]
-    m.pageState.detailsTaskPool.nextIndex = (m.pageState.detailsTaskPool.nextIndex + 1) mod m.pageState.detailsTaskPool.nodes.Count()
-    return task
-end function
 
 '-------------------------------------------------------------------------------
 ' onTVSeasonResponse
 '-------------------------------------------------------------------------------
-sub onTVSeasonResponse()
-    handleTVSeasonResponse(m.tvSeasonTask)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateTVSeasonResponse
-'-------------------------------------------------------------------------------
-sub onAlternateTVSeasonResponse()
-    handleTVSeasonResponse(m.tvSeasonTaskAlternate)
+sub onTVSeasonResponse(event as object)
+    handleTVSeasonResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
 ' handleTVSeasonResponse
 '-------------------------------------------------------------------------------
-sub handleTVSeasonResponse(task as dynamic)
-    if task = invalid then return
-
-    response = task.response
+sub handleTVSeasonResponse(response as dynamic)
     if response = invalid then return
 
     action = Strings.ToString(response.action)
@@ -209,8 +190,7 @@ sub deactivate()
     m.episodeCountRefresh.callFunc("cancel")
     AsyncLifecycle.Deactivate(m.pageState.lifecycle)
     LatestRequestLifecycle.Deactivate(m.pageState.detailsLoad)
-    m.tvSeasonTask.control = TaskControl.Command.Stop
-    m.tvSeasonTaskAlternate.control = TaskControl.Command.Stop
+    m.detailsTaskPool.Stop()
     Spinner.Hide()
 end sub
 

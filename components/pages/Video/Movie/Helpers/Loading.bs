@@ -30,7 +30,7 @@ sub onLoadRequestChanged()
     m.state.maxVideoBitrate = PlaybackBitrate.Normalize(request.maxVideoBitrate)
     countHint = -1
     if request.item <> invalid then countHint = Number.ToInteger(request.item.SpecialFeatureCount, -1)
-    m.supplements.loadRequest = { server: request.server, token: request.token, userId: request.userId, itemId: request.itemId, specialFeatureCount: countHint, waitForMetadata: countHint < 0 }
+    m.supplements.loadRequest = { sessionGeneration: request.sessionGeneration, server: request.server, token: request.token, userId: request.userId, itemId: request.itemId, specialFeatureCount: countHint, waitForMetadata: countHint < 0 }
     Spinner.Show()
     renderMovie(request.item, true)
     LatestRequestLifecycle.Queue(m.state.detailsLoad, { itemId: request.itemId, sessionGeneration: request.sessionGeneration })
@@ -44,43 +44,27 @@ sub startPendingMovieLoad()
     entry = LatestRequestLifecycle.TakeNext(m.state.detailsLoad)
     if entry = invalid then return
 
-    task = takeNextMovieDetailsTask()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.detailsTaskPool.Run(entry.request) then
+        handleMovieResponse({
+            action: "movie"
+            requestId: entry.request.requestId
+            ok: false
+            errorMessage: "Unable to load this movie. Please try again."
+        })
+    end if
 end sub
-
-'-------------------------------------------------------------------------------
-' takeNextMovieDetailsTask
-'-------------------------------------------------------------------------------
-function takeNextMovieDetailsTask() as object
-    task = m.state.detailsTaskPool.nodes[m.state.detailsTaskPool.nextIndex]
-    m.state.detailsTaskPool.nextIndex = (m.state.detailsTaskPool.nextIndex + 1) mod m.state.detailsTaskPool.nodes.Count()
-    return task
-end function
 
 '-------------------------------------------------------------------------------
 ' onMovieResponse
 '-------------------------------------------------------------------------------
-sub onMovieResponse()
-    handleMovieResponse(m.movieTask)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateMovieResponse
-'-------------------------------------------------------------------------------
-sub onAlternateMovieResponse()
-    handleMovieResponse(m.movieTaskAlternate)
+sub onMovieResponse(event as object)
+    handleMovieResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
 ' handleMovieResponse
 '-------------------------------------------------------------------------------
-sub handleMovieResponse(task as dynamic)
-    if task = invalid then return
-
-    response = task.response
-    if response = invalid then return
-
+sub handleMovieResponse(response as dynamic)
     completion = LatestRequestLifecycle.Complete(m.state.detailsLoad, response, "movie")
     if completion.matched <> true then return
     if completion.isCurrent <> true then
@@ -160,6 +144,7 @@ sub requestTheme(item as dynamic)
     sourceItemId = Format.FirstNonEmpty([item.Id, request.itemId], "")
     if sourceItemId = "" then return
     m.top.themeRequested = {
+        sessionGeneration: request.sessionGeneration
         server: request.server
         token: request.token
         userId: request.userId

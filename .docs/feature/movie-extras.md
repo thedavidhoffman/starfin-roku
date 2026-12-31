@@ -88,10 +88,11 @@ and catalog-resolution state. Movie only supplies correlated metadata; row
 visibility and navigation availability are derived together in `reconcileRows`.
 New movie requests cancel the old catalog work and clear previous rows.
 LatestRequestLifecycle generations reject stale completions, including repeat
-visits to the same movie. Two alternating tasks allow pending work to start
-outside the completing task's response rendezvous. Suspension cancels both tasks; unfinished work retries on activation. If movie metadata was
-cancelled on departure, returning falls back to catalog lookup instead of waiting
-forever for that response. Catalog failures are logged and retry on activation.
+visits to the same movie. A `TaskPool` that grows from one task to two on demand dispatches pending work while the
+previous task finishes. If both tasks are busy, Cast becomes available and
+the catalog retries on activation. Suspension stops all allocated tasks.
+If movie metadata was cancelled on departure, returning falls back to catalog
+lookup instead of waiting forever for that response. Catalog failures are logged and retry on activation.
 Once a catalog response has resolved the initial hold, retries keep Cast available
 even before Movie restores supplemental focus after returning from a person page.
 

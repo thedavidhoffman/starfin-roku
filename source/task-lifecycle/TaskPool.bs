@@ -1,38 +1,72 @@
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/diagnostics/Logger.bs"
 
 ' A response callback can request a retry before the Task that published the
 ' response has finished running. Roku ignores control = "RUN" while the Task
 ' is still in RUN, so the retry never starts and the caller can wait forever.
 '
-' Rotate through caller-owned Task nodes to start the request on an idle node.
+' Start with one task. Only create a second when the first is still running.
+' Keep both for reuse and never overwrite the request of a running task.
 ' See https://developer.roku.com/dev/docs/threads
 class TaskPool
+    private taskType as string
+    private responseHandler as string
+    private stateHandler as string
+    private log as object
     private nodes as object
     private nextIndex as integer
 
     '---------------------------------------------------------------------------
     ' new
     '---------------------------------------------------------------------------
-    sub new(nodes as object)
-        m.nodes = nodes
+    sub new(taskType as string, responseHandler as string, stateHandler = "" as string)
+        context = GetGlobalAA()
+        m.taskType = taskType
+        m.responseHandler = responseHandler
+        m.stateHandler = stateHandler
+        m.log = new Logger("TaskPool." + context.top.subtype() + "." + taskType, context.global.logService)
+        m.nodes = []
         m.nextIndex = 0
+        m.createTask()
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' createTask
+    '---------------------------------------------------------------------------
+    private sub createTask()
+        owner = GetGlobalAA().top
+        task = owner.createChild(m.taskType)
+        ' Keep node IDs distinct when the owner has multiple pools of the same type.
+        slot = m.nodes.Count() + 1
+        while owner.findNode(m.taskType + slot.ToStr()) <> invalid
+            slot++
+        end while
+        task.id = m.taskType + slot.ToStr()
+        task.observeField("response", m.responseHandler)
+        if m.stateHandler <> "" then task.observeField("state", m.stateHandler)
+        m.nodes.Push(task)
+        if m.nodes.Count() = 2 then m.log.write("Created second task while the first was still running.")
     end sub
 
     '---------------------------------------------------------------------------
     ' Run
     '---------------------------------------------------------------------------
     function Run(request as object) as boolean
-        for offset = 0 to m.nodes.Count() - 1
-            index = (m.nextIndex + offset) mod m.nodes.Count()
-            task = m.nodes[index]
-            if task.state = TaskControl.State.Running then continue for
+        index = m.nextIndex
+        if m.nodes[index].state = TaskControl.State.Running then
+            if m.nodes.Count() = 1 then m.createTask()
+            index = 1 - index
+            if m.nodes[index].state = TaskControl.State.Running then
+                m.log.write("Both tasks are running. No task available.")
+                return false
+            end if
+        end if
 
-            m.nextIndex = (index + 1) mod m.nodes.Count()
-            task.request = request
-            task.control = TaskControl.Command.Run
-            return true
-        end for
-        return false
+        m.nextIndex = (index + 1) mod m.nodes.Count()
+        task = m.nodes[index]
+        task.request = request
+        task.control = TaskControl.Command.Run
+        return true
     end function
 
     '---------------------------------------------------------------------------

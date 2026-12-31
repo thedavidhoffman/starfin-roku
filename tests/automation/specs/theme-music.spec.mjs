@@ -61,13 +61,13 @@ async function playing(env, expectedSong) {
 }
 
 async function lookupGenerations(env) {
-  return Promise.all(['themeSongsTask', 'themeSongsTaskAlternate'].map(
+  return Promise.all(['ThemeSongsTask1', 'ThemeSongsTask2'].map(
     async id => await read(env, `#themeAudioController.#${id}.request.requestId`) ?? null
   ));
 }
 
 async function noThemeLookup(env) {
-  for (const id of ['themeSongsTask', 'themeSongsTaskAlternate']) {
+  for (const id of ['ThemeSongsTask1', 'ThemeSongsTask2']) {
     assert.equal(await read(env, `#themeAudioController.#${id}.request.itemId`) ?? '', '',
       'Direct or disabled entry must not request a theme.');
   }

@@ -1,4 +1,5 @@
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/api/AuthToken.bs"
 
 '-------------------------------------------------------------------------------
@@ -6,15 +7,11 @@ import "pkg:/source/api/AuthToken.bs"
 '-------------------------------------------------------------------------------
 sub init()
     m.reporting = {
-        tasks: [m.top.findNode("reportTask"), m.top.findNode("alternateReportTask")]
-        nextTask: 0
         nextRequestId: 0
         activeRequestId: invalid
         queue: []
     }
-    for each task in m.reporting.tasks
-        task.observeField("response", "onReportResponse")
-    end for
+    m.reportTaskPool = new TaskPool("PlaystateTask", "onReportResponse", "onReportTaskStateChanged")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -34,13 +31,18 @@ end sub
 sub dispatchNextReport()
     if m.reporting.activeRequestId <> invalid or m.reporting.queue.Count() = 0 then return
 
-    report = m.reporting.queue.Shift()
+    report = m.reporting.queue[0]
+    if not m.reportTaskPool.Run(report) then return
+    m.reporting.queue.Shift()
     m.reporting.activeRequestId = report.requestId
-    task = m.reporting.tasks[m.reporting.nextTask]
-    ' The task that just published a response may still be running.
-    m.reporting.nextTask = (m.reporting.nextTask + 1) mod 2
-    task.request = report
-    task.control = TaskControl.Command.Run
+end sub
+
+'-------------------------------------------------------------------------------
+' onReportTaskStateChanged
+'-------------------------------------------------------------------------------
+sub onReportTaskStateChanged(event as object)
+    if event.getData() = TaskControl.State.Running then return
+    dispatchNextReport()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -51,7 +53,7 @@ sub onReportResponse(event as object)
     if response = invalid or m.reporting.activeRequestId = invalid then return
     if response.requestId <> m.reporting.activeRequestId then return
 
-    if response.authExpired = true then
+    if response.authExpired = true and response.authRejectionPublished <> true then
         report = event.getRoSGNode().request
         AuthToken.PublishRejection(report.token)
     end if

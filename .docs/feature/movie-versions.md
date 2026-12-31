@@ -45,7 +45,7 @@ and chapters are unavailable until that metadata loads. Loading the same source
 refreshes the dialog and commits its newly available metadata on Back. There
 is no additional retry control or automatic navigation.
 
-The dialog owns uncached version loads through a bounded pair of MovieTasks and
+The dialog loads uncached versions using a `TaskPool` of up to two `MovieTask` nodes and
 LatestRequestLifecycle. Session data is explicit. Progress appears locally;
 failure retains the prior completed draft and displays an app acknowledgment.
 Stale responses and responses after closure/replacement cannot commit. Back

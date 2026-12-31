@@ -123,9 +123,9 @@ async function openSeries(environment, itemIndex, item) {
         childCount: { base: 'scene', keyPath: '#dynamicPageHost.getChildCount()' },
         pageType: { base: 'scene', keyPath: '#dynamicPageHost.1.subtype()' },
         pageVisible: { base: 'scene', keyPath: '#dynamicPageHost.1.visible' },
-        itemId: { base: 'scene', keyPath: '#tvShowTask.request.itemId' },
-        responseOk: { base: 'scene', keyPath: '#tvShowTask.response.ok' },
-        taskState: { base: 'scene', keyPath: '#tvShowTask.state' }
+        itemId: { base: 'scene', keyPath: '#TVShowTask1.request.itemId' },
+        responseOk: { base: 'scene', keyPath: '#TVShowTask1.response.ok' },
+        taskState: { base: 'scene', keyPath: '#TVShowTask1.state' }
       }
     });
     return values.results.childCount?.value === 2

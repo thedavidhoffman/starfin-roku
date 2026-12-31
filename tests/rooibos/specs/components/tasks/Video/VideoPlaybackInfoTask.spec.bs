@@ -599,6 +599,7 @@ namespace tests
         function runSubtitleNegotiation(overrides as object, defaultIndex as dynamic)
             request = { sessionGeneration: 7, server: "http://server", token: "token", userId: "user", itemId: "item", requestId: 42, item: { Id: "item", Type: "Movie" } }
             request.Append(overrides)
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "token", userId: "user", sessionGeneration: 7 })
             getGlobalAa().subtitleNegotiation = { calls: [], closes: [], request: request, defaultIndex: defaultIndex }
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 capture = getGlobalAa().subtitleNegotiation
@@ -917,6 +918,21 @@ namespace tests
 
             m.assertFalse(m.node.top.response.ok)
             m.assertEqual(getGlobalAa().subtitleNegotiation.calls.Count(), 0)
+        end function
+
+        @it("propagates the API rejection from playback negotiation")
+        function _()
+            m.stubCall(AuthToken.PublishRejection, "fingerprint")
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "token", userId: "user", sessionGeneration: 7 })
+            m.stubCall(HttpClient.Request, { ok: false, authExpired: true, status: 401, errorMessage: "Expired" })
+            m.node.top.request = { sessionGeneration: 7, server: "http://server", token: "token", userId: "user", itemId: "item", requestId: 42, item: { Id: "item", Type: "Movie" } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.node.top.response.authExpired)
+            m.assertTrue(m.node.top.response.authRejectionPublished)
+            m.assertEqual(m.node.top.response.requestId, 42)
         end function
 
         @it("propagates an already published metadata rejection without negotiating")

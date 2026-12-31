@@ -5,10 +5,8 @@ import "pkg:/source/String.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/playback/PlaybackProgress.bs"
 import "pkg:/source/Number.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/Items.bs"
+import "pkg:/source/api/Shows.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
 
 '-------------------------------------------------------------------------------
@@ -146,15 +144,13 @@ end function
 '-------------------------------------------------------------------------------
 function loadSeries(request as object) as object
     params = {
-        userId: Strings.ToString(request.userId)
         fields: "RemoteTrailers,Genres,People,Overview,Studios"
         enableImageTypes: Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb, JellyfinImage.Type.Logo])
         imageTypeLimit: 1
         enableTotalRecordCount: false
     }
 
-    requestUrl = request.server + "/Items/" + request.itemId + Url.BuildQueryString(params)
-    return HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    return JellyfinApi.Items.GetById(request.itemId, params, { sessionGeneration: request.sessionGeneration })
 end function
 
 '-------------------------------------------------------------------------------
@@ -162,7 +158,6 @@ end function
 '-------------------------------------------------------------------------------
 function loadUpNextItem(request as object) as object
     params = {
-        UserId: Strings.ToString(request.userId)
         SeriesId: Strings.ToString(request.itemId)
         EnableRewatching: false
         DisableFirstEpisode: false
@@ -173,8 +168,7 @@ function loadUpNextItem(request as object) as object
         EnableTotalRecordCount: false
     }
 
-    requestUrl = request.server + "/Shows/NextUp" + Url.BuildQueryString(params)
-    return HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    return JellyfinApi.Shows.GetNextUp(params, { sessionGeneration: request.sessionGeneration })
 end function
 
 '-------------------------------------------------------------------------------
@@ -189,7 +183,6 @@ function loadFirstEpisode(request as object, seasons = invalid as dynamic) as ob
 
     for each season in getReplaySeasons(seasons)
         params = {
-            UserId: Strings.ToString(request.userId)
             SeasonId: season.Id
             Limit: 1
             StartIndex: 0
@@ -198,8 +191,7 @@ function loadFirstEpisode(request as object, seasons = invalid as dynamic) as ob
             EnableTotalRecordCount: false
         }
         while true
-            requestUrl = request.server + "/Shows/" + request.itemId + "/Episodes" + Url.BuildQueryString(params)
-            result = HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+            result = JellyfinApi.Shows.GetEpisodes(request.itemId, params, { sessionGeneration: request.sessionGeneration })
             if result.ok <> true then return result
 
             episodes = ApiPayload.GetItems(result.data)
@@ -253,12 +245,10 @@ function loadPlaybackQueue(request as object, episode as object) as dynamic
     if seasonId = "" or itemId = "" then return invalid
 
     params = {
-        UserId: Strings.ToString(request.userId)
         SeasonId: seasonId
         Fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData,People"
     }
-    requestUrl = request.server + "/Shows/" + request.itemId + "/Episodes" + Url.BuildQueryString(params)
-    episodesResult = HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    episodesResult = JellyfinApi.Shows.GetEpisodes(request.itemId, params, { sessionGeneration: request.sessionGeneration })
     if episodesResult.ok <> true then
         m.log.write("Unable to load series playback queue for itemId=" + itemId)
         return invalid
@@ -325,7 +315,6 @@ end function
 '-------------------------------------------------------------------------------
 function loadResumeItem(request as object) as object
     params = {
-        UserId: Strings.ToString(request.userId)
         ParentId: Strings.ToString(request.itemId)
         Recursive: true
         IncludeItemTypes: "Episode"
@@ -339,8 +328,7 @@ function loadResumeItem(request as object) as object
         EnableTotalRecordCount: false
     }
 
-    requestUrl = request.server + "/Items" + Url.BuildQueryString(params)
-    return HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    return JellyfinApi.Items.Get(params, { sessionGeneration: request.sessionGeneration })
 end function
 
 '-------------------------------------------------------------------------------
@@ -358,13 +346,11 @@ end function
 '-------------------------------------------------------------------------------
 function loadSeasons(request as object) as object
     params = {
-        userId: Strings.ToString(request.userId)
         Fields: "ChildCount,RecursiveItemCount"
         enableImageTypes: Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb])
         imageTypeLimit: 1
         enableTotalRecordCount: false
     }
 
-    requestUrl = request.server + "/Shows/" + request.itemId + "/Seasons" + Url.BuildQueryString(params)
-    return HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    return JellyfinApi.Shows.GetSeasons(request.itemId, params, { sessionGeneration: request.sessionGeneration })
 end function

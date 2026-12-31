@@ -7,6 +7,19 @@ namespace tests
     class MovieTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
+            scene = m.top.getScene()
+            m.loadingSpinner = scene.findNode("loadingSpinner")
+            if m.loadingSpinner = invalid then
+                m.loadingSpinner = CreateObject("roSGNode", "Spinner")
+                m.loadingSpinner.id = "loadingSpinner"
+                scene.appendChild(m.loadingSpinner)
+            end if
+
+            m.firstDetailsTask = { state: "init", request: invalid, control: "" }
+            m.secondDetailsTask = { state: "init", request: invalid, control: "" }
+            m.node.detailsTaskPool.nodes = [m.firstDetailsTask, m.secondDetailsTask]
+            m.node.detailsTaskPool.nextIndex = 0
+            m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             m.node.state.request = m.createRequest()
             m.node.state.item = m.createMovie()
             m.node.state.movieVersions = invalid
@@ -59,14 +72,9 @@ namespace tests
             m.assertNotInvalid(m.top.findNode("chevronFooter"))
         end function
 
-        @it("declares the movieTask node")
+        @it("creates the first MovieTask node")
         function _()
-            m.assertNotInvalid(m.top.findNode("movieTask"))
-        end function
-
-        @it("declares the alternate movieTask node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("movieTaskAlternate"))
+            m.assertNotInvalid(m.top.findNode("MovieTask1"))
         end function
 
         @it("declares the watchedTask node")
@@ -371,8 +379,7 @@ namespace tests
             m.node.state.layout.isCinematic = true
             supplements = m.top.findNode("supplements")
             supplements.loadRequest = { server: "http://server", token: "token", userId: "user", itemId: "movie", specialFeatureCount: 1 }
-            task = supplements.findNode("extrasTask")
-            if task.request = invalid then task = supplements.findNode("extrasTaskAlternate")
+            task = supplements.findNode("MovieExtrasTask1")
             task.control = "stop"
             task.response = { ok: true, action: "movieExtras", itemId: "movie", requestId: task.request.requestId, payload: [{ Id: "extra", Name: "Behind the scenes", Type: "Video" }] }
 
@@ -550,47 +557,72 @@ namespace tests
             thirdRequest = m.createRequest()
             thirdRequest.itemId = "movie-3"
 
-            m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, firstRequest)
-            LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
+            'bs:disable-next-line 1140
+            startPendingMovieLoad()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, secondRequest)
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, thirdRequest)
-            m.node.state.detailsTaskPool.nextIndex = 1
-            completedTask = {
-                response: { ok: true, action: "movie", itemId: "movie-1", requestId: 1, payload: m.createMovie() }
-            }
 
-            'bs:disable-next-line 1140
-            handleMovieResponse(completedTask)
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", itemId: "movie-1", requestId: m.firstDetailsTask.request.requestId, payload: m.createMovie() }
 
             m.assertEqual(m.node.state.detailsLoad.active.request.itemId, "movie-3")
             m.assertInvalid(m.node.state.detailsLoad.pending)
-            m.assertEqual(m.node.movieTaskAlternate.request.itemId, "movie-3")
-            m.assertEqual(m.node.movieTaskAlternate.control, "run")
+            m.assertEqual(m.secondDetailsTask.request.itemId, "movie-3")
+            m.assertEqual(m.secondDetailsTask.control, "run")
         end function
 
         @it("does not let an unrelated response release the active movie request")
         function _()
-            m.node.movieTaskAlternate.control = "stop"
-            m.node.movieTaskAlternate.request = invalid
             activeRequest = m.createRequest()
             activeRequest.itemId = "movie-2"
             pendingRequest = m.createRequest()
             pendingRequest.itemId = "movie-3"
-            m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, activeRequest)
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, pendingRequest)
-            unrelatedTask = {
-                response: { ok: true, action: "movie", itemId: "movie-1", requestId: 99, payload: m.createMovie() }
-            }
 
-            'bs:disable-next-line 1140
-            handleMovieResponse(unrelatedTask)
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", itemId: "movie-1", requestId: 99, payload: m.createMovie() }
 
             m.assertEqual(m.node.state.detailsLoad.active.request.itemId, "movie-2")
             m.assertEqual(m.node.state.detailsLoad.pending.request.itemId, "movie-3")
-            m.assertInvalid(m.node.movieTaskAlternate.request)
+            m.assertInvalid(m.secondDetailsTask.request)
+        end function
+
+        @it("renders the current movie from the alternate task when the first is busy")
+        function _()
+            m.firstDetailsTask.state = "run"
+            m.node.state.mediaInfoPending = true
+            LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "movie-2" })
+            'bs:disable-next-line 1140
+            startPendingMovieLoad()
+            item = { Id: "movie-2", Name: "Second Movie", Type: "Movie" }
+
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", requestId: m.secondDetailsTask.request.requestId, payload: item }
+
+            m.assertInvalid(m.firstDetailsTask.request)
+            m.assertEqual(m.node.state.item.Id, "movie-2")
+            m.assertEqual(m.node.mediaShell.mediaContent.title, "Second Movie")
+            m.assertFalse(m.node.state.mediaInfoPending)
+            m.assertInvalid(m.node.state.detailsLoad.active)
+        end function
+
+        @it("releases the movie load and hides the spinner when both tasks are busy")
+        function _()
+            m.stubCall(AppMessage.Show, invalid)
+            m.firstDetailsTask.state = "run"
+            m.secondDetailsTask.state = "run"
+            request = m.createRequest()
+            request.item = m.createMovie()
+            request.item.SpecialFeatureCount = 0
+
+            m.top.loadRequest = request
+
+            m.assertInvalid(m.node.state.detailsLoad.active)
+            m.assertInvalid(m.node.state.detailsLoad.pending)
+            m.assertFalse(m.node.state.mediaInfoPending)
+            m.assertFalse(m.loadingSpinner.visible)
+            m.assertEqual(m.loadingSpinner.control, "stop")
+            m.assertEqual(m.node.state.item.Id, request.itemId)
         end function
 
         @it("routes MediaShell overlays with movie source")
@@ -619,8 +651,8 @@ namespace tests
         function _()
             m.top.callFunc("deactivate")
 
-            m.assertEqual(m.top.findNode("movieTask").control, "stop")
-            m.assertEqual(m.top.findNode("movieTaskAlternate").control, "stop")
+            m.assertEqual(m.firstDetailsTask.control, "stop")
+            m.assertEqual(m.secondDetailsTask.control, "stop")
             m.assertEqual(m.top.findNode("watchedTask").control, "stop")
         end function
 
@@ -760,10 +792,8 @@ namespace tests
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "item-1" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
-            task = { response: { ok: true, action: "movie", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Movie", MediaStreams: [{ Type: "Video", Codec: "h264" }] } } }
 
-            'bs:disable-next-line 1140
-            handleMovieResponse(task)
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Movie", MediaStreams: [{ Type: "Video", Codec: "h264" }] } }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "H.264")
@@ -779,10 +809,8 @@ namespace tests
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "item-1" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
-            task = { response: { ok: true, action: "movie", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Movie" } } }
 
-            'bs:disable-next-line 1140
-            handleMovieResponse(task)
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Movie" } }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "Media Info")
@@ -799,10 +827,8 @@ namespace tests
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "item-1" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
             m.node.mediaToolbar.mediaInfoText = ""
-            task = { response: { ok: true, action: "movie", itemId: "old-item", requestId: 99, payload: {} } }
 
-            'bs:disable-next-line 1140
-            handleMovieResponse(task)
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", itemId: "old-item", requestId: 99, payload: {} }
 
             m.assertTrue(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "")
@@ -820,10 +846,8 @@ namespace tests
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
             m.node.state.item = {}
             m.node.state.itemContent = { itemType: "Episode", raw: {} }
-            task = { response: { ok: false, action: "movie", itemId: "item-1", requestId: 1 } }
 
-            'bs:disable-next-line 1140
-            handleMovieResponse(task)
+            m.top.findNode("MovieTask1").response = { ok: false, action: "movie", itemId: "item-1", requestId: 1 }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "Media Info")
@@ -1222,17 +1246,14 @@ namespace tests
         @it("rejects an old response after reloading the same movie and starting another operation")
         function _()
             oldRequest = m.beginVersionWatchedRequest()
-            originalPool = m.node.state.detailsTaskPool
-            m.node.state.detailsTaskPool = { nodes: [{ request: invalid, control: "" }], nextIndex: 0 }
             loadRequest = m.createRequest()
             loadRequest.item = m.createMovie()
             m.top.loadRequest = loadRequest
+            m.assertEqual(m.node.supplements.loadRequest.sessionGeneration, 7)
             detailsRequest = m.node.state.detailsLoad.active.request
             m.assertEqual(detailsRequest, { itemId: loadRequest.itemId, requestId: detailsRequest.requestId, sessionGeneration: 7 })
-            m.node.state.detailsTaskPool = originalPool
             m.assertInvalid(m.node.state.watched.pending)
-            'bs:disable-next-line 1140
-            handleMovieResponse({ response: { ok: true, action: "movie", requestId: detailsRequest.requestId, payload: loadRequest.item } })
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", requestId: detailsRequest.requestId, payload: loadRequest.item }
             'bs:disable-next-line 1140
             runWatchedTask("MarkAsWatched")
             newRequest = m.node.watchedTask.request
@@ -1356,12 +1377,9 @@ namespace tests
             request = m.node.watchedTask.request
             if focusedButtonId <> "" then m.node.mediaToolbar.findNode(focusedButtonId).setFocus(true)
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
-            originalPool = m.node.state.detailsTaskPool
-            m.node.state.detailsTaskPool = { nodes: [{ request: invalid, control: "" }], nextIndex: 0 }
 
             m.completeWatchedRequest(request)
-            refresh = m.node.state.detailsTaskPool.nodes[0].request
-            m.node.state.detailsTaskPool = originalPool
+            refresh = m.firstDetailsTask.request
 
             m.assertEqual(refresh.itemId, "version-2")
             m.assertInvalid(refresh.token)
@@ -1377,8 +1395,7 @@ namespace tests
         private sub deliverWatchedVersionRefresh(request as object, response as object)
             response.action = "movie"
             response.requestId = request.requestId
-            'bs:disable-next-line 1140
-            handleMovieResponse({ response: response })
+            m.top.findNode("MovieTask1").response = response
         end sub
 
         private function beginVersionWatchedRequest(action = "MarkAsWatched" as string) as object
@@ -1568,8 +1585,7 @@ namespace tests
             entry = m.prepareUnavailableInitialVersion()
             m.stubCall(AppMessage.Show, invalid)
 
-            'bs:disable-next-line 1140
-            handleMovieResponse({ response: { ok: false, action: "movie", requestId: entry.request.requestId, errorMessage: "Unavailable" } })
+            m.top.findNode("MovieTask1").response = { ok: false, action: "movie", requestId: entry.request.requestId, errorMessage: "Unavailable" }
             'bs:disable-next-line 1140
             onVideoToolbarMediaInfoSelected()
 
@@ -1604,8 +1620,7 @@ namespace tests
             originalItem = m.node.state.item
             m.stubCall(AppMessage.Show, invalid)
 
-            'bs:disable-next-line 1140
-            handleMovieResponse({ response: { ok: true, action: "movie", requestId: entry.request.requestId, payload: { Id: "wrong" } } })
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", requestId: entry.request.requestId, payload: { Id: "wrong" } }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.state.item, originalItem)
@@ -1651,15 +1666,14 @@ namespace tests
             m.node.state.mediaInfoPending = true
             item = TestMovieVersions.Create().details["movie-1"]
             item.MediaSources = [item.MediaSources[1], item.MediaSources[0]]
-            m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, m.node.state.request)
-            entry = LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
-            m.node.state.detailsTaskPool = { nodes: [{ request: invalid, control: "" }], nextIndex: 0 }
             'bs:disable-next-line 1140
-            handleMovieResponse({ response: { ok: true, action: "movie", requestId: entry.request.requestId, payload: item } })
+            startPendingMovieLoad()
+
+            m.top.findNode("MovieTask1").response = { ok: true, action: "movie", requestId: m.firstDetailsTask.request.requestId, payload: item }
 
             m.assertTrue(m.node.state.mediaInfoPending)
-            m.assertEqual(m.node.state.detailsTaskPool.nodes[0].request.itemId, "version-2")
+            m.assertEqual(m.secondDetailsTask.request.itemId, "version-2")
             m.assertEqual(m.node.state.movieVersions.selectedSourceId, "version-2")
         end function
 
@@ -1733,6 +1747,7 @@ namespace tests
 
         @it("emits the source identity and session for controller-owned theme lookup")
         function _()
+            m.node.state.request.sessionGeneration = 7
             AsyncLifecycle.Begin(m.node.state.lifecycle, m.node.state.request.itemId)
             m.top.settings = { "theme-music": "on" }
             m.top.themeRequested = invalid
@@ -1742,6 +1757,7 @@ namespace tests
             requestTheme(item)
 
             request = m.top.themeRequested
+            m.assertEqual(request.sessionGeneration, 7)
             m.assertEqual(request.sourceItemId, item.Id)
             m.assertEqual(request.title, item.Name)
             m.assertEqual(request.server, m.node.state.request.server)

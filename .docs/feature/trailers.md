@@ -254,10 +254,9 @@ cannot be inferred from mocked tests or successful compilation.
 The dialog captures its Jellyfin request context when opened and retains it for
 catalog loading, local negotiation, media authentication and encoding cleanup.
 The catalog task preserves HTTP failure metadata alongside items and requestId.
-A current catalog or local-negotiation authentication failure deactivates the
-dialog's work, then publishes `Events.Auth.TokenRejected` through
-`AuthToken.PublishRejection` using the captured request token. The event carries
-only its fingerprint. AuthController expires the matching active session and
-MainScene handles the usual sign-in recovery.
+TrailerDialog reports a rejected token for a current catalog request.
+JellyfinApi reports rejections during local playback negotiation. The dialog
+skips the retry message and the login route closes the overlay, releasing its
+playback resources. AuthController expires only the matching active session.
 Cancelled/superseded responses are ignored. YouTube and ordinary network errors
 retain their existing behavior, and cleanup remains best-effort.

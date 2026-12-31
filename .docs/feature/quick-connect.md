@@ -16,8 +16,9 @@ login page and sends a successful authentication response to AuthController.
 AuthController commits the session through the same AuthStore path as password
 login. Cancellation advances the child's generation identifier so a late
 response from a canceled attempt cannot replace a password login.
-Two bounded task slots track in-flight work explicitly; if both are occupied,
-only the newest request is retained and dispatched when a slot becomes free.
+The controller uses a `TaskPool` that grows from one task to two on demand. When both tasks are running, it keeps
+only the newest request. A task leaving the running state schedules dispatch
+through the existing timer, which checks the attempt generation again.
 
 The login page owns presentation only. Quick Connect appears beside Sign In in
 an equal-width action row, with Saved Accounts occupying the full row below.

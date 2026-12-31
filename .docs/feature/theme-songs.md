@@ -68,9 +68,13 @@ their themes. This eligibility check does not cancel a request already accepted
 by the controller when navigating into a season.
 
 Lookup and stream resolution each use a correlated latest-request lifecycle and
-two alternating task nodes. ThemeSongsTask echoes requestId on success and every
-failure. A new selection immediately invalidates old stream resolution; older
-lookup results cannot advance playback. Stop and session replacement invalidate
+a separate `TaskPool` that grows from one task to two on demand. If both tasks for either stage are busy,
+the controller skips the theme for that selection. Later selections can start
+a new lookup.
+
+ThemeSongsTask echoes requestId on success and every failure. A new selection
+immediately invalidates old stream resolution. Older lookup results cannot
+advance playback. Stop and session replacement invalidate
 both stages without resetting generation counters. Empty or malformed themes
 and lookup errors leave navigation usable and audio stopped.
 
@@ -135,9 +139,7 @@ listening or external audio capture is still a separate check.
 
 ## Authentication recovery
 
-Accepted authentication failures from either song lookup or stream resolution
-stop both task lifecycles and audio before publishing `authenticationRequired`
-with the captured request and response. MainScene matches the complete session
-identity before invoking the existing expiry route. Ordinary lookup/playback
-failures still stop progress without expiring the account. Stale or duplicate
-responses never publish this event.
+JellyfinApi reports a rejected token during song lookup or stream resolution.
+ThemeAudioController skips further playback work on that response. Returning
+to sign-in stops both task pools and clears the audio content. Ordinary lookup
+and playback failures leave the session intact.

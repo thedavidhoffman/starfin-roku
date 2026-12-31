@@ -2,6 +2,7 @@ import "pkg:/source/playback/Playstate.bs"
 import "pkg:/source/media-actions/MediaState.bs"
 import "pkg:/source/MediaItem.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/String.bs"
 
@@ -9,9 +10,8 @@ import "pkg:/source/String.bs"
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    m.reporting = { sequence: 0, sessions: {}, queue: [], active: invalid, nextIndex: 0, tasks: [m.top.findNode("reportTask"), m.top.findNode("reportTaskAlternate")] }
-    m.reporting.tasks[0].observeField("response", "onReportResponse")
-    m.reporting.tasks[1].observeField("response", "onReportResponse")
+    m.reporting = { sequence: 0, sessions: {}, queue: [], active: invalid, waitingForTask: false }
+    m.reportTaskPool = new TaskPool("PlaystateTask", "onReportResponse", "onReportTaskStateChanged")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -76,14 +76,20 @@ end sub
 ' startActiveReport
 '-------------------------------------------------------------------------------
 sub startActiveReport()
-    task = m.reporting.tasks[m.reporting.nextIndex]
-    m.reporting.nextIndex = (m.reporting.nextIndex + 1) mod 2
     request = {}
     request.Append(m.reporting.active)
     ' Durable writes may outlive login; correlate authentication failures by token.
     request.Delete("accountKey")
-    task.request = request
-    task.control = TaskControl.Command.Run
+    ' Keep the same request and retry budget until a node accepts the write.
+    m.reporting.waitingForTask = not m.reportTaskPool.Run(request)
+end sub
+
+'-------------------------------------------------------------------------------
+' onReportTaskStateChanged
+'-------------------------------------------------------------------------------
+sub onReportTaskStateChanged(event as object)
+    if event.getData() = TaskControl.State.Running then return
+    if m.reporting.waitingForTask then startActiveReport()
 end sub
 
 '-------------------------------------------------------------------------------

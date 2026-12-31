@@ -1,5 +1,5 @@
 import "pkg:/source/task-lifecycle/LatestRequestLifecycle.bs"
-import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/ui/AppMessage.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 
@@ -48,24 +48,16 @@ sub startPendingVersionLoad()
         LatestRequestLifecycle.Complete(m.versions.load, { action: "movie", requestId: entry.request.requestId }, "movie")
         return
     end if
-    task = m.controls.versionTasks[m.versions.nextTask]
-    m.versions.nextTask = (m.versions.nextTask + 1) mod 2
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.versionTaskPool.Run(entry.request) then
+        handleVersionResponse({ ok: false, requestId: entry.request.requestId, action: "movie" })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' onVersionResponse
 '-------------------------------------------------------------------------------
-sub onVersionResponse()
-    handleVersionResponse(m.controls.versionTasks[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateVersionResponse
-'-------------------------------------------------------------------------------
-sub onAlternateVersionResponse()
-    handleVersionResponse(m.controls.versionTasks[1].response)
+sub onVersionResponse(event as object)
+    handleVersionResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -153,8 +145,6 @@ end sub
 sub stopVersionLoading()
     m.versions.closed = true
     LatestRequestLifecycle.Deactivate(m.versions.load)
-    for each task in m.controls.versionTasks
-        task.control = TaskControl.Command.Stop
-    end for
+    m.versionTaskPool.Stop()
     m.controls.versionStatus.text = ""
 end sub

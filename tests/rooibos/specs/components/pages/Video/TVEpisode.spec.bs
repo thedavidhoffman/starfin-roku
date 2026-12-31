@@ -4,6 +4,14 @@ namespace tests
     @suite("TVEpisode component")
     class TVEpisodeTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.firstDetailsTask = { state: "init", request: invalid, control: "" }
+            m.secondDetailsTask = { state: "init", request: invalid, control: "" }
+            m.node.episodeDetailsTaskPool.nodes = [m.firstDetailsTask, m.secondDetailsTask]
+            m.node.episodeDetailsTaskPool.nextIndex = 0
+            m.node.state.detailsLoad = LatestRequestLifecycle.Create()
+        end function
+
         @describe("season details")
 
         @it("renders an episode still added while viewing its details")
@@ -365,6 +373,7 @@ namespace tests
         @it("builds the details task request and suppresses duplicate loads")
         function _()
             m.node.state.request = {
+                sessionGeneration: 7
                 server: "http://server"
                 token: "token"
                 userId: "user"
@@ -376,22 +385,22 @@ namespace tests
             'bs:disable-next-line 1140
             loadItemDetails()
 
-            m.assertEqual(m.node.episodeDetailsTask.request.itemId, "episode-1")
-            m.assertEqual(m.node.episodeDetailsTask.request.requestId, 1)
-            m.assertFalse(m.node.episodeDetailsTask.request.loadPlaybackQueue)
-            m.assertTrue(m.node.episodeDetailsTask.request.series.metadataLoaded)
-            firstRequest = m.node.episodeDetailsTask.request
+            m.assertEqual(m.firstDetailsTask.request.itemId, "episode-1")
+            m.assertEqual(m.firstDetailsTask.request.sessionGeneration, 7)
+            m.assertEqual(m.firstDetailsTask.request.requestId, 1)
+            m.assertFalse(m.firstDetailsTask.request.loadPlaybackQueue)
+            m.assertTrue(m.firstDetailsTask.request.series.metadataLoaded)
+            firstRequest = m.firstDetailsTask.request
             'bs:disable-next-line 1140
             loadItemDetails()
-            m.assertEqual(m.node.episodeDetailsTask.request, firstRequest)
+            m.assertEqual(m.firstDetailsTask.request, firstRequest)
         end function
 
         @it("builds a playback refresh request without reloading the queue")
         function _()
-            m.node.episodeDetailsTask.control = "stop"
-            m.node.episodeDetailsTask.request = invalid
+            m.firstDetailsTask.control = "stop"
+            m.firstDetailsTask.request = invalid
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
-            m.node.state.detailsTaskPool.nextIndex = 0
             m.node.state.request = { server: "server", token: "token", userId: "user", itemId: "episode-2" }
 
             m.node.state.request.series = { Id: "series-1", Name: "Series", metadataLoaded: true }
@@ -399,15 +408,28 @@ namespace tests
             refreshPlaybackState()
 
             m.assertTrue(m.node.state.playbackRefresh.pending)
-            m.assertEqual(m.node.episodeDetailsTask.request.itemId, "episode-2")
-            m.assertEqual(m.node.episodeDetailsTask.request.requestId, 1)
-            m.assertFalse(m.node.episodeDetailsTask.request.loadPlaybackQueue)
-            m.assertTrue(m.node.episodeDetailsTask.request.series.metadataLoaded)
+            m.assertEqual(m.firstDetailsTask.request.itemId, "episode-2")
+            m.assertEqual(m.firstDetailsTask.request.requestId, 1)
+            m.assertFalse(m.firstDetailsTask.request.loadPlaybackQueue)
+            m.assertTrue(m.firstDetailsTask.request.series.metadataLoaded)
         end function
 
-        @it("declares the alternate episode details task")
+        @it("ends episode loading when neither task can start")
         function _()
-            m.assertNotInvalid(m.top.findNode("episodeDetailsTaskAlternate"))
+            m.prepareProgressiveEpisode()
+            m.stubCall(AppMessage.Show, invalid)
+            m.firstDetailsTask.state = "run"
+            m.secondDetailsTask.state = "run"
+            m.node.state.itemContent = m.createEpisodeContent({ Id: "episode-1", Type: "Episode" })
+            Spinner.Show()
+
+            'bs:disable-next-line 1140
+            queueEpisodeDetailsLoad({ itemId: "episode-1" }, false)
+            m.finishProgressiveEpisode()
+
+            m.assertInvalid(m.node.state.detailsLoad.active)
+            m.assertFalse(m.node.state.mediaInfoPending)
+            m.assertEqual(m.top.getScene().findNode("loadingSpinner").control, "stop")
         end function
 
         @it("coalesces rapid episode loads and starts the newest request after a stale response")
@@ -416,42 +438,34 @@ namespace tests
             m.node.state.itemId = "episode-3"
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "episode-1" }, { isPlaybackRefresh: false })
-            LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
-            LatestRequestLifecycle.Queue(m.node.state.detailsLoad, pendingRequest, { isPlaybackRefresh: false })
-            m.node.state.detailsTaskPool.nextIndex = 1
-            completedTask = {
-                response: { ok: true, action: "tvEpisodeDetails", itemId: "episode-1", requestId: 1, payload: { Id: "episode-1" } }
-            }
-
             'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse(completedTask)
+            startPendingEpisodeDetailsLoad()
+            LatestRequestLifecycle.Queue(m.node.state.detailsLoad, pendingRequest, { isPlaybackRefresh: false })
+
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeDetails", itemId: "episode-1", requestId: 1, payload: { Id: "episode-1" } }
 
             m.assertEqual(m.node.state.detailsLoad.active.request.itemId, "episode-3")
             m.assertInvalid(m.node.state.detailsLoad.pending)
-            m.assertEqual(m.node.episodeDetailsTaskAlternate.request.itemId, "episode-3")
-            m.assertEqual(m.node.episodeDetailsTaskAlternate.control, "run")
+            m.assertEqual(m.secondDetailsTask.request.itemId, "episode-3")
+            m.assertEqual(m.secondDetailsTask.control, "run")
         end function
 
         @it("does not let an unrelated episode response release the active request")
         function _()
-            m.node.episodeDetailsTask.control = "stop"
-            m.node.episodeDetailsTaskAlternate.control = "stop"
-            m.node.episodeDetailsTask.request = invalid
-            m.node.episodeDetailsTaskAlternate.request = invalid
+            m.firstDetailsTask.control = "stop"
+            m.secondDetailsTask.control = "stop"
+            m.firstDetailsTask.request = invalid
+            m.secondDetailsTask.request = invalid
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "episode-2" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "episode-3" })
-            unrelatedTask = {
-                response: { ok: true, action: "tvEpisodeDetails", itemId: "episode-1", requestId: 99, payload: { Id: "episode-1" } }
-            }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse(unrelatedTask)
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeDetails", itemId: "episode-1", requestId: 99, payload: { Id: "episode-1" } }
 
             m.assertEqual(m.node.state.detailsLoad.active.request.itemId, "episode-2")
             m.assertEqual(m.node.state.detailsLoad.pending.request.itemId, "episode-3")
-            m.assertInvalid(m.node.episodeDetailsTaskAlternate.request)
+            m.assertInvalid(m.secondDetailsTask.request)
         end function
 
         @it("navigates to the requested episode while preserving queue context")
@@ -705,8 +719,7 @@ namespace tests
             m.prepareProgressiveEpisode()
             Spinner.Show(0)
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
             m.assertEqual(m.node.state.itemContent.raw.Name, "Early episode")
             m.assertEqual(m.node.cast.people[0].Name, "Actor")
@@ -718,22 +731,19 @@ namespace tests
         @it("adds late series and navigation without resetting selected audio or focus")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             m.node.state.selectedStreams.audio = { streamIndex: 4 }
             m.node.mediaToolbar.callFunc("activate")
             button = m.node.mediaToolbar.findNode("mediaInfoButton")
             button.setFocus(true)
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", logoUrl: "cached-logo", metadataLoaded: true } } })
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", logoUrl: "cached-logo", metadataLoaded: true } }
             finalResponse = m.primaryResponse
             finalResponse.action = "tvEpisodeDetails"
             finalResponse.playbackQueue = [{ itemId: "episode-1" }, { itemId: "episode-2" }]
             finalResponse.playbackQueueIndex = 0
             finalResponse.playbackQueueScope = "series"
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: finalResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = finalResponse
 
             m.assertTrue(button.hasFocus())
             m.assertEqual(m.node.state.playSelection.audioStreamIndex, 4)
@@ -748,8 +758,7 @@ namespace tests
             m.prepareProgressiveEpisode()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "episode-1" })
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
             m.assertTrue(m.node.state.mediaInfoPending)
             m.assertInvalid(m.node.state.itemContent)
@@ -761,8 +770,7 @@ namespace tests
             m.prepareProgressiveEpisode()
             m.top.callFunc("deactivate")
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
             m.assertTrue(m.node.state.mediaInfoPending)
             m.assertInvalid(m.node.state.itemContent)
@@ -771,13 +779,11 @@ namespace tests
         @it("does not reapply duplicate primary payloads")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             duplicate = m.primaryResponse
             duplicate.payload = { Id: "episode-1", Name: "Duplicate", Type: "Episode" }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: duplicate })
+            m.top.findNode("TVEpisodeDetailsTask1").response = duplicate
 
             m.assertEqual(m.node.state.itemContent.raw.Name, "Early episode")
         end function
@@ -786,8 +792,7 @@ namespace tests
         function _()
             m.prepareProgressiveEpisode()
             m.node.state.request.startPositionTicks = 100&
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             'bs:disable-next-line 1140
             updateItemPlaybackProgress(m.node.state.itemContent, { positionTicks: 500&, durationTicks: 1000&, isFinished: false })
 
@@ -801,8 +806,7 @@ namespace tests
         @it("preserves a watched change when the delayed queue has older user data")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             'bs:disable-next-line 1140
             updateItemWatchedState(m.node.state.itemContent, true)
 
@@ -815,15 +819,12 @@ namespace tests
         @it("ignores repeated series stages after artwork has been committed")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             first = { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "First", metadataLoaded: true } }
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: first })
+            m.top.findNode("TVEpisodeDetailsTask1").response = first
             first.series = { Id: "series-1", Name: "Repeated", metadataLoaded: true }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: first })
+            m.top.findNode("TVEpisodeDetailsTask1").response = first
 
             m.assertEqual(m.node.state.request.series.Name, "First")
             m.assertEqual(m.node.state.playSelection.series.Name, "First")
@@ -833,12 +834,10 @@ namespace tests
         function _()
             m.prepareProgressiveEpisode()
             m.top.watchedStateChanged = invalid
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             m.top.playbackProgressChange = { itemId: "episode-1", played: true, positionTicks: 300000000& }
             m.node.state.request.token = "token"
             m.node.state.request.userId = "user"
-            m.node.state.detailsTaskPool.nextIndex = 1
             stopReport = CreateObject("roSGNode", "PlaystateTask")
             stopReport.request = { status: "stop", itemId: "episode-1" }
             m.top.callFunc("refreshPlaybackState", { itemId: "episode-1", episodeStopReport: stopReport })
@@ -850,8 +849,7 @@ namespace tests
                 payload: { Id: "episode-1", Type: "Episode", Name: "Refreshed", RunTimeTicks: 1200000000&, UserData: { Played: true, PlaybackPositionTicks: 400000000& } }
             }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: refreshed })
+            m.top.findNode("TVEpisodeDetailsTask1").response = refreshed
 
             m.assertTrue(m.node.mediaToolbar.isWatched)
             m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 40)
@@ -890,8 +888,7 @@ namespace tests
         @it("restores the final autoplay episode bookmark while its report is in flight")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             stopReport = CreateObject("roSGNode", "PlaystateTask")
             stopReport.request = { status: "stop", itemId: "episode-1" }
             returned = {
@@ -912,13 +909,8 @@ namespace tests
         @it("keeps the replay bookmark while the prior stop completes and refreshes after the newer stop")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             m.finishProgressiveEpisode()
-            originalTaskPool = m.node.state.detailsTaskPool
-            detailsTask = { request: invalid, control: "stop" }
-            m.node.state.detailsTaskPool = { nodes: [detailsTask], nextIndex: 0 }
-
             priorStop = CreateObject("roSGNode", "PlaystateTask")
             priorStop.request = { status: "stop", itemId: "episode-1", position: 20 }
             m.top.callFunc("refreshPlaybackState", { itemId: "episode-1", episodeStopReport: priorStop })
@@ -938,15 +930,13 @@ namespace tests
             m.assertEqual(m.node.mediaToolbar.resumePositionSeconds, 90)
 
             newerStop.response = { ok: true }
-            m.node.state.detailsTaskPool = originalTaskPool
-            m.assertEqual(detailsTask.request.itemId, "episode-1")
-            m.assertEqual(detailsTask.request.requestId, 2)
+            m.assertEqual(m.firstDetailsTask.request.itemId, "episode-1")
+            m.assertEqual(m.firstDetailsTask.request.requestId, 2)
             refreshed = {
                 ok: true, action: "tvEpisodePrimary", requestId: 2, itemId: "episode-1"
                 payload: { Id: "episode-1", Type: "Episode", UserData: { Played: false, PlaybackPositionTicks: 900000000& } }
             }
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: refreshed })
+            m.top.findNode("TVEpisodeDetailsTask1").response = refreshed
 
             m.assertInvalid(m.node.state.playbackRefresh.stopReport)
             m.assertFalse(m.node.state.playbackRefresh.pending)
@@ -957,11 +947,9 @@ namespace tests
         @it("starts a queued playback refresh after ignoring stale supplemental data")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             m.node.state.request.token = "token"
             m.node.state.request.userId = "user"
-            m.node.state.detailsTaskPool.nextIndex = 1
             'bs:disable-next-line 1140
             refreshPlaybackState()
 
@@ -973,8 +961,7 @@ namespace tests
             m.assertTrue(m.node.state.detailsLoad.active.context.isPlaybackRefresh)
             m.assertTrue(m.node.state.playbackRefresh.pending)
             refreshed = { ok: true, action: "tvEpisodePrimary", requestId: 2, itemId: "episode-1", payload: { Id: "episode-1", Type: "Episode", Name: "Refreshed", UserData: { PlaybackPositionTicks: 900& } } }
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: refreshed })
+            m.top.findNode("TVEpisodeDetailsTask1").response = refreshed
 
             m.assertFalse(m.node.state.playbackRefresh.pending)
             m.assertEqual(m.node.state.playSelection.startPositionTicks, 900&)
@@ -982,15 +969,13 @@ namespace tests
         end function
 
         function finishProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", metadataLoaded: true, logoUrl: "logo" } } })
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", metadataLoaded: true, logoUrl: "logo" } }
             finalResponse = m.primaryResponse
             finalResponse.action = "tvEpisodeDetails"
             finalResponse.playbackQueue = [{ itemId: "episode-1", item: { Id: "episode-1", UserData: { Played: false, PlaybackPositionTicks: 100& } }, startPositionTicks: 100& }, { itemId: "episode-2" }]
             finalResponse.playbackQueueIndex = 0
             finalResponse.playbackQueueScope = "series"
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: finalResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = finalResponse
         end function
 
         function prepareProgressiveEpisode()
@@ -1043,10 +1028,8 @@ namespace tests
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "item-1" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
-            task = { response: { ok: true, action: "tvEpisodeDetails", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Episode", MediaStreams: [{ Type: "Video", Codec: "h264" }] } } }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse(task)
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeDetails", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Episode", MediaStreams: [{ Type: "Video", Codec: "h264" }] } }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "H.264")
@@ -1063,10 +1046,8 @@ namespace tests
             m.node.state.detailsLoad = LatestRequestLifecycle.Create()
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "item-1" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
-            task = { response: { ok: true, action: "tvEpisodeDetails", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Episode" } } }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse(task)
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeDetails", itemId: "item-1", requestId: 1, payload: { Id: "item-1", Type: "Episode" } }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "Media Info")
@@ -1084,10 +1065,8 @@ namespace tests
             LatestRequestLifecycle.Queue(m.node.state.detailsLoad, { itemId: "item-1" })
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
             m.node.mediaToolbar.mediaInfoText = ""
-            task = { response: { ok: true, action: "tvEpisodeDetails", itemId: "old-item", requestId: 99, payload: {} } }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse(task)
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeDetails", itemId: "old-item", requestId: 99, payload: {} }
 
             m.assertTrue(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "")
@@ -1105,10 +1084,8 @@ namespace tests
             LatestRequestLifecycle.TakeNext(m.node.state.detailsLoad)
             m.node.state.item = {}
             m.node.state.itemContent = m.createEpisodeContent({})
-            task = { response: { ok: false, action: "tvEpisodeDetails", itemId: "item-1", requestId: 1 } }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse(task)
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: false, action: "tvEpisodeDetails", itemId: "item-1", requestId: 1 }
 
             m.assertFalse(m.node.state.mediaInfoPending)
             m.assertEqual(m.node.mediaToolbar.mediaInfoText, "Media Info")
@@ -1299,8 +1276,7 @@ namespace tests
             m.prepareProgressiveEpisode()
             m.primaryResponse.payload.SeriesName = "Series"
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
             m.assertTrue(m.node.mediaShell.mediaContent.logoPending)
             m.assertFalse(m.node.mediaShell.findNode("logoFallbackTitleLabel").visible)
@@ -1311,11 +1287,9 @@ namespace tests
         function _()
             m.prepareProgressiveEpisode()
             m.primaryResponse.payload.SeriesName = "Series"
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", logoUrl: "pkg:/images/media-card/poster-placeholder-252x378.png", metadataLoaded: true } } })
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", logoUrl: "pkg:/images/media-card/poster-placeholder-252x378.png", metadataLoaded: true } }
 
             m.assertFalse(m.node.mediaShell.mediaContent.logoPending)
             m.assertTrue(m.node.mediaShell.mediaContent.logoUrl <> "")
@@ -1325,11 +1299,9 @@ namespace tests
         @it("shows fallback when series metadata confirms there is no logo")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", metadataLoaded: true } } })
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", metadataLoaded: true } }
 
             m.assertFalse(m.node.mediaShell.mediaContent.logoPending)
             m.assertTrue(m.node.mediaShell.findNode("logoFallbackTitleLabel").visible)
@@ -1340,13 +1312,11 @@ namespace tests
         function _()
             m.prepareProgressiveEpisode()
             m.primaryResponse.payload.SeriesName = "Series"
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
             finalResponse = m.primaryResponse
             finalResponse.action = "tvEpisodeDetails"
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: finalResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = finalResponse
 
             m.assertFalse(m.node.mediaShell.mediaContent.logoPending)
             m.assertTrue(m.node.mediaShell.findNode("logoFallbackTitleLabel").visible)
@@ -1356,11 +1326,9 @@ namespace tests
         @it("retains a resolved logo when series metadata arrives before primary details")
         function _()
             m.prepareProgressiveEpisode()
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", logoUrl: "pkg:/images/media-card/poster-placeholder-252x378.png", metadataLoaded: true } } })
+            m.top.findNode("TVEpisodeDetailsTask1").response = { ok: true, action: "tvEpisodeSeries", requestId: 1, itemId: "episode-1", series: { Id: "series-1", Name: "Series", logoUrl: "pkg:/images/media-card/poster-placeholder-252x378.png", metadataLoaded: true } }
 
-            'bs:disable-next-line 1140
-            handleEpisodeDetailsResponse({ response: m.primaryResponse })
+            m.top.findNode("TVEpisodeDetailsTask1").response = m.primaryResponse
 
             m.assertFalse(m.node.mediaShell.mediaContent.logoPending)
             m.assertTrue(m.node.mediaShell.mediaContent.logoUrl <> "")

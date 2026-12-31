@@ -1,0 +1,48 @@
+import "pkg:/source/api/JellyfinApi.bs"
+import "pkg:/source/playback/Playstate.bs"
+import "pkg:/source/Number.bs"
+import "pkg:/source/String.bs"
+
+namespace JellyfinApi
+
+    namespace Playback
+
+        '-----------------------------------------------------------------------
+        ' JellyfinApi.Playback.Report
+        '-----------------------------------------------------------------------
+        function Report(request as object, body as string) as object
+            status = LCase(Strings.ToString(request.status))
+            if status = Playstate.Status.Start then
+                path = "/Sessions/Playing"
+            else if status = Playstate.Status.Update then
+                path = "/Sessions/Playing/Progress"
+            else if status = Playstate.Status.Stop then
+                path = "/Sessions/Playing/Stopped"
+            else
+                return { ok: false, errorMessage: "Invalid playstate status." }
+            end if
+            return __Post(request, path, body, false, Number.ToInteger(request.timeoutMs, 60000))
+        end function
+
+        '-----------------------------------------------------------------------
+        ' JellyfinApi.Playback.CloseLiveStream
+        '-----------------------------------------------------------------------
+        function CloseLiveStream(request as object, liveStreamId as string) as object
+            path = "/LiveStreams/Close" + Url.BuildQueryString({ LiveStreamId: liveStreamId })
+            return __Post(request, path, "", true, 5000)
+        end function
+
+        '-----------------------------------------------------------------------
+        ' JellyfinApi.Playback.__Post
+        '-----------------------------------------------------------------------
+        function __Post(request as object, path as string, body as string, displayRequest as boolean, timeoutMs as integer) as object
+            ' Reports and cleanup belong to the original playback even after sign-out.
+            headers = JellyfinAuth.BuildTokenHeaders(request.token)
+            response = HttpClient.Request(Url.Resolve(request.server, path), JellyfinApi.Method.Post, invalid, body, headers, displayRequest, timeoutMs)
+            if response.authExpired = true then response.authRejectionPublished = AuthToken.PublishRejection(request.token) <> ""
+            return response
+        end function
+
+    end namespace
+
+end namespace

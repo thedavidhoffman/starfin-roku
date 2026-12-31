@@ -2,95 +2,157 @@ import "pkg:/source/task-lifecycle/TaskPool.bs"
 
 namespace tests
 
+    @SGNode("Group")
     @suite("TaskPool")
     class TaskPoolTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
-            m.firstTask = { state: "init", control: "", request: invalid }
-            m.secondTask = { state: "init", control: "", request: invalid }
-            m.pool = new TaskPool([m.firstTask, m.secondTask])
+            getGlobalAA().poolEvents = { responses: [], states: [] }
+            m.pool = new TaskPool("PoolTaskStub", "tests_OnPoolResponse")
+            m.first = m.top.findNode("PoolTaskStub1")
         end function
 
-        @describe("dispatch")
+        protected override function afterEach()
+            m.top.removeChildrenIndex(m.top.getChildCount(), 0)
+            getGlobalAA().Delete("poolEvents")
+        end function
 
-        @it("starts the first task with the caller's request")
+        @describe("allocation and dispatch")
+
+        @it("creates one observed task before the first request")
         function _()
-            started = m.pool.Run({ requestId: 7, itemId: "movie" })
+            m.assertEqual(m.top.getChildCount(), 1)
+            m.assertEqual(m.first.subtype(), "PoolTaskStub")
+            m.first.response = { requestId: 1 }
 
-            m.assertTrue(started)
-            m.assertEqual(m.firstTask.request, { requestId: 7, itemId: "movie" })
-            m.assertEqual(m.firstTask.control, "run")
-            m.assertInvalid(m.secondTask.request)
+            m.assertEqual(getGlobalAA().poolEvents.responses, [1])
         end function
 
-        @it("alternates even when the prior task has already stopped")
-        function _()
-            m.pool.Run({ requestId: 1 })
-            m.firstTask.state = "stop"
-
-            m.pool.Run({ requestId: 2 })
-
-            m.assertEqual(m.firstTask.request.requestId, 1)
-            m.assertEqual(m.secondTask.request.requestId, 2)
-            m.assertEqual(m.secondTask.control, "run")
-        end function
-
-        @it("wraps back to a completed task")
+        @it("reuses a finished task without allocating another")
         function _()
             m.pool.Run({ requestId: 1 })
-            m.pool.Run({ requestId: 2 })
-            m.firstTask.state = "done"
-
-            m.pool.Run({ requestId: 3 })
-
-            m.assertEqual(m.firstTask.request.requestId, 3)
-            m.assertEqual(m.secondTask.request.requestId, 2)
-        end function
-
-        @it("skips a running task without replacing its input")
-        function _()
-            m.firstTask.state = "run"
+            m.first.state = "done"
 
             started = m.pool.Run({ requestId: 2 })
 
             m.assertTrue(started)
-            m.assertInvalid(m.firstTask.request)
-            m.assertEqual(m.secondTask.request.requestId, 2)
+            m.assertEqual(m.first.request.requestId, 2)
+            m.assertEqual(m.first.control, "run")
+            m.assertEqual(m.top.getChildCount(), 1)
         end function
 
-        @it("reports exhaustion without overwriting either running request")
+        @it("creates an observed second task without overwriting a running request")
         function _()
-            m.firstTask.state = "run"
-            m.secondTask.state = "run"
+            m.pool.Run({ requestId: 1 })
+            m.first.state = "run"
 
-            started = m.pool.Run({ requestId: 3 })
+            started = m.pool.Run({ requestId: 2 })
+            second = m.top.findNode("PoolTaskStub2")
+            second.response = { requestId: 2 }
 
-            m.assertFalse(started)
-            m.assertInvalid(m.firstTask.request)
-            m.assertInvalid(m.secondTask.request)
+            m.assertTrue(started)
+            m.assertEqual(m.first.request.requestId, 1)
+            m.assertEqual(second.request.requestId, 2)
+            m.assertEqual(second.control, "run")
+            m.assertEqual(getGlobalAA().poolEvents.responses, [2])
+        end function
+
+        @it("registers the optional state callback on both tasks")
+        function _()
+            pool = new TaskPool("PoolTaskStub", "tests_OnPoolResponse", "tests_OnPoolState")
+            m.top.findNode("PoolTaskStub2").state = "run"
+            pool.Run({ requestId: 2 })
+            m.top.findNode("PoolTaskStub3").state = "done"
+
+            m.assertEqual(getGlobalAA().poolEvents.states, ["run", "done"])
+        end function
+
+        @it("does not start a third task or replace either running request")
+        function _()
+            second = m.occupyBoth()
+
+            m.assertFalse(m.pool.Run({ requestId: 3 }))
+            m.assertEqual(m.first.request.requestId, 1)
+            m.assertEqual(second.request.requestId, 2)
+            m.assertEqual(m.top.getChildCount(), 2)
+        end function
+
+        @it("reuses the alternate while the first task is still running")
+        function _()
+            second = m.occupyBoth()
+            second.state = "done"
+
+            m.assertTrue(m.pool.Run({ requestId: 3 }))
+            m.assertEqual(second.request.requestId, 3)
+            m.assertEqual(m.top.getChildCount(), 2)
+        end function
+
+        @it("rotates between existing idle tasks after expansion")
+        function _()
+            second = m.occupyBoth()
+            m.first.state = "done"
+            second.state = "done"
+
+            m.pool.Run({ requestId: 3 })
+            m.pool.Run({ requestId: 4 })
+
+            m.assertEqual(m.first.request.requestId, 3)
+            m.assertEqual(second.request.requestId, 4)
         end function
 
         @describe("cancellation")
 
-        @it("stops every task")
+        @it("stops the only task without allocating a second")
         function _()
             m.pool.Stop()
 
-            m.assertEqual(m.firstTask.control, "stop")
-            m.assertEqual(m.secondTask.control, "stop")
+            m.assertEqual(m.first.control, "stop")
+            m.assertEqual(m.top.getChildCount(), 1)
         end function
 
-        @it("keeps the next slot when stopping for an immediate retry")
+        @it("starts a replacement on a second task while the first is stopping")
         function _()
             m.pool.Run({ requestId: 1 })
+            m.first.state = "run"
             m.pool.Stop()
 
-            m.pool.Run({ requestId: 2 })
+            m.assertTrue(m.pool.Run({ requestId: 2 }))
+            m.assertEqual(m.first.control, "stop")
+            m.assertEqual(m.first.request.requestId, 1)
+            m.assertEqual(m.top.findNode("PoolTaskStub2").request.requestId, 2)
+        end function
 
-            m.assertEqual(m.firstTask.control, "stop")
-            m.assertEqual(m.secondTask.request.requestId, 2)
+        @it("stops both allocated tasks")
+        function _()
+            second = m.occupyBoth()
+
+            m.pool.Stop()
+            m.first.state = "stop"
+            second.state = "stop"
+
+            m.assertEqual(m.first.control, "stop")
+            m.assertEqual(second.control, "stop")
+            m.assertEqual(m.first.request.requestId, 1)
+            m.assertEqual(second.request.requestId, 2)
+        end function
+
+        private function occupyBoth() as object
+            m.pool.Run({ requestId: 1 })
+            m.first.state = "run"
+            m.pool.Run({ requestId: 2 })
+            second = m.top.findNode("PoolTaskStub2")
+            second.state = "run"
+            return second
         end function
 
     end class
+
+    sub OnPoolResponse(event as object)
+        getGlobalAA().poolEvents.responses.Push(event.getData().requestId)
+    end sub
+
+    sub OnPoolState(event as object)
+        getGlobalAA().poolEvents.states.Push(event.getData())
+    end sub
 
 end namespace

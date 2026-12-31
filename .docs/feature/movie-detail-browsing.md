@@ -12,9 +12,11 @@ failure. Only the response for the latest generation may commit page state. A
 stale response advances the pending request without rendering old metadata or
 ending the loading state.
 
-The page alternates between two `MovieTask` nodes. A stale response therefore
-starts the pending request on the idle node instead of trying to restart the Task
-that is still completing its response rendezvous.
+Movie starts with one `MovieTask`. If a response triggers a pending request
+while that task is still running, `TaskPool` creates a second task with the same
+response handler. The pool then reuses both tasks, skipping whichever is busy.
+If both nodes are busy, Movie completes the request as a load failure, clears
+the spinner, and allows the next load to proceed.
 
 The shared spinner remains active across stale responses and is hidden only
 after the current title's metadata request succeeds or fails. This allows rapid

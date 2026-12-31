@@ -4,6 +4,10 @@ namespace tests
     @suite("AlbumTracksTask component")
     class AlbumTracksTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "https://server", token: "token", userId: "user", sessionGeneration: 7 })
+        end function
+
         @describe("request validation")
 
         @it("rejects an invalid request without performing network work")
@@ -48,6 +52,20 @@ namespace tests
             m.assertEqual(m.node.top.response.requestId, 43)
             m.assertEqual(m.node.top.response.action, "albumTracks")
             m.assertEqual(m.node.top.response.albumId, "item")
+        end function
+
+        @it("stops before loading tracks when the album request loses its session")
+        function _()
+            m.stubCall(JellyfinApi.Users.GetItemById, { ok: false, staleSession: true })
+            m.stubCall(JellyfinApi.Users.GetItems, { ok: true })
+            m.node.top.request = { server: "https://server", token: "token", userId: "user", albumId: "album", requestId: 42 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.node.top.response.staleSession)
+            m.assertEqual(m.node.top.response.albumId, "album")
+            m.assertEqual(m.node.top.response.requestId, 42)
         end function
 
     end class

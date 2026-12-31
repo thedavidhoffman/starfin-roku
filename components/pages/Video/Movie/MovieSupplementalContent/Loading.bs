@@ -38,17 +38,28 @@ end sub
 sub startPendingExtrasLoad()
     entry = LatestRequestLifecycle.TakeNext(m.loading.lifecycle)
     if entry = invalid then return
-    task = m.loading.tasks[m.loading.nextIndex]
-    m.loading.nextIndex = (m.loading.nextIndex + 1) mod m.loading.tasks.Count()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.extrasTaskPool.Run(entry.request) then
+        handleExtrasResponse({
+            ok: false
+            requestId: entry.request.requestId
+            action: MovieSupplement.Action.Load
+            itemId: entry.request.itemId
+            errorMessage: "No task available."
+        })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' onExtrasResponse
 '-------------------------------------------------------------------------------
 sub onExtrasResponse(event as object)
-    response = event.getData()
+    handleExtrasResponse(event.getData())
+end sub
+
+'-------------------------------------------------------------------------------
+' handleExtrasResponse
+'-------------------------------------------------------------------------------
+sub handleExtrasResponse(response as dynamic)
     completion = LatestRequestLifecycle.Complete(m.loading.lifecycle, response, MovieSupplement.Action.Load)
     if not completion.matched then return
     if completion.isCurrent and m.state.request <> invalid then
@@ -136,8 +147,6 @@ end sub
 '-------------------------------------------------------------------------------
 sub cancelExtrasLoad()
     LatestRequestLifecycle.Deactivate(m.loading.lifecycle)
-    for each task in m.loading.tasks
-        task.control = TaskControl.Command.Stop
-    end for
+    m.extrasTaskPool.Stop()
     releaseExtrasHold()
 end sub

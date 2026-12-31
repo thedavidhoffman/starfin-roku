@@ -211,6 +211,7 @@ namespace tests
             request = m.node.trailer.tasks.Peek().request
 
             m.assertEqual(request.itemId, "local")
+            m.assertEqual(request.sessionGeneration, 7)
             m.assertEqual(request.startPositionTicks, 0)
             m.assertEqual(request.subtitleStreamIndex, -1)
             m.assertInvalid(request.playbackQueue)
@@ -286,7 +287,7 @@ namespace tests
         private function open()
             m.top.callFunc("deactivateTrailers")
             m.top.closeRequested = false
-            m.top.trailerRequest = { item: { Id: "parent" }, server: "https://server", token: "token", userId: "user" }
+            m.top.trailerRequest = { sessionGeneration: 7, item: { Id: "parent" }, server: "https://server", token: "token", userId: "user" }
             getGlobalAa().trailerMessage = ""
             m.top.cleanupSessions = []
             m.stubCall(AppMessage.Dismiss, invalid)
@@ -407,19 +408,16 @@ namespace tests
             m.assertTrue(getGlobalAa().trailerMessage <> "")
         end function
 
-        @it("stops trailer negotiation before reporting expiry")
+        @it("skips the trailer retry message and leaves a negotiation 401 to session teardown")
         function _()
             m.observeTokenRejections()
             m.catalog(m.localCandidates())
             m.node.trailer.content.itemSelected = 0
 
             'bs:disable-next-line 1140
-            onLocalResponse(m.event({ requestId: m.node.trailer.generation, ok: false, authExpired: true, status: 401, items: [] }))
+            onLocalResponse(m.event({ requestId: m.node.trailer.generation, ok: false, authExpired: true, authRejectionPublished: true, status: 401 }))
 
-            m.assertEqual(m.rejectionListener.deliveries, 1)
-            m.assertEqual(m.rejectionListener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("token") })
-            m.assertEqual(m.node.trailer.state, "closed")
-            m.assertEqual(m.node.trailer.loadingIndicator.control, "stop")
+            m.assertEqual(m.rejectionListener.deliveries, 0)
             m.assertInvalid(m.node.trailer.activePlayer)
             m.assertEqual(getGlobalAa().trailerMessage, "")
             m.assertEqual(m.top.errorMessage, "")
@@ -466,7 +464,7 @@ namespace tests
             'bs:disable-next-line 1140
             onLocalResponse(m.event(failure))
 
-            m.assertEqual(m.rejectionListener.deliveries, 1)
+            m.assertEqual(m.rejectionListener.deliveries, 0)
         end function
 
         @it("keeps ordinary negotiation failure on the retry path")

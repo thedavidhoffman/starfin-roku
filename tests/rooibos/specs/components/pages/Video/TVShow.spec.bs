@@ -12,11 +12,10 @@ namespace tests
             m.node.pageState.lifecycle = AsyncLifecycle.Create()
             m.node.pageState.watched = { nextRequestId: 0, pending: invalid }
             m.node.pageState.playbackRefresh = { needed: false, playPending: false }
-            firstTask = CreateObject("roSGNode", "Node")
-            firstTask.addFields({ request: {}, control: "stop" })
-            secondTask = CreateObject("roSGNode", "Node")
-            secondTask.addFields({ request: {}, control: "stop" })
-            m.node.pageState.taskPool = { nodes: [firstTask, secondTask], nextIndex: 0 }
+            m.firstDetailsTask = { request: {}, control: "", state: "init" }
+            m.secondDetailsTask = { request: {}, control: "", state: "init" }
+            m.node.detailsTaskPool.nodes = [m.firstDetailsTask, m.secondDetailsTask]
+            m.node.detailsTaskPool.nextIndex = 0
             m.node.pageState.series = m.createSeries()
             m.node.pageState.seasons = []
             m.node.pageState.playbackQueue = invalid
@@ -165,9 +164,9 @@ namespace tests
             m.assertNotInvalid(m.top.findNode("chevronFooter"))
         end function
 
-        @it("declares the tvShowTask node")
+        @it("creates the first TVShowTask node")
         function _()
-            m.assertNotInvalid(m.top.findNode("tvShowTask"))
+            m.assertNotInvalid(m.top.findNode("TVShowTask1"))
         end function
 
         @it("declares the randomPlaybackTask node")
@@ -409,7 +408,8 @@ namespace tests
         function _()
             m.top.callFunc("deactivate")
 
-            m.assertEqual(m.top.findNode("tvShowTask").control, "stop")
+            m.assertEqual(m.firstDetailsTask.control, "stop")
+            m.assertEqual(m.secondDetailsTask.control, "stop")
             m.assertEqual(m.top.findNode("randomPlaybackTask").control, "stop")
         end function
 
@@ -550,7 +550,7 @@ namespace tests
             m.top.callFunc("invalidatePlaybackTargets")
             m.assertInvalid(toolbar.resumeItem)
             m.top.callFunc("activate")
-            request = m.node.pageState.taskPool.nodes[0].request
+            request = m.firstDetailsTask.request
             m.assertTrue(request.playbackOnly)
             'bs:disable-next-line 1140
             handleTVShowResponse(m.refreshResponse(request.requestId))
@@ -575,7 +575,7 @@ namespace tests
             invalidatePlaybackTargets()
 
             m.assertInvalid(toolbar.resumeItem)
-            request = m.node.pageState.taskPool.nodes[0].request
+            request = m.firstDetailsTask.request
             m.assertTrue(request.playbackOnly)
             m.assertEqual(request.itemId, "series-1")
             m.assertEqual(request.seasons[0].Id, "season-1")
@@ -590,23 +590,36 @@ namespace tests
             m.assertTrue(grid.hasFocus())
         end function
 
+        @it("releases pending play when both series refresh tasks are busy")
+        function _()
+            m.stubCall(AppMessage.Show, invalid)
+            m.firstDetailsTask.state = "run"
+            m.secondDetailsTask.state = "run"
+            m.node.pageState.playbackRefresh.playPending = true
+
+            'bs:disable-next-line 1140
+            refreshPlaybackTargets()
+
+            m.assertInvalid(m.node.pageState.detailsLoad.active)
+            m.assertFalse(m.node.pageState.playbackRefresh.playPending)
+            m.assertInvalid(m.top.selectedEpisode)
+        end function
+
         @it("coalesces later changes and rejects the older refresh")
         function _()
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, "series-1")
             'bs:disable-next-line 1140
             invalidatePlaybackTargets()
-            oldId = m.node.pageState.taskPool.nodes[0].request.requestId
+            oldId = m.firstDetailsTask.request.requestId
             'bs:disable-next-line 1140
             invalidatePlaybackTargets()
             latestId = m.node.pageState.detailsLoad.latestRequestId
 
-            'bs:disable-next-line 1140
-            handleTVShowResponse(m.refreshResponse(oldId))
+            m.top.findNode("TVShowTask1").response = m.refreshResponse(oldId)
 
             m.assertInvalid(m.top.findNode("videoToolbar").playItem)
-            m.assertEqual(m.node.pageState.taskPool.nodes[1].request.requestId, latestId)
-            'bs:disable-next-line 1140
-            handleTVShowResponse(m.refreshResponse(latestId))
+            m.assertEqual(m.secondDetailsTask.request.requestId, latestId)
+            m.top.findNode("TVShowTask1").response = m.refreshResponse(latestId)
             m.assertEqual(m.top.findNode("videoToolbar").playItem.Id, "next-episode")
         end function
 
@@ -1831,6 +1844,7 @@ namespace tests
 
         @it("emits the source identity and session for controller-owned theme lookup")
         function _()
+            m.node.pageState.request.sessionGeneration = 7
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, m.node.pageState.request.itemId)
             m.top.settings = { "theme-music": "on" }
             m.top.themeRequested = invalid
@@ -1840,6 +1854,7 @@ namespace tests
             requestTheme(item)
 
             request = m.top.themeRequested
+            m.assertEqual(request.sessionGeneration, 7)
             m.assertEqual(request.sourceItemId, item.Id)
             m.assertEqual(request.title, item.Name)
             m.assertEqual(request.server, m.node.pageState.request.server)

@@ -40,14 +40,19 @@ describe('Starfin TV series library', function () {
       seasonId: season.Id, unplayedItemCount
     }});
     const response = await waitFor(async () => {
+      const { results } = await environment.odc.getValues({ requests: {
+        first: { base: 'scene', keyPath: '#TVShowTask1.request.requestId' },
+        second: { base: 'scene', keyPath: '#TVShowTask2.request.requestId' }
+      }});
+      const task = (results.second?.value ?? -1) > (results.first?.value ?? -1) ? '#TVShowTask2' : '#TVShowTask1';
       const state = await environment.odc.getValues({ requests: {
-        playbackOnly: { base: 'scene', keyPath: '#tvShowTaskAlternate.request.playbackOnly' },
-        requestId: { base: 'scene', keyPath: '#tvShowTaskAlternate.request.requestId' },
-        responseId: { base: 'scene', keyPath: '#tvShowTaskAlternate.response.requestId' },
-        ok: { base: 'scene', keyPath: '#tvShowTaskAlternate.response.ok' },
-        itemId: { base: 'scene', keyPath: '#tvShowTaskAlternate.response.itemId' },
-        expectedPlay: { base: 'scene', keyPath: '#tvShowTaskAlternate.response.payload.playItem.Id' },
-        expectedResume: { base: 'scene', keyPath: '#tvShowTaskAlternate.response.payload.resumeItem.Id' },
+        playbackOnly: { base: 'scene', keyPath: task + '.request.playbackOnly' },
+        requestId: { base: 'scene', keyPath: task + '.request.requestId' },
+        responseId: { base: 'scene', keyPath: task + '.response.requestId' },
+        ok: { base: 'scene', keyPath: task + '.response.ok' },
+        itemId: { base: 'scene', keyPath: task + '.response.itemId' },
+        expectedPlay: { base: 'scene', keyPath: task + '.response.payload.playItem.Id' },
+        expectedResume: { base: 'scene', keyPath: task + '.response.payload.resumeItem.Id' },
         play: { base: 'scene', keyPath: '#videoToolbar.playItem.Id' },
         resume: { base: 'scene', keyPath: '#videoToolbar.resumeItem.Id' }
       }});

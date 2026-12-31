@@ -13,9 +13,10 @@ on success and failure. Only the latest generation may commit page state;
 otherwise the page starts the newest pending request without rendering stale
 data.
 
-The page alternates between two `TVEpisodeDetailsTask` nodes. Pending work starts
-on the idle node rather than restarting the Task that is still completing its
-response rendezvous.
+`TaskPool` starts with one `TVEpisodeDetailsTask` and adds a second only if the
+first is still running when another request arrives.
+If both are busy, the page ends the load through its existing failure path
+and dismisses the spinner.
 
 Playback-state refreshes use the same serialized request path so they cannot
 compete with adjacent-episode navigation for the task's execution state.

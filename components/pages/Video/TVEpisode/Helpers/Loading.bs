@@ -21,6 +21,7 @@ sub loadItemDetails()
     m.cast.people = []
 
     queueEpisodeDetailsLoad({
+        sessionGeneration: request.sessionGeneration
         server: request.server
         token: request.token
         userId: request.userId
@@ -49,41 +50,22 @@ sub startPendingEpisodeDetailsLoad()
     entry = LatestRequestLifecycle.TakeNext(m.state.detailsLoad)
     if entry = invalid then return
 
-    task = takeNextEpisodeDetailsTask()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.episodeDetailsTaskPool.Run(entry.request) then
+        handleEpisodeDetailsResponse({ ok: false, requestId: entry.request.requestId, action: TVEpisodeTaskResponse.Action.Complete, itemId: entry.request.itemId })
+    end if
 end sub
-
-'-------------------------------------------------------------------------------
-' takeNextEpisodeDetailsTask
-'-------------------------------------------------------------------------------
-function takeNextEpisodeDetailsTask() as object
-    task = m.state.detailsTaskPool.nodes[m.state.detailsTaskPool.nextIndex]
-    m.state.detailsTaskPool.nextIndex = (m.state.detailsTaskPool.nextIndex + 1) mod m.state.detailsTaskPool.nodes.Count()
-    return task
-end function
 
 '-------------------------------------------------------------------------------
 ' onEpisodeDetailsResponse
 '-------------------------------------------------------------------------------
-sub onEpisodeDetailsResponse()
-    handleEpisodeDetailsResponse(m.episodeDetailsTask)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateEpisodeDetailsResponse
-'-------------------------------------------------------------------------------
-sub onAlternateEpisodeDetailsResponse()
-    handleEpisodeDetailsResponse(m.episodeDetailsTaskAlternate)
+sub onEpisodeDetailsResponse(event as object)
+    handleEpisodeDetailsResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
 ' handleEpisodeDetailsResponse
 '-------------------------------------------------------------------------------
-sub handleEpisodeDetailsResponse(task as dynamic)
-    if task = invalid then return
-
-    response = task.response
+sub handleEpisodeDetailsResponse(response as dynamic)
     if response = invalid then return
 
     action = Strings.ToString(response.action)
@@ -259,6 +241,7 @@ sub queuePlaybackRefresh(canReconcileProgress as boolean)
 
     m.state.playbackRefresh.pending = true
     queueEpisodeDetailsLoad({
+        sessionGeneration: request.sessionGeneration
         server: request.server
         token: request.token
         userId: request.userId

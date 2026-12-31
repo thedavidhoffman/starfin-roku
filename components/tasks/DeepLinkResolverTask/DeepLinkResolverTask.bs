@@ -2,15 +2,13 @@ import "pkg:/source/String.bs"
 import "pkg:/source/MediaItem.bs"
 import "pkg:/source/api/ApiPayload.bs"
 import "pkg:/source/DeepLink.bs"
-import "pkg:/source/Encode.bs"
 import "pkg:/source/Format.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/playback/PlaybackProgress.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/Items.bs"
+import "pkg:/source/api/Shows.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -28,7 +26,6 @@ sub executeRequest()
     if response = invalid then response = resolveDeepLink(request)
     response.AddReplace("action", "deepLinkResolve")
     response.AddReplace("requestId", getResolverRequestId(request))
-    response.AddReplace("accountKey", getResolverAccountKey(request))
     m.top.response = response
 end sub
 
@@ -118,7 +115,6 @@ end function
 '-------------------------------------------------------------------------------
 function selectSeriesEpisode(request as object, seriesId as string) as object
     params = {
-        UserId: request.userId
         ParentId: seriesId
         Recursive: true
         IncludeItemTypes: "Episode"
@@ -128,20 +124,19 @@ function selectSeriesEpisode(request as object, seriesId as string) as object
         Limit: 1
         Fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData"
     }
-    result = HttpClient.Request(request.server + "/Items" + Url.BuildQueryString(params), "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    result = JellyfinApi.Items.Get(params, { sessionGeneration: request.sessionGeneration })
     resumableResult = result
     selection = selectSeriesEpisodeFromResults(result, invalid)
     if selection <> invalid then return selection
 
     params = {
-        UserId: request.userId
         SeriesId: seriesId
         EnableRewatching: false
         DisableFirstEpisode: false
         Limit: 1
         Fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData"
     }
-    result = HttpClient.Request(request.server + "/Shows/NextUp" + Url.BuildQueryString(params), "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    result = JellyfinApi.Shows.GetNextUp(params, { sessionGeneration: request.sessionGeneration })
     return selectSeriesEpisodeFromResults(resumableResult, result)
 end function
 
@@ -163,23 +158,23 @@ end function
 ' loadDeepLinkItem
 '-------------------------------------------------------------------------------
 function loadDeepLinkItem(request as object, itemId as string) as object
-    params = { userId: request.userId, fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData" }
-    return HttpClient.Request(request.server + "/Items/" + itemId + Url.BuildQueryString(params), "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    params = { fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData" }
+    return JellyfinApi.Items.GetById(itemId, params, { sessionGeneration: request.sessionGeneration })
 end function
 
 '-------------------------------------------------------------------------------
 ' loadDeepLinkEpisodes
 '-------------------------------------------------------------------------------
 function loadDeepLinkEpisodes(request as object, seriesId as string, seasonId as string) as object
-    params = buildDeepLinkEpisodesParams(request.userId, seasonId)
-    return HttpClient.Request(request.server + "/Shows/" + seriesId + "/Episodes" + Url.BuildQueryString(params), "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    params = buildDeepLinkEpisodesParams(seasonId)
+    return JellyfinApi.Shows.GetEpisodes(seriesId, params, { sessionGeneration: request.sessionGeneration })
 end function
 
 '-------------------------------------------------------------------------------
 ' buildDeepLinkEpisodesParams
 '-------------------------------------------------------------------------------
-function buildDeepLinkEpisodesParams(userId as string, seasonId as string) as object
-    params = { userId: userId, isMissing: false, fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData", enableTotalRecordCount: false }
+function buildDeepLinkEpisodesParams(seasonId as string) as object
+    params = { isMissing: false, fields: "MediaStreams,MediaSources,Overview,Trickplay,UserData", enableTotalRecordCount: false }
     if seasonId <> "" then params.seasonId = seasonId
     return params
 end function
@@ -242,14 +237,6 @@ end function
 function getResolverRequestId(request as dynamic) as integer
     if request = invalid then return -1
     return Number.ToInteger(request.requestId, -1)
-end function
-
-'-------------------------------------------------------------------------------
-' getResolverAccountKey
-'-------------------------------------------------------------------------------
-function getResolverAccountKey(request as dynamic) as string
-    if request = invalid then return ""
-    return Strings.ToString(request.accountKey)
 end function
 
 '-------------------------------------------------------------------------------

@@ -7,7 +7,8 @@ import "pkg:/source/ui/Remote.bs"
 import "pkg:/source/task-lifecycle/LatestRequestLifecycle.bs"
 import "pkg:/source/playback/PlaybackRequest.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
-import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
+import "pkg:/source/ThemeAudio.bs"
 import "pkg:/source/diagnostics/ActivityLog.bs"
 import "pkg:/source/playback/MediaControl.bs"
 import "pkg:/source/Format.bs"
@@ -32,8 +33,8 @@ sub init()
 
     m.audioReporting = { id: "", resolved: invalid, seekTarget: invalid }
     m.playerState = {
-        tracksLoad: { lifecycle: LatestRequestLifecycle.Create(), nodes: [], nextIndex: 0 }
-        playbackLoad: { lifecycle: LatestRequestLifecycle.Create(), nodes: [], nextIndex: 0 }
+        tracksLoad: LatestRequestLifecycle.Create()
+        playbackLoad: LatestRequestLifecycle.Create()
         request: invalid
         tracks: []
         currentIndex: -1
@@ -48,6 +49,8 @@ sub init()
     }
     initReferences()
     configureButtons()
+    m.tracksTaskPool = new TaskPool("AlbumTracksTask", "onTracksResponse")
+    m.playbackInfoTaskPool = new TaskPool("ThemeAudioPlaybackInfoTask", "onPlaybackInfoResponse")
     initHandlers()
 end sub
 
@@ -74,16 +77,12 @@ sub initReferences()
     m.player = m.top.findNode("player")
     m.reportTimer = m.top.findNode("reportTimer")
     m.screensaverOverlay = m.top.findNode("screensaverOverlay")
-    m.playerState.tracksLoad.nodes = [m.top.findNode("tracksTask"), m.top.findNode("tracksTaskAlternate")]
-    m.playerState.playbackLoad.nodes = [m.top.findNode("playbackInfoTask"), m.top.findNode("playbackInfoTaskAlternate")]
 end sub
 
 '-------------------------------------------------------------------------------
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
-    m.playerState.tracksLoad.nodes[0].observeField("response", "onTracksResponse")
-    m.playerState.playbackLoad.nodes[0].observeField("response", "onPlaybackInfoResponse")
     m.reportTimer.observeField("fire", "onAudioReportTimer")
     m.player.observeField("state", "onPlayerStateChanged")
     m.player.observeField("position", "onPlaybackProgressChanged")
@@ -93,30 +92,44 @@ sub initHandlers()
     m.playPauseButton.observeField("buttonSelected", "togglePlayback")
     m.nextButton.observeField("buttonSelected", "playNext")
     m.screensaverOverlay.observeField("dismissed", "onScreensaverDismissed")
-    m.playerState.tracksLoad.nodes[1].observeField("response", "onAlternateTracksResponse")
-    m.playerState.playbackLoad.nodes[1].observeField("response", "onAlternatePlaybackInfoResponse")
 end sub
 
 '-------------------------------------------------------------------------------
-' startPendingRequest
+' startPendingTracks
 '-------------------------------------------------------------------------------
-sub startPendingRequest(work as object)
-    entry = LatestRequestLifecycle.TakeNext(work.lifecycle)
+sub startPendingTracks()
+    entry = LatestRequestLifecycle.TakeNext(m.playerState.tracksLoad)
     if entry = invalid then return
-    task = work.nodes[work.nextIndex]
-    work.nextIndex = (work.nextIndex + 1) mod work.nodes.Count()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.tracksTaskPool.Run(entry.request) then
+        handleTracksResponse({ ok: false, requestId: entry.request.requestId, action: "albumTracks" })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
-' cancelRequests
+' startPendingPlaybackInfo
 '-------------------------------------------------------------------------------
-sub cancelRequests(work as object)
-    LatestRequestLifecycle.Deactivate(work.lifecycle)
-    for each task in work.nodes
-        task.control = TaskControl.Command.Stop
-    end for
+sub startPendingPlaybackInfo()
+    entry = LatestRequestLifecycle.TakeNext(m.playerState.playbackLoad)
+    if entry = invalid then return
+    if not m.playbackInfoTaskPool.Run(entry.request) then
+        handlePlaybackInfoResponse({ ok: false, requestId: entry.request.requestId, action: ThemeAudio.Action.PlaybackInfo })
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' cancelTrackLoading
+'-------------------------------------------------------------------------------
+sub cancelTrackLoading()
+    LatestRequestLifecycle.Deactivate(m.playerState.tracksLoad)
+    m.tracksTaskPool.Stop()
+end sub
+
+'-------------------------------------------------------------------------------
+' cancelPlaybackLoading
+'-------------------------------------------------------------------------------
+sub cancelPlaybackLoading()
+    LatestRequestLifecycle.Deactivate(m.playerState.playbackLoad)
+    m.playbackInfoTaskPool.Stop()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -139,9 +152,9 @@ sub onLoadRequestChanged()
     finishAudioReport()
     previous = m.playerState.request
     if previous <> invalid then
-        if previous.server <> request.server or previous.token <> request.token or previous.userId <> request.userId then cancelRequests(m.playerState.tracksLoad)
+        if previous.server <> request.server or previous.token <> request.token or previous.userId <> request.userId then cancelTrackLoading()
     end if
-    cancelRequests(m.playerState.playbackLoad)
+    cancelPlaybackLoading()
     stopScreensaverSession()
     m.player.control = MediaControl.Command.Stop
     request = PlaybackRequest.Create(request)
@@ -162,43 +175,37 @@ sub onLoadRequestChanged()
     updateTimeline(0, 0)
 
     if album.Type = MediaItem.Type.Audio or album.Type = MediaItem.Type.AudioBook then
-        cancelRequests(m.playerState.tracksLoad)
+        cancelTrackLoading()
         m.playerState.tracks = [album]
         playTrack(0, PlaybackProgress.GetTicksFromItem(album) / 10000000.0)
         return
     end if
 
     taskRequest = {
+        sessionGeneration: request.sessionGeneration
         server: request.server
         token: request.token
         userId: request.userId
         albumId: request.albumId
     }
-    LatestRequestLifecycle.Queue(m.playerState.tracksLoad.lifecycle, taskRequest, request)
-    startPendingRequest(m.playerState.tracksLoad)
+    LatestRequestLifecycle.Queue(m.playerState.tracksLoad, taskRequest, request)
+    startPendingTracks()
 end sub
 
 '-------------------------------------------------------------------------------
 ' onTracksResponse
 '-------------------------------------------------------------------------------
-sub onTracksResponse()
-    handleTracksResponse(m.playerState.tracksLoad.nodes[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateTracksResponse
-'-------------------------------------------------------------------------------
-sub onAlternateTracksResponse()
-    handleTracksResponse(m.playerState.tracksLoad.nodes[1].response)
+sub onTracksResponse(event as object)
+    handleTracksResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
 ' handleTracksResponse
 '-------------------------------------------------------------------------------
 sub handleTracksResponse(response as dynamic)
-    completion = LatestRequestLifecycle.Complete(m.playerState.tracksLoad.lifecycle, response, "albumTracks")
+    completion = LatestRequestLifecycle.Complete(m.playerState.tracksLoad, response, "albumTracks")
     if completion.matched <> true then return
-    startPendingRequest(m.playerState.tracksLoad)
+    startPendingTracks()
     if completion.isCurrent <> true then return
     request = completion.context
     if response.ok <> true or response.data = invalid or response.data.Items = invalid then return
@@ -261,37 +268,31 @@ sub playTrack(index as integer, restartPosition = 0.0 as float)
     m.albumTitle.text = Format.FirstNonEmpty([track.Name], "Untitled Track")
     request = m.playerState.request
     taskRequest = {
+        sessionGeneration: request.sessionGeneration
         server: request.server
         token: request.token
         userId: request.userId
         itemId: Strings.ToString(track.Id)
         title: Format.FirstNonEmpty([track.Name], "Untitled Track")
     }
-    LatestRequestLifecycle.Queue(m.playerState.playbackLoad.lifecycle, taskRequest, taskRequest)
-    startPendingRequest(m.playerState.playbackLoad)
+    LatestRequestLifecycle.Queue(m.playerState.playbackLoad, taskRequest, taskRequest)
+    startPendingPlaybackInfo()
 end sub
 
 '-------------------------------------------------------------------------------
 ' onPlaybackInfoResponse
 '-------------------------------------------------------------------------------
-sub onPlaybackInfoResponse()
-    handlePlaybackInfoResponse(m.playerState.playbackLoad.nodes[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternatePlaybackInfoResponse
-'-------------------------------------------------------------------------------
-sub onAlternatePlaybackInfoResponse()
-    handlePlaybackInfoResponse(m.playerState.playbackLoad.nodes[1].response)
+sub onPlaybackInfoResponse(event as object)
+    handlePlaybackInfoResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
 ' handlePlaybackInfoResponse
 '-------------------------------------------------------------------------------
 sub handlePlaybackInfoResponse(response as dynamic)
-    completion = LatestRequestLifecycle.Complete(m.playerState.playbackLoad.lifecycle, response, "themeAudioPlaybackInfo")
+    completion = LatestRequestLifecycle.Complete(m.playerState.playbackLoad, response, ThemeAudio.Action.PlaybackInfo)
     if completion.matched <> true then return
-    startPendingRequest(m.playerState.playbackLoad)
+    startPendingPlaybackInfo()
     if completion.isCurrent <> true then return
     if response.ok <> true then
         stopScreensaverSession()
@@ -572,8 +573,8 @@ end sub
 '-------------------------------------------------------------------------------
 sub deactivate()
     finishAudioReport()
-    cancelRequests(m.playerState.tracksLoad)
-    cancelRequests(m.playerState.playbackLoad)
+    cancelTrackLoading()
+    cancelPlaybackLoading()
     stopScreensaverSession()
     m.player.control = MediaControl.Command.Stop
 end sub

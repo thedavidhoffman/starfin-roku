@@ -11,6 +11,7 @@ namespace tests
         end function
 
         protected override function afterEach()
+            GetGlobalAA().Delete("pendingAudioReportSuite")
             m.top.removeChild(m.reporter)
             if m.dispatchTasks <> invalid then
                 for each task in m.dispatchTasks
@@ -21,6 +22,37 @@ namespace tests
         end function
 
         @describe("production task dispatch")
+
+        @async(5000)
+        @it("resumes a waiting report when a real task finishes without consuming the terminal retry")
+        function _()
+            id = m.prepareDispatch()
+            m.top.callFunc("report", id, "start", 0.0, 100.0)
+            m.top.callFunc("report", id, "stop", 20.0, 100.0)
+            m.dispatchTasks[0].state = "run"
+            m.dispatchTasks[1].state = "run"
+            m.completeDispatch(m.dispatchTasks[0].request.requestId)
+
+            m.assertTrue(m.node.reporting.waitingForTask)
+            m.assertEqual(m.top.mediaChange.reportState, "pending")
+            GetGlobalAA().pendingAudioReportSuite = m
+            m.dispatchTasks[1].observeFieldScoped("control", "tests_OnWaitingAudioReportDispatched")
+            m.dispatchTasks[1].state = "done"
+
+            ' The real task rejects this unrelated request locally. Its state observer
+            ' must wake the reporter and dispatch the waiting stop to the test pool.
+            task = m.top.findNode("PlaystateTask1")
+            task.request = { requestId: -1 }
+            task.control = "run"
+        end function
+
+        sub verifyWaitingReport()
+            m.assertEqual(m.dispatchTasks[1].request.status, "stop")
+            m.assertEqual(m.dispatchTasks[1].request.attempt, 0)
+            m.completeDispatch(m.dispatchTasks[1].request.requestId)
+            m.assertEqual(m.top.mediaChange.reportState, "saved")
+            m.done()
+        end sub
 
         @it("alternates task nodes while retaining ordered start update and stop requests")
         function _()
@@ -86,12 +118,14 @@ namespace tests
             m.dispatchTasks = []
             for i = 0 to 1
                 task = CreateObject("roSGNode", "Group")
-                task.addFields({ request: {}, control: "" })
+                task.addFields({ request: {}, control: "", state: "init" })
                 m.top.appendChild(task)
                 m.dispatchTasks.Push(task)
             end for
             ' Replace only the network boundary; production dispatch remains intact.
-            m.node.reporting = { sequence: 0, sessions: {}, queue: [], active: invalid, nextIndex: 0, tasks: m.dispatchTasks }
+            m.node.reporting = { sequence: 0, sessions: {}, queue: [], active: invalid, waitingForTask: false }
+            m.node.reportTaskPool.nodes = m.dispatchTasks
+            m.node.reportTaskPool.nextIndex = 0
             return m.top.callFunc("beginSession", { server: "http://server", token: "captured-token", userId: "user", accountKey: "account", itemId: "track" })
         end function
 
@@ -230,5 +264,11 @@ namespace tests
         end function
 
     end class
+
+    sub OnWaitingAudioReportDispatched(event as object)
+        suite = GetGlobalAA().pendingAudioReportSuite
+        event.getRoSGNode().unobserveFieldScoped("control")
+        suite.verifyWaitingReport()
+    end sub
 
 end namespace

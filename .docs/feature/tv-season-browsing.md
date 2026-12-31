@@ -30,10 +30,10 @@ the user navigates again while loading. Every request receives a monotonically
 increasing `requestId`, which the task echoes on success and failure. Only the
 latest generation may commit season and episode state.
 
-The page alternates between two `TVSeasonTask` nodes. When an active response is
-stale, the newest pending request starts on the idle node instead of attempting
-to restart the Task that is still publishing its response. Intermediate season
-selections are coalesced so rapid navigation settles on the final selection.
+`TaskPool` starts with one `TVSeasonTask` and adds a second only if the
+first is still running when another request arrives. A stale
+completion starts the newest pending request, skipping intermediate selections.
+If both nodes are busy, the page dismisses the spinner and reports a load failure.
 
 The task publishes primary season and episode data as soon as it is available,
 then performs any optional series metadata or season-list work. A correlated
@@ -179,7 +179,7 @@ Next Up and Continue Watching. TVShow invalidates cached Play/Resume targets whe
 season watched state changes, including changes returned from episode details.
 It refreshes Resume, Next Up, and the playback queue without reloading series or
 season cards, changing selection, or taking focus. Requests use the shared
-LatestRequestLifecycle and alternating Task nodes; newer changes supersede older
+`LatestRequestLifecycle` and the series page's `TaskPool`. Newer changes supersede older
 responses. Deactivation cancels pending work and a dirty playback target refreshes
 on activation. Failed refreshes leave stale targets unavailable and show the
 existing message dialog; selecting Play or reopening the series retries.

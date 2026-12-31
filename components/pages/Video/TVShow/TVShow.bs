@@ -13,6 +13,7 @@ import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/task-lifecycle/LatestRequestLifecycle.bs"
 import "pkg:/components/pages/Video/TVShow/Helpers/PlaybackRefresh.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/diagnostics/ActivityLog.bs"
 import "pkg:/source/api/ApiPayload.bs"
 import "pkg:/source/Format.bs"
@@ -47,7 +48,6 @@ sub init()
         series: invalid
         seasons: []
         detailsLoad: LatestRequestLifecycle.Create()
-        taskPool: { nodes: [m.tvShowTask, m.tvShowTaskAlternate], nextIndex: 0 }
         watched: { nextRequestId: 0, pending: invalid }
         playbackRefresh: { needed: false, playPending: false }
         playbackQueue: invalid
@@ -67,6 +67,7 @@ sub init()
         toolbarDefault: [0, 529]
         toolbarCastFocused: [0, 926]
     }
+    m.detailsTaskPool = new TaskPool("TVShowTask", "onTVShowResponse")
     initHandlers()
     if m.top.loadRequest <> invalid then onLoadRequestChanged()
 end sub
@@ -86,8 +87,6 @@ sub initReferences()
     m.rightSeasonChevron = m.top.findNode("rightSeasonChevron")
     m.cast = m.top.findNode("cast")
     m.chevronFooter = m.top.findNode("chevronFooter")
-    m.tvShowTask = m.top.findNode("tvShowTask")
-    m.tvShowTaskAlternate = m.top.findNode("tvShowTaskAlternate")
     m.randomPlaybackTask = m.top.findNode("randomPlaybackTask")
 end sub
 
@@ -102,8 +101,6 @@ sub initHandlers()
     m.videoToolbar.observeField("markAsWatchedSelected", "onMarkAsWatchedSelected")
     m.videoToolbar.observeField("markAsUnwatchedSelected", "onMarkAsUnwatchedSelected")
     m.episodeCountRefresh.observeField("response", "onEpisodeCountsRefreshed")
-    m.tvShowTask.observeField("response", "onTVShowResponse")
-    m.tvShowTaskAlternate.observeField("response", "onAlternateTVShowResponse")
     m.randomPlaybackTask.observeField("response", "onRandomPlaybackResponse")
     m.mediaShell.observeField("overlayRequested", "onMediaShellOverlayRequested")
     m.videoToolbar.observeField("trailerSelected", "onTrailerSelected")
@@ -479,15 +476,8 @@ end sub
 '-------------------------------------------------------------------------------
 ' onTVShowResponse
 '-------------------------------------------------------------------------------
-sub onTVShowResponse()
-    handleTVShowResponse(m.tvShowTask.response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateTVShowResponse
-'-------------------------------------------------------------------------------
-sub onAlternateTVShowResponse()
-    handleTVShowResponse(m.tvShowTaskAlternate.response)
+sub onTVShowResponse(event as object)
+    handleTVShowResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -657,6 +647,7 @@ sub requestTheme(item as dynamic)
     sourceItemId = Format.FirstNonEmpty([item.Id, request.itemId], "")
     if sourceItemId = "" then return
     m.top.themeRequested = {
+        sessionGeneration: request.sessionGeneration
         server: request.server
         token: request.token
         userId: request.userId
@@ -796,8 +787,7 @@ sub deactivate()
     m.pageState.playbackRefresh.playPending = false
     AsyncLifecycle.Deactivate(m.pageState.lifecycle)
     LatestRequestLifecycle.Deactivate(m.pageState.detailsLoad)
-    m.tvShowTask.control = TaskControl.Command.Stop
-    m.tvShowTaskAlternate.control = TaskControl.Command.Stop
+    m.detailsTaskPool.Stop()
     cancelRandomPlaybackRequest()
     m.videoToolbar.callFunc("deactivate")
 end sub
@@ -1193,7 +1183,7 @@ sub refreshEpisodeCounts()
     items = []
     items.Append(m.pageState.seasons)
     if Arrays.IsAssocArray(m.pageState.series) then items.Push(m.pageState.series)
-    m.episodeCountRefresh.request = { server: request.server, token: request.token, userId: request.userId, items: items, refreshWhenCountHidden: true }
+    m.episodeCountRefresh.request = { sessionGeneration: request.sessionGeneration, server: request.server, token: request.token, userId: request.userId, items: items, refreshWhenCountHidden: true }
 end sub
 
 '-------------------------------------------------------------------------------

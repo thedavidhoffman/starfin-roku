@@ -2,10 +2,7 @@ import "pkg:/source/String.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/library-browse/LibraryBrowse.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
+import "pkg:/source/api/Users.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -33,18 +30,23 @@ function resolveRequest(request as dynamic) as object
         return { ok: false, action: "albumTracks", errorMessage: "Invalid album tracks request." }
     end if
 
-    userItemsUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items/"
-    albumResult = HttpClient.Request(userItemsUrl + request.albumId, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    options = { sessionGeneration: request.sessionGeneration }
+    albumResult = JellyfinApi.Users.GetItemById(request.albumId, options)
+    if albumResult.authExpired = true or albumResult.staleSession = true then
+        albumResult.action = "albumTracks"
+        albumResult.albumId = request.albumId
+        return albumResult
+    end if
 
-    requestUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items" + Url.BuildQueryString({
+    params = {
         ParentId: request.albumId
         IncludeItemTypes: "Audio"
         Recursive: true
         Fields: "Album,AlbumArtist,Artists,IndexNumber,ParentIndexNumber,RunTimeTicks"
         SortBy: "ParentIndexNumber,IndexNumber,SortName"
         SortOrder: LibraryBrowse.SortOrder.Ascending
-    })
-    result = HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    }
+    result = JellyfinApi.Users.GetItems(params, options)
     result.AddReplace("action", "albumTracks")
     result.AddReplace("albumId", request.albumId)
     if albumResult.ok = true then result.AddReplace("album", albumResult.data)

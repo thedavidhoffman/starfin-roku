@@ -26,7 +26,7 @@ namespace tests
             m.assertEqual(m.node.playerState.tracks[0].Id, "track")
             m.assertEqual(m.node.playerState.currentIndex, 0)
             m.assertEqual(m.node.playerState.restartPosition, 12.0)
-            m.assertInvalid(m.node.playerState.tracksLoad.lifecycle.active)
+            m.assertInvalid(m.node.playerState.tracksLoad.active)
         end function
 
         @it("resumes a standalone audiobook without requesting album tracks")
@@ -38,7 +38,7 @@ namespace tests
             m.assertEqual(m.node.playerState.tracks[0].Id, "track")
             m.assertEqual(m.node.playerState.currentIndex, 0)
             m.assertEqual(m.node.playerState.restartPosition, 12.0)
-            m.assertInvalid(m.node.playerState.tracksLoad.lifecycle.active)
+            m.assertInvalid(m.node.playerState.tracksLoad.active)
         end function
 
         @it("starts an audio item without saved progress at zero")
@@ -141,7 +141,6 @@ namespace tests
             m.node.playerState.currentIndex = 0
             m.node.screensaverOverlay.callFunc("startDelay")
             m.node.player.disableScreenSaver = true
-            m.node.playerState.playbackLoad.nodes[0] = { request: invalid, control: "" }
 
             'bs:disable-next-line 1140
             onPlayerStateChanged()
@@ -190,13 +189,11 @@ namespace tests
         @it("ends the session when playback information fails or has no URL")
         function _()
             m.configurePlaybackInfoResponse({ ok: false, itemId: "track-1" })
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
             m.assertStoppedScreensaverSession()
 
             m.configurePlaybackInfoResponse({ ok: true, itemId: "track-1", streamUrl: "" })
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
             m.assertStoppedScreensaverSession()
         end function
 
@@ -204,8 +201,7 @@ namespace tests
         function _()
             m.configurePlaybackInfoResponse({ ok: false, itemId: "old-track" })
 
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
 
             m.assertTrue(m.node.playerState.changingTrack)
             m.assertTrue(m.node.player.disableScreenSaver)
@@ -215,8 +211,7 @@ namespace tests
         function _()
             m.configurePlaybackInfoResponse({ ok: false, errorMessage: "Uncorrelated failure" })
 
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
 
             m.assertTrue(m.node.playerState.changingTrack)
             m.assertTrue(m.node.player.disableScreenSaver)
@@ -227,8 +222,6 @@ namespace tests
             m.configurePlayer("playing", "bounce")
             m.node.player.disableScreenSaver = true
             m.node.screensaverOverlay.callFunc("startDelay")
-            m.node.playerState.tracksLoad.nodes[0] = { control: "run" }
-            m.node.playerState.playbackLoad.nodes[0] = { control: "run" }
 
             'bs:disable-next-line 1140
             deactivate()
@@ -253,7 +246,6 @@ namespace tests
             m.node.player.position = 42.0
             m.node.playerState.tracks = [{ Id: "track-1", Name: "Track" }]
             m.node.playerState.currentIndex = 0
-            m.node.playerState.playbackLoad.nodes[0] = { request: invalid, control: "" }
 
             'bs:disable-next-line 1140
             onPlaybackProgressChanged()
@@ -265,7 +257,7 @@ namespace tests
             'bs:disable-next-line 1140
             togglePlayback()
 
-            m.assertEqual(m.node.playerState.playbackLoad.nodes[0].request.itemId, "track-1")
+            m.assertEqual(m.playbackTasks[0].request.itemId, "track-1")
             m.assertEqual(m.node.playerState.restartPosition, 42.0)
         end function
 
@@ -296,8 +288,14 @@ namespace tests
         end function
 
         private sub configurePlayer(state as string, screensaverType as string)
-            m.node.playerState.playbackLoad = { lifecycle: LatestRequestLifecycle.Create(), nodes: [{}, {}], nextIndex: 0 }
-            m.node.playerState.tracksLoad = { lifecycle: LatestRequestLifecycle.Create(), nodes: [{}, {}], nextIndex: 0 }
+            m.node.playerState.playbackLoad = LatestRequestLifecycle.Create()
+            m.node.playerState.tracksLoad = LatestRequestLifecycle.Create()
+            m.playbackTasks = [{ state: "init" }, { state: "init" }]
+            m.tracksTasks = [{ state: "init" }, { state: "init" }]
+            m.node.playbackInfoTaskPool.nodes = m.playbackTasks
+            m.node.playbackInfoTaskPool.nextIndex = 0
+            m.node.tracksTaskPool.nodes = m.tracksTasks
+            m.node.tracksTaskPool.nextIndex = 0
             settings = {}
             settings[SettingsStore.Key.ScreensaverType] = screensaverType
             settings[SettingsStore.Key.ScreensaverDelay] = "1"
@@ -314,11 +312,11 @@ namespace tests
             request = PlaybackRequest.Create(m.node.playerState.request)
             request.itemId = "track-1"
             request.title = "Track"
-            LatestRequestLifecycle.Queue(m.node.playerState.playbackLoad.lifecycle, request, request)
-            LatestRequestLifecycle.TakeNext(m.node.playerState.playbackLoad.lifecycle)
+            LatestRequestLifecycle.Queue(m.node.playerState.playbackLoad, request, request)
+            LatestRequestLifecycle.TakeNext(m.node.playerState.playbackLoad)
             if response.itemId = "track-1" then response.requestId = 1
             response.action = "themeAudioPlaybackInfo"
-            m.node.playerState.playbackLoad.nodes[0] = { response: response }
+            m.playbackResponse = response
             m.node.screensaverOverlay.callFunc("startDelay")
         end sub
 
@@ -333,8 +331,7 @@ namespace tests
         function _()
             m.configurePlaybackInfoResponse({ ok: true, itemId: "track-1", streamUrl: "https://server/stream?ApiKey=server-token&x=1", streamFormat: "mp3" })
 
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
 
             m.assertEqual(m.node.player.content.url, "https://server/stream?ApiKey=server-token&x=1")
             m.assertEqual(m.node.player.content.HttpHeaders.Count(), 1)
@@ -346,8 +343,7 @@ namespace tests
         function _()
             m.configurePlaybackInfoResponse({ ok: true, itemId: "track-1", streamUrl: "https://server/stream?ApiKey=server-token&x=1", streamFormat: "hls" })
 
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
 
             m.assertEqual(m.node.player.content.url, "https://server/stream?ApiKey=server-token&x=1")
             m.assertEqual(m.node.player.content.HttpHeaders.Count(), 1)
@@ -359,8 +355,7 @@ namespace tests
         function _()
             m.configurePlaybackInfoResponse({ ok: true, itemId: "track-1", streamUrl: "https://cdn.test/stream?ApiKey=provider", streamFormat: "mp3" })
 
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.playbackResponse
 
             m.assertEqual(m.node.player.content.url, "https://cdn.test/stream?ApiKey=provider")
             m.assertEqual(m.node.player.content.HttpHeaders.Count(), 0)
@@ -375,6 +370,19 @@ namespace tests
             return { requestId: requestId, action: "themeAudioPlaybackInfo", ok: true, streamUrl: streamUrl, streamFormat: "hls" }
         end function
 
+        @it("ends the track transition when both playback tasks are busy")
+        function _()
+            m.configureSelection()
+            m.playbackTasks[0].state = "run"
+            m.playbackTasks[1].state = "run"
+
+            'bs:disable-next-line 1140
+            playTrack(0)
+
+            m.assertInvalid(m.node.playerState.playbackLoad.active)
+            m.assertStoppedScreensaverSession()
+        end function
+
         @it("same-item supersession rejects the first generation and starts the alternate task")
         function _()
             m.configureSelection()
@@ -385,10 +393,8 @@ namespace tests
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse(m.response(1))
             m.assertInvalid(m.node.player.content)
-            m.assertEqual(m.node.playerState.playbackLoad.nodes[1].request.requestId, 2)
-            m.node.playerState.playbackLoad.nodes[1].response = m.response(2)
-            'bs:disable-next-line 1140
-            onAlternatePlaybackInfoResponse()
+            m.assertEqual(m.playbackTasks[1].request.requestId, 2)
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.response(2)
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse(m.response(1, "https://old.test"))
             m.assertEqual(m.node.player.content.url, "https://server/stream?ApiKey=supplied#fragment")
@@ -405,8 +411,8 @@ namespace tests
             playTrack(2)
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse(m.response(1))
-            m.assertEqual(m.node.playerState.playbackLoad.nodes[1].request.itemId, "track-3")
-            m.assertEqual(m.node.playerState.playbackLoad.nodes[1].request.requestId, 3)
+            m.assertEqual(m.playbackTasks[1].request.itemId, "track-3")
+            m.assertEqual(m.playbackTasks[1].request.requestId, 3)
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse(m.response(3))
             m.assertEqual(m.node.player.content.title, "Third")
@@ -424,7 +430,7 @@ namespace tests
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false })
             m.assertTrue(m.node.playerState.changingTrack)
             m.assertTrue(m.node.player.disableScreenSaver)
-            m.assertEqual(m.node.playerState.playbackLoad.nodes[1].request.itemId, "track-2")
+            m.assertEqual(m.playbackTasks[1].request.itemId, "track-2")
         end function
 
         @it("deactivation rejects late completion without resetting generations")
@@ -440,7 +446,7 @@ namespace tests
             m.assertEqual(m.node.player.control, "stop")
             'bs:disable-next-line 1140
             playTrack(0)
-            m.assertEqual(m.node.playerState.playbackLoad.lifecycle.active.request.requestId, 2)
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.requestId, 2)
         end function
 
         @it("content uses the session captured when its request was queued")
@@ -504,7 +510,7 @@ namespace tests
         end function
 
         private sub loadAlbum(albumId as string, token as string)
-            m.node.top = { loadRequest: { server: "https://server", token: token, userId: "user", albumId: albumId, item: { Id: albumId, Name: "Album" }, settings: {} } }
+            m.node.top = { loadRequest: { server: "https://server", token: token, userId: "user", sessionGeneration: 7, albumId: albumId, item: { Id: albumId, Name: "Album" }, settings: {} } }
             'bs:disable-next-line 1140
             onLoadRequestChanged()
         end sub
@@ -521,11 +527,9 @@ namespace tests
             'bs:disable-next-line 1140
             handleTracksResponse(m.albumResponse(1))
             m.assertEqual(m.node.playerState.tracks.Count(), 0)
-            m.assertInvalid(m.node.playerState.playbackLoad.lifecycle.active)
-            m.node.playerState.tracksLoad.nodes[1].response = m.albumResponse(2)
-            'bs:disable-next-line 1140
-            onAlternateTracksResponse()
-            m.assertEqual(m.node.playerState.playbackLoad.lifecycle.active.request.token, "new-token")
+            m.assertInvalid(m.node.playerState.playbackLoad.active)
+            m.top.findNode("AlbumTracksTask1").response = m.albumResponse(2)
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.token, "new-token")
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse(m.response(1))
             m.assertEqual(m.node.player.content.HttpHeaders, [TestMediaAuthentication.ExpectedHeader("new-token", "user")])
@@ -539,11 +543,9 @@ namespace tests
             'bs:disable-next-line 1140
             handleTracksResponse(m.albumResponse(1))
             m.assertEqual(m.node.playerState.tracks.Count(), 0)
-            m.assertInvalid(m.node.playerState.playbackLoad.lifecycle.active)
-            m.node.playerState.tracksLoad.nodes[1].response = m.albumResponse(2)
-            'bs:disable-next-line 1140
-            onAlternateTracksResponse()
-            m.assertEqual(m.node.playerState.playbackLoad.lifecycle.active.request.token, "new-token")
+            m.assertInvalid(m.node.playerState.playbackLoad.active)
+            m.top.findNode("AlbumTracksTask1").response = m.albumResponse(2)
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.token, "new-token")
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse(m.response(1))
             m.assertEqual(m.node.player.content.HttpHeaders, [TestMediaAuthentication.ExpectedHeader("new-token", "user")])
@@ -558,11 +560,13 @@ namespace tests
             'bs:disable-next-line 1140
             handleTracksResponse(m.albumResponse(1))
             m.assertEqual(m.node.playerState.tracks.Count(), 0)
-            m.assertEqual(m.node.playerState.tracksLoad.nodes[1].request.albumId, "album-3")
-            m.assertEqual(m.node.playerState.tracksLoad.nodes[1].request.requestId, 3)
+            m.assertEqual(m.tracksTasks[1].request.albumId, "album-3")
+            m.assertEqual(m.tracksTasks[1].request.sessionGeneration, 7)
+            m.assertEqual(m.tracksTasks[1].request.requestId, 3)
             'bs:disable-next-line 1140
             handleTracksResponse(m.albumResponse(3))
-            m.assertEqual(m.node.playerState.playbackLoad.lifecycle.active.request.itemId, "track-1")
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.itemId, "track-1")
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.sessionGeneration, 7)
         end function
 
         @it("stale album failure advances the latest selection without starting playback")
@@ -573,8 +577,8 @@ namespace tests
             'bs:disable-next-line 1140
             handleTracksResponse({ action: "albumTracks", requestId: 1, ok: false })
             m.assertEqual(m.node.playerState.tracks.Count(), 0)
-            m.assertInvalid(m.node.playerState.playbackLoad.lifecycle.active)
-            m.assertEqual(m.node.playerState.tracksLoad.nodes[1].request.albumId, "album-2")
+            m.assertInvalid(m.node.playerState.playbackLoad.active)
+            m.assertEqual(m.tracksTasks[1].request.albumId, "album-2")
         end function
 
         @it("late album results cannot reopen deactivated playback")
@@ -586,7 +590,7 @@ namespace tests
             'bs:disable-next-line 1140
             handleTracksResponse(m.albumResponse(1))
             m.assertEqual(m.node.playerState.tracks.Count(), 0)
-            m.assertInvalid(m.node.playerState.playbackLoad.lifecycle.active)
+            m.assertInvalid(m.node.playerState.playbackLoad.active)
         end function
 
         @it("pause and resume leave the outstanding request generation intact")
@@ -598,12 +602,12 @@ namespace tests
             'bs:disable-next-line 1140
             togglePlayback()
             m.assertEqual(m.node.player.control, "pause")
-            m.assertEqual(m.node.playerState.playbackLoad.lifecycle.active.request.requestId, 1)
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.requestId, 1)
             m.node.player.state = "paused"
             'bs:disable-next-line 1140
             togglePlayback()
             m.assertEqual(m.node.player.control, "resume")
-            m.assertEqual(m.node.playerState.playbackLoad.lifecycle.active.request.requestId, 1)
+            m.assertEqual(m.node.playerState.playbackLoad.active.request.requestId, 1)
         end function
 
         @describe("remote key casing")

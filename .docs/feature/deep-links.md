@@ -21,8 +21,9 @@ exact Jellyfin playback-position ticks; deep links never display a resume prompt
 
 `DeepLinkController` is the single owner of normalized input, authentication
 deferral, request supersession, resolver correlation, destination identity, and
-cancellation. A bounded pair of `DeepLinkResolverTask` children performs API
-work with explicit session context. The controller has no page, player, login,
+cancellation. A `TaskPool` of up to two `DeepLinkResolverTask` nodes performs API
+work with explicit session context. If neither task is available, the controller
+uses its existing Home fallback. The controller has no page, player, login,
 status-label, or `MainScene` references.
 
 Only the latest submitted request can publish a destination. A request received
@@ -31,8 +32,10 @@ The optional startup account selector also holds authentication unavailable. Its
 initial selection, including an account on another server, preserves the pending
 launch request and resolves it against the selected account. Picker display does
 not complete launch readiness. See [Account Selection](account-selection.md).
-Session expiry during resolution follows the same path. Explicit logout, reset,
-or an actual account switch cancels the retained work.
+JellyfinApi reports authentication rejection. Whether the resolver response or
+session teardown arrives first, DeepLinkController retains the latest pending
+input, falling back to the active launch. Explicit logout, reset, or an actual
+account switch cancels the retained work.
 
 The controller publishes one of three destination contracts:
 

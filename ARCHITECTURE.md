@@ -163,7 +163,7 @@ are `openMediaActions`, `openMediaArtwork`, `mediaArtworkChanged`, and `mediaIte
 Artwork editors publish changes with the item ID, image type, tags, and account context. If a committed backdrop edit lacks a fresh inventory, MediaActionsController owns one recovery read for that item and session so dismissing the editor does not interrupt the update.
 Pages update their retained item data or reload it. Cards render from their owner's content. See [Media Actions](.docs/feature/media-actions.md) and [Artwork](.docs/feature/artwork.md).
 
-The Live TV guide, player, playstate reporter and channel favorite operations publish `Events.Auth.TokenRejected`
+The Live TV guide, tuned-channel airing lookup, JellyfinApi and channel favorite operations publish `Events.Auth.TokenRejected`
 with the SHA-256 fingerprint of the token used by the rejected request. Callers with the rejected token use
 `AuthToken.PublishRejection(token)`, which returns the published fingerprint or an empty string
 if fingerprinting fails. Channel, schedule and recording tasks return the token captured at execution
@@ -242,8 +242,13 @@ and subtitle control focus. The account task receives explicit session data.
   `LatestRequestLifecycle` when Task work must serialize replaceable requests:
   it assigns request generations, coalesces pending work, and rejects stale
   responses even when two generations target the same item. When a response
-  observer needs to start pending work immediately, alternate between a bounded
-  pair of Task nodes instead of restarting the node still publishing a response.
+  observer needs to start pending work immediately, use `TaskPool`.
+  Supply the task type, response callback name and optional state callback name.
+  The pool creates one child on the owning component and registers its observers.
+  It creates a second child only if the first is running at dispatch, then rotates
+  between the two, skipping busy tasks. With both busy, `Run` returns false.
+  `Stop` stops all allocated tasks. Features retain their own retry and
+  ordering policies. Pool logs identify the owner and task type without payloads.
 - API response data uses Jellyfin's PascalCase field names. Component-owned view
   models may use locally defined lower-camel-case fields.
 - Group related component state under a named state object rather than adding
@@ -822,13 +827,11 @@ continues to retain library exclusions, and MainScene remains a router. See
 
 ### Feature authentication and Settings registration
 
-ThemeAudioController stops its workflow before emitting authenticationRequired
-with the captured request and response. MainScene matches its server, user ID
-and token to the current session before delegating to account expiry.
-TrailerDialog handles authenticated Jellyfin 401s from current catalog and
-local playback requests. It deactivates the trailer session, then publishes the
-captured token's fingerprint through AuthToken.PublishRejection. AuthController
-owns the fingerprint match and session expiry. Trailer cleanup is best-effort.
+JellyfinApi reports current-session token rejections for theme audio, deep links,
+Live TV tuning and local trailer playback. AuthController owns session expiry.
+MainScene pauses deep link resolution and routes to sign-in, which stops theme
+audio, removes the player and closes the overlay. TrailerDialog still reports
+rejections for its directly loaded catalog through AuthToken.PublishRejection.
 
 SettingsContent owns a single ordered category definition containing presentation
 metadata and user/device membership. List metadata and storage are derived from

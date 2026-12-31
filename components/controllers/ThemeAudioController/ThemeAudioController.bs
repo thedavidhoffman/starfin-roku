@@ -6,7 +6,7 @@ import "pkg:/source/task-lifecycle/LatestRequestLifecycle.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/playback/PlaybackRequest.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
-import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/playback/MediaControl.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 
@@ -19,31 +19,11 @@ sub init()
         request: invalid
         isActive: false
         lookup: LatestRequestLifecycle.Create()
-        lookupPool: { nodes: [], nextIndex: 0 }
         lifecycle: LatestRequestLifecycle.Create()
-        taskPool: { nodes: [], nextIndex: 0 }
     }
-    initReferences()
-    initHandlers()
-end sub
-
-'-------------------------------------------------------------------------------
-' initReferences
-'-------------------------------------------------------------------------------
-sub initReferences()
     m.audio = m.top.findNode("audio")
-    m.themeAudioState.lookupPool.nodes = [m.top.findNode("themeSongsTask"), m.top.findNode("themeSongsTaskAlternate")]
-    m.themeAudioState.taskPool.nodes = [m.top.findNode("playbackInfoTask"), m.top.findNode("playbackInfoTaskAlternate")]
-end sub
-
-'-------------------------------------------------------------------------------
-' initHandlers
-'-------------------------------------------------------------------------------
-sub initHandlers()
-    m.themeAudioState.lookupPool.nodes[0].observeField("response", "onThemeSongsResponse")
-    m.themeAudioState.lookupPool.nodes[1].observeField("response", "onAlternateThemeSongsResponse")
-    m.themeAudioState.taskPool.nodes[0].observeField("response", "onPlaybackInfoResponse")
-    m.themeAudioState.taskPool.nodes[1].observeField("response", "onAlternatePlaybackInfoResponse")
+    m.themeSongsTaskPool = new TaskPool("ThemeSongsTask", "onThemeSongsResponse")
+    m.playbackInfoTaskPool = new TaskPool("ThemeAudioPlaybackInfoTask", "onPlaybackInfoResponse")
     m.audio.observeField("state", "onAudioStateChanged")
 end sub
 
@@ -53,11 +33,9 @@ end sub
 sub startPendingPlayback()
     entry = LatestRequestLifecycle.TakeNext(m.themeAudioState.lifecycle)
     if entry = invalid then return
-    pool = m.themeAudioState.taskPool
-    task = pool.nodes[pool.nextIndex]
-    pool.nextIndex = (pool.nextIndex + 1) mod pool.nodes.Count()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.playbackInfoTaskPool.Run(entry.request) then
+        handlePlaybackInfoResponse({ ok: false, requestId: entry.request.requestId, action: ThemeAudio.Action.PlaybackInfo, errorMessage: "Both theme tasks are busy." })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
@@ -87,9 +65,7 @@ end sub
 sub stopTheme()
     m.themeAudioState.request = invalid
     LatestRequestLifecycle.Deactivate(m.themeAudioState.lookup)
-    for each task in m.themeAudioState.lookupPool.nodes
-        task.control = TaskControl.Command.Stop
-    end for
+    m.themeSongsTaskPool.Stop()
     stopThemePlayback()
 end sub
 
@@ -99,9 +75,7 @@ end sub
 sub stopThemePlayback()
     m.themeAudioState.isActive = false
     LatestRequestLifecycle.Deactivate(m.themeAudioState.lifecycle)
-    for each task in m.themeAudioState.taskPool.nodes
-        task.control = TaskControl.Command.Stop
-    end for
+    m.playbackInfoTaskPool.Stop()
     m.audio.control = MediaControl.Command.Stop
     m.audio.content = invalid
 end sub
@@ -112,25 +86,16 @@ end sub
 sub startPendingThemeLookup()
     entry = LatestRequestLifecycle.TakeNext(m.themeAudioState.lookup)
     if entry = invalid then return
-    pool = m.themeAudioState.lookupPool
-    task = pool.nodes[pool.nextIndex]
-    pool.nextIndex = (pool.nextIndex + 1) mod pool.nodes.Count()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.themeSongsTaskPool.Run(entry.request) then
+        handleThemeSongsResponse({ ok: false, requestId: entry.request.requestId, action: ThemeAudio.Action.Lookup, errorMessage: "Both theme tasks are busy." })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' onThemeSongsResponse
 '-------------------------------------------------------------------------------
-sub onThemeSongsResponse()
-    handleThemeSongsResponse(m.themeAudioState.lookupPool.nodes[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateThemeSongsResponse
-'-------------------------------------------------------------------------------
-sub onAlternateThemeSongsResponse()
-    handleThemeSongsResponse(m.themeAudioState.lookupPool.nodes[1].response)
+sub onThemeSongsResponse(event as object)
+    handleThemeSongsResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -138,15 +103,9 @@ end sub
 '-------------------------------------------------------------------------------
 sub handleThemeSongsResponse(response as dynamic)
     completion = LatestRequestLifecycle.Complete(m.themeAudioState.lookup, response, ThemeAudio.Action.Lookup)
-    if completion.matched <> true then return
+    if completion.matched <> true or response.authExpired = true then return
     startPendingThemeLookup()
     if completion.isCurrent <> true then return
-    if response.authExpired = true then
-        request = completion.context
-        stopTheme()
-        m.top.authenticationRequired = { request: request, response: response }
-        return
-    end if
     if response.ok <> true then
         m.log.write("Theme lookup failed: " + Strings.ToString(response.errorMessage, "Unknown error."))
         return
@@ -165,15 +124,8 @@ end sub
 '-------------------------------------------------------------------------------
 ' onPlaybackInfoResponse
 '-------------------------------------------------------------------------------
-sub onPlaybackInfoResponse()
-    handlePlaybackInfoResponse(m.themeAudioState.taskPool.nodes[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternatePlaybackInfoResponse
-'-------------------------------------------------------------------------------
-sub onAlternatePlaybackInfoResponse()
-    handlePlaybackInfoResponse(m.themeAudioState.taskPool.nodes[1].response)
+sub onPlaybackInfoResponse(event as object)
+    handlePlaybackInfoResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -182,14 +134,8 @@ end sub
 sub handlePlaybackInfoResponse(response as dynamic)
     completion = LatestRequestLifecycle.Complete(m.themeAudioState.lifecycle, response, ThemeAudio.Action.PlaybackInfo)
     if completion.matched <> true then return
-    if completion.isCurrent <> true then return
+    if completion.isCurrent <> true or response.authExpired = true then return
 
-    if response.authExpired = true then
-        request = completion.context
-        stopTheme()
-        m.top.authenticationRequired = { request: request, response: response }
-        return
-    end if
     if response.ok <> true then
         m.log.write("Unable to play theme music: " + Strings.ToString(response.errorMessage, "Unknown error."))
         return

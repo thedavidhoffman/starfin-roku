@@ -2,7 +2,8 @@
 
 `features/api/jellyfin/JellyfinApi.bs` provides the shared request functions for
 authenticated Jellyfin and Starbase endpoints. Import `pkg:/source/api/JellyfinApi.bs`
-from task-side code. Collections, DVD, movie details and playback metadata use this API.
+from task-side code. Collections, DVD and authenticated requests in pooled tasks
+use this API. Quick Connect runs before sign-in and uses its own authentication flow.
 
 Shared transport and payload helpers live directly in `features/api/`.
 Jellyfin endpoints live alongside `JellyfinApi.bs` and Starbase extensions
@@ -31,29 +32,42 @@ Supply the serialized POST body with the field casing required by Jellyfin.
 Options support `headers`, `timeoutMs`, `displayRequest`, `jsonFlags` and
 `logAction`. JellyfinApi supplies Authorization from the session and ignores
 caller overrides. HttpClient handles transport, logging and response parsing.
-Keep public requests, sign-in, external URLs and previous-session cleanup on
-their existing explicit request paths.
+Keep public requests, sign-in and external URLs on their own request paths.
 
 ## Item endpoints
 
 - `JellyfinApi.Items.GetById(itemId, params, options)` requests one item from
   `/Items/{itemId}`. The ID is encoded as a single path segment.
 - `JellyfinApi.Items.Get(params, options)` requests the list at `/Items`.
+- `GetSpecialFeatures` and `GetThemeSongs` load the selected item's extras and theme music.
+- `PostPlaybackInfo` negotiates audio and video with a serialized device profile.
+- `JellyfinApi.Shows.GetEpisodes`, `GetSeasons` and `GetNextUp` serve TV details,
+  playback queues and deep links. Callers supply filters and paging parameters.
 
-Both operations scope the query to the active viewer by assigning the
+These operations scope the query to the active viewer by assigning the
 `{userId}` placeholder to `params.userId`. JellyfinApi resolves the placeholder
 in place using the active session.
 
 Movie details and selected versions use `Items.Fields.Movie`. Direct
 playback uses `Items.Fields.Playback` for its initial item lookup. Transport
-options carry the session generation captured at dispatch. Playback negotiation
-continues to use the original request credentials.
+options carry the session generation when available. Playback negotiation checks
+the original request against the active session before sending the device profile.
+
+## Playback reports and cleanup
+
+`JellyfinApi.Playback.Report` posts start, progress and stop reports with the
+original playback credentials and timeout. `CloseLiveStream` uses those same
+credentials and a five-second timeout for failed negotiations. These operations
+can finish after the playback page closes. A rejected token is identified by its
+fingerprint so AuthController can compare it with the current token.
 
 ## User items and Starbase templates
 
 - `JellyfinApi.Users.GetItems(params, options)` requests `/Users/{userId}/Items`
   for the active viewer. The picker supplies its library ID in `params.parentId`.
   Enhanced Collections supplies the collection ID there for each page of members.
+- `JellyfinApi.Users.GetItemById` loads the album metadata for a viewer.
+  `GetItems` loads its tracks in disc and track order.
 - `JellyfinApi.Starbase.EnhancedCollections.GetTemplates(sessionGeneration)`
   requests the template index. `GetTemplate(templateId, sessionGeneration)`
   also returns the relative template path used to resolve artwork.
@@ -84,8 +98,19 @@ during transport discards the response, including a late 401. Both cases return
 results. A write already sent may still take effect on the original server.
 Tasks retain responsibility for cancellation, pagination and response correlation.
 
-A signed-out call returns `authenticationRequired` without contacting the server
+Pooled tasks carry the generation from the originating session through queued
+requests, retries and follow-up calls. They pass only that counter to the API
+for session matching. Playback reports and cleanup use the captured credentials
+as described above.
+
+A signed-out call without a stale session guard returns `authenticationRequired` without contacting the server
 or publishing an expiry event. For a current authenticated 401, JellyfinApi
 publishes the token fingerprint through AuthToken and records success in
 `authRejectionPublished`. Consumers should avoid publishing a second rejection.
 AuthController owns session expiry. Other responses pass through unchanged.
+
+JellyfinApi reports a current-session rejection even if the initiating page
+has closed or the viewer has made another selection. Request IDs still govern
+which results a feature can display. Session teardown stops theme audio and
+Live TV and closes the active overlay. Deep links retain the latest launch
+for sign-in.

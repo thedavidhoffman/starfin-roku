@@ -10,6 +10,7 @@ import "pkg:/source/media-options/MovieVersions.bs"
 import "pkg:/source/media-presentation/VideoMediaSummary.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/diagnostics/ActivityLog.bs"
 import "pkg:/source/Format.bs"
 import "pkg:/source/api/JellyfinImage.bs"
@@ -42,6 +43,7 @@ import "pkg:/components/pages/Video/Movie/Helpers/Layout.bs"
 '-------------------------------------------------------------------------------
 sub init()
     initReferences()
+    m.detailsTaskPool = new TaskPool("MovieTask", "onMovieResponse")
     initHandlers()
 end sub
 
@@ -56,8 +58,6 @@ sub initReferences()
     m.previousNextButton = m.top.findNode("previousNextButton")
     m.supplements = m.top.findNode("supplements")
     m.layoutNodes = { content: m.top.findNode("contentGroup"), footer: m.top.findNode("chevronFooter"), upFooter: m.top.findNode("chevronUpFooter") }
-    m.movieTask = m.top.findNode("movieTask")
-    m.movieTaskAlternate = m.top.findNode("movieTaskAlternate")
     m.watchedTask = m.top.findNode("watchedTask")
     m.state = {
         request: invalid
@@ -87,10 +87,6 @@ sub initReferences()
             totalCount: 0
         }
         detailsLoad: LatestRequestLifecycle.Create()
-        detailsTaskPool: {
-            nodes: [m.movieTask, m.movieTaskAlternate]
-            nextIndex: 0
-        }
         lifecycle: AsyncLifecycle.Create()
     }
 end sub
@@ -99,8 +95,6 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
-    m.movieTask.observeField("response", "onMovieResponse")
-    m.movieTaskAlternate.observeField("response", "onAlternateMovieResponse")
     m.watchedTask.observeField("response", "onWatchedTaskResponse")
     m.mediaShell.observeField("overlayRequested", "onMediaShellOverlayRequested")
     m.mediaToolbar.observeField("focusExitDown", "onVideoToolbarFocusExitDown")
@@ -175,8 +169,7 @@ sub deactivate()
     m.state.mediaOptions.session = invalid
     AsyncLifecycle.Deactivate(m.state.lifecycle)
     LatestRequestLifecycle.Deactivate(m.state.detailsLoad)
-    m.movieTask.control = TaskControl.Command.Stop
-    m.movieTaskAlternate.control = TaskControl.Command.Stop
+    m.detailsTaskPool.Stop()
     m.watchedTask.control = TaskControl.Command.Stop
     m.supplements.callFunc("suspend")
     m.previousNextButton.callFunc("deactivate")

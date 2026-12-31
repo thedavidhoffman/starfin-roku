@@ -44,16 +44,16 @@ replace it on success. Logout, reset, and active-session expiration invalidate i
 A failed attempt to switch users preserves the previous active session. Media Actions reads the snapshot when opening the dialog and uses its generation
 to guard subsequent selections and asynchronous results.
 
-## Feature-owned session expiry
+## Session expiry
 
-ThemeAudioController stops its current request and emits `authenticationRequired`
-with the captured request and response. MainScene checks the server, user ID,
-and token before delegating to account expiry.
+JellyfinApi publishes the rejected token fingerprint for theme audio, Live TV
+tuning and local trailer negotiation. AuthController compares the fingerprint
+with the active token. On expiry, MainScene closes the overlay, stops theme
+audio and removes the player as it returns to sign-in.
 
-TrailerDialog accepts Jellyfin authentication failures only for the current
-catalog or local negotiation request. It stops trailer work before publishing
-the captured token's fingerprint on `Events.Auth.TokenRejected`. AuthController
-compares the fingerprint with the active token before expiring the session.
+Trailer catalog requests still use HttpClient directly. TrailerDialog checks
+that a rejected catalog response belongs to the current request, deactivates
+the dialog and publishes the captured token fingerprint.
 
 Trailer catalog failures preserve status, authentication and failure details.
 Authentication failures do not also display the generic trailer retry dialog.

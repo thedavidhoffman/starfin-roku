@@ -7,8 +7,9 @@ namespace tests
         protected override function beforeEach()
             m.top.callFunc("suspend")
             m.node.loading.lifecycle = LatestRequestLifecycle.Create()
-            m.node.loading.tasks = [{ request: invalid, control: "stop" }, { request: invalid, control: "stop" }]
-            m.node.loading.nextIndex = 0
+            m.extrasTasks = [{ state: "init", request: invalid, control: "stop" }, { state: "init", request: invalid, control: "stop" }]
+            m.node.extrasTaskPool.nodes = m.extrasTasks
+            m.node.extrasTaskPool.nextIndex = 0
             m.node.loading.expectedCount = -1
             m.node.loading.awaitingMetadata = false
             m.node.loading.holdRows = false
@@ -303,7 +304,7 @@ namespace tests
             m.top.loadRequest = { server: "http://server", token: "token", userId: "user", itemId: "movie", specialFeatureCount: 0 }
             m.top.people = m.people()
 
-            m.assertInvalid(m.node.loading.tasks[0].request)
+            m.assertInvalid(m.extrasTasks[0].request)
             m.assertTrue(m.node.nodes.cast.visible)
             m.assertTrue(m.top.hasItems)
         end function
@@ -365,15 +366,28 @@ namespace tests
             m.assertFalse(m.top.hasMultipleRows)
         end function
 
+        @it("releases Cast for a later retry when both extras tasks are busy")
+        function _()
+            m.extrasTasks[0].state = "run"
+            m.extrasTasks[1].state = "run"
+
+            m.top.loadRequest = { server: "http://server", token: "token", userId: "user", itemId: "movie", specialFeatureCount: 2 }
+            m.top.people = m.people()
+
+            m.assertInvalid(m.node.loading.lifecycle.active)
+            m.assertTrue(m.node.state.reload)
+            m.assertTrue(m.node.nodes.cast.visible)
+        end function
+
         @it("waits for metadata when the initial movie has no count")
         function _()
             m.top.loadRequest = { server: "http://server", token: "token", userId: "user", itemId: "movie", waitForMetadata: true }
             m.top.people = m.people()
-            m.assertInvalid(m.node.loading.tasks[0].request)
+            m.assertInvalid(m.extrasTasks[0].request)
 
             m.top.callFunc("resolveMetadata", { Id: "movie", SpecialFeatureCount: 0 })
 
-            m.assertInvalid(m.node.loading.tasks[0].request)
+            m.assertInvalid(m.extrasTasks[0].request)
             m.assertTrue(m.node.nodes.cast.visible)
         end function
 
@@ -384,7 +398,7 @@ namespace tests
             m.top.callFunc("resolveMetadata", { Id: "movie", SpecialFeatureCount: 2 })
             m.top.people = m.people()
 
-            m.assertEqual(m.node.loading.tasks[0].control, "run")
+            m.assertEqual(m.extrasTasks[0].control, "run")
             m.assertFalse(m.node.nodes.cast.visible)
             m.assertFalse(m.top.hasItems)
         end function
@@ -396,7 +410,7 @@ namespace tests
 
             m.top.callFunc("resolveMetadata", { Id: "movie" })
 
-            m.assertEqual(m.node.loading.tasks[0].control, "run")
+            m.assertEqual(m.extrasTasks[0].control, "run")
             m.assertTrue(m.node.nodes.cast.visible)
         end function
 
@@ -418,7 +432,7 @@ namespace tests
 
             m.top.callFunc("resolveMetadata", invalid)
 
-            m.assertEqual(m.node.loading.tasks[0].control, "run")
+            m.assertEqual(m.extrasTasks[0].control, "run")
             m.assertFalse(m.node.loading.awaitingMetadata)
         end function
 
@@ -430,7 +444,7 @@ namespace tests
             m.top.callFunc("resume")
 
             m.assertFalse(m.node.loading.awaitingMetadata)
-            m.assertEqual(m.node.loading.tasks[0].control, "run")
+            m.assertEqual(m.extrasTasks[0].control, "run")
         end function
 
         @it("does not let a previous positive-count response replace a zero-count movie")
@@ -454,7 +468,7 @@ namespace tests
             m.top.callFunc("resolveMetadata", { Id: "other", SpecialFeatureCount: 2 })
 
             m.assertTrue(m.node.loading.awaitingMetadata)
-            m.assertInvalid(m.node.loading.tasks[0].request)
+            m.assertInvalid(m.extrasTasks[0].request)
         end function
 
         @it("cancels the initial hold when leaving the page")
@@ -474,7 +488,7 @@ namespace tests
 
             m.top.callFunc("resolveMetadata", { Id: "movie", SpecialFeatureCount: 2 })
 
-            m.assertEqual(m.node.loading.tasks[0].control, "run")
+            m.assertEqual(m.extrasTasks[0].control, "run")
             m.assertFalse(m.top.hasItems)
         end function
 
@@ -529,7 +543,7 @@ namespace tests
             m.assertTrue(m.top.hasItems)
             m.assertTrue(m.node.nodes.cast.visible)
             m.assertFalse(m.node.loading.holdRows)
-            m.assertEqual(m.node.loading.tasks[1].request.requestId, 2)
+            m.assertEqual(m.extrasTasks[1].request.requestId, 2)
             m.top.callFunc("activate")
             m.assertTrue(m.node.nodes.cast.isInFocusChain())
         end function
@@ -559,12 +573,12 @@ namespace tests
         function _()
             m.top.loadRequest = m.node.state.request
 
-            request = m.node.loading.tasks[0].request
+            request = m.extrasTasks[0].request
             m.assertEqual(request.itemId, "movie")
             m.assertEqual(request.userId, "user")
             m.assertEqual(request.token, "token")
             m.assertEqual(request.requestId, 1)
-            m.assertEqual(m.node.loading.tasks[0].control, "run")
+            m.assertEqual(m.extrasTasks[0].control, "run")
         end function
 
         @it("clears the previous movie rows immediately when another movie opens")
@@ -579,7 +593,7 @@ namespace tests
             m.assertFalse(m.top.hasItems)
             m.assertFalse(m.node.nodes.cast.visible)
             m.assertFalse(m.node.nodes.extras.visible)
-            m.assertEqual(m.node.loading.tasks[0].request.itemId, "next-movie")
+            m.assertEqual(m.extrasTasks[0].request.itemId, "next-movie")
             m.assertTrue(m.top.focusExitUp)
         end function
 
@@ -603,8 +617,8 @@ namespace tests
             onExtrasResponse(m.responseEvent(1, "movie", true))
 
             m.assertFalse(m.top.hasItems)
-            m.assertEqual(m.node.loading.tasks[1].request.requestId, 2)
-            m.assertEqual(m.node.loading.tasks[1].control, "run")
+            m.assertEqual(m.extrasTasks[1].request.requestId, 2)
+            m.assertEqual(m.extrasTasks[1].control, "run")
         end function
 
         @it("commits only the current extras response")
@@ -654,7 +668,7 @@ namespace tests
             m.assertTrue(m.node.state.reload)
             m.top.callFunc("resume")
 
-            m.assertEqual(m.node.loading.tasks[1].request.requestId, 2)
+            m.assertEqual(m.extrasTasks[1].request.requestId, 2)
         end function
 
         @it("ignores cancelled work and reloads with a fresh generation on return")
@@ -668,7 +682,7 @@ namespace tests
             m.assertFalse(m.top.hasItems)
             m.top.callFunc("resume")
 
-            m.assertEqual(m.node.loading.tasks[1].request.requestId, 2)
+            m.assertEqual(m.extrasTasks[1].request.requestId, 2)
         end function
 
         private function extras() as object

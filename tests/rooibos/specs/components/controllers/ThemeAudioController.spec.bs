@@ -9,14 +9,17 @@ namespace tests
         @describe("request ownership and playback")
 
         protected override function beforeEach()
-            m.top.authenticationRequired = invalid
             m.node.themeAudioState.lookup = LatestRequestLifecycle.Create()
-            m.node.themeAudioState.lookupPool = { nodes: [{}, {}], nextIndex: 0 }
+            m.lookupTasks = [{ state: "init" }, { state: "init" }]
+            m.node.themeSongsTaskPool.nodes = m.lookupTasks
+            m.node.themeSongsTaskPool.nextIndex = 0
             m.node.themeAudioState.lifecycle = LatestRequestLifecycle.Create()
             m.node.themeAudioState.request = invalid
             m.node.themeAudioState.isActive = false
             m.node.audio = { control: "", content: invalid, state: "" }
-            m.node.themeAudioState.taskPool = { nodes: [{}, {}], nextIndex: 0 }
+            m.playbackTasks = [{ state: "init" }, { state: "init" }]
+            m.node.playbackInfoTaskPool.nodes = m.playbackTasks
+            m.node.playbackInfoTaskPool.nextIndex = 0
         end function
 
         private function request(token = "fresh" as string) as object
@@ -40,15 +43,78 @@ namespace tests
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
         end function
 
+        @it("skips a busy lookup and accepts the next selection")
+        function _()
+            m.lookupTasks[0].state = "run"
+            m.lookupTasks[1].state = "run"
+            m.top.callFunc("playTheme", m.request())
+
+            m.assertInvalid(m.node.themeAudioState.lookup.active)
+            m.assertInvalid(m.node.audio.content)
+
+            m.lookupTasks[0].state = "done"
+            nextSelection = m.request()
+            nextSelection.sourceItemId = "series-2"
+            m.top.callFunc("playTheme", nextSelection)
+
+            m.assertEqual(m.lookupTasks[0].request.itemId, "series-2")
+        end function
+
+        @it("skips busy stream resolution and accepts a later lookup result")
+        function _()
+            m.playbackTasks[0].state = "run"
+            m.playbackTasks[1].state = "run"
+            m.top.callFunc("playTheme", m.request())
+            m.completeLookup()
+
+            m.assertInvalid(m.node.themeAudioState.lifecycle.active)
+            m.assertInvalid(m.node.audio.content)
+
+            m.playbackTasks[0].state = "done"
+            m.top.callFunc("playTheme", m.request())
+            m.completeLookup()
+
+            m.assertEqual(m.playbackTasks[0].request.itemId, "item-1")
+        end function
+
+        @async(5000)
+        @it("delivers the latest theme lookup whether the first task finishes or overlaps")
+        function _()
+            m.controller = CreateObject("roSGNode", "ThemeAudioController")
+            m.top.appendChild(m.controller)
+            GetGlobalAA().replacementThemeSuite = m
+            first = m.controller.findNode("ThemeSongsTask1")
+            m.assertInvalid(m.controller.findNode("ThemeSongsTask2"))
+            m.realTasks = [first]
+            first.observeFieldScoped("response", "tests_OnReplacementThemeResponse")
+            m.controller.callFunc("playTheme", { sourceItemId: "first-series" })
+            m.controller.callFunc("stopTheme")
+            m.controller.callFunc("playTheme", { sourceItemId: "replacement-series" })
+            second = m.controller.findNode("ThemeSongsTask2")
+            if second <> invalid then
+                m.realTasks.Push(second)
+                second.observeFieldScoped("response", "tests_OnReplacementThemeResponse")
+            end if
+        end function
+
+        protected override function afterEach()
+            if m.controller = invalid then return invalid
+            for each task in m.realTasks
+                task.unobserveFieldScoped("response")
+            end for
+            m.controller.callFunc("stopTheme")
+            m.top.removeChild(m.controller)
+            m.controller = invalid
+            GetGlobalAA().Delete("replacementThemeSuite")
+        end function
+
         @it("preserves mp3 URL and attaches the complete captured-session header")
         function _()
             'bs:disable-next-line 1140
             playTheme(m.request())
             m.completeLookup()
             response = m.response(1, "https://server/stream?ApiKey=server-token&x=1#part", "mp3")
-            m.node.themeAudioState.taskPool.nodes[0].response = response
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = response
             m.assertEqual(m.node.audio.content.url, response.streamUrl)
             m.assertEqual(m.node.audio.content.HttpHeaders, [TestMediaAuthentication.ExpectedHeader("fresh", "user")])
             m.assertEqual(m.node.audio.content.streamFormat, "mp3")
@@ -62,9 +128,7 @@ namespace tests
             playTheme(m.request())
             m.completeLookup()
             response = m.response(1, "https://server/stream?ApiKey=server-token&x=1#part", "hls")
-            m.node.themeAudioState.taskPool.nodes[0].response = response
-            'bs:disable-next-line 1140
-            onPlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = response
             m.assertEqual(m.node.audio.content.url, response.streamUrl)
             m.assertEqual(m.node.audio.content.HttpHeaders, [TestMediaAuthentication.ExpectedHeader("fresh", "user")])
             m.assertEqual(m.node.audio.content.streamFormat, "hls")
@@ -85,13 +149,11 @@ namespace tests
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: true, payload: { Id: "old" } })
 
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
-            m.assertEqual(m.node.themeAudioState.lookupPool.nodes[1].request.requestId, 3)
+            m.assertEqual(m.lookupTasks[1].request.requestId, 3)
 
-            m.node.themeAudioState.lookupPool.nodes[1].response = { requestId: 3, action: "themeSongs", ok: true, payload: { Id: "current" } }
-            'bs:disable-next-line 1140
-            onAlternateThemeSongsResponse()
+            m.top.findNode("ThemeSongsTask1").response = { requestId: 3, action: "themeSongs", ok: true, payload: { Id: "current" } }
 
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[0].request.itemId, "current")
+            m.assertEqual(m.playbackTasks[0].request.itemId, "current")
         end function
 
         @it("stale lookup failures advance pending work")
@@ -105,7 +167,7 @@ namespace tests
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false })
 
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
-            m.assertEqual(m.node.themeAudioState.lookupPool.nodes[1].request.requestId, 2)
+            m.assertEqual(m.lookupTasks[1].request.requestId, 2)
         end function
 
         @it("cancellation rejects late completion and preserves generation counters")
@@ -119,8 +181,8 @@ namespace tests
             handlePlaybackInfoResponse(m.response(1))
             m.assertInvalid(m.node.audio.content)
             m.assertInvalid(m.node.themeAudioState.lifecycle.pending)
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[0].control, "stop")
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[1].control, "stop")
+            m.assertEqual(m.playbackTasks[0].control, "stop")
+            m.assertEqual(m.playbackTasks[1].control, "stop")
             'bs:disable-next-line 1140
             playTheme(m.request())
             m.completeLookup()
@@ -241,19 +303,17 @@ namespace tests
             'bs:disable-next-line 1140
             playTheme(m.request())
 
-            lookup = m.node.themeAudioState.lookupPool.nodes[0].request
+            lookup = m.lookupTasks[0].request
             m.assertEqual(lookup.itemId, "series-1")
             m.assertEqual(lookup.server, "https://server")
             m.assertEqual(lookup.token, "fresh")
             m.assertEqual(lookup.userId, "user")
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
 
-            m.node.themeAudioState.lookupPool.nodes[0].response = { requestId: 1, action: "themeSongs", ok: true, payload: { Id: "song", Name: "Found theme" } }
-            'bs:disable-next-line 1140
-            onThemeSongsResponse()
+            m.top.findNode("ThemeSongsTask1").response = { requestId: 1, action: "themeSongs", ok: true, payload: { Id: "song", Name: "Found theme" } }
 
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[0].request.itemId, "song")
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[0].request.title, "Found theme")
+            m.assertEqual(m.playbackTasks[0].request.itemId, "song")
+            m.assertEqual(m.playbackTasks[0].request.title, "Found theme")
         end function
 
         @it("ignores missing theme")
@@ -309,8 +369,8 @@ namespace tests
             m.completeLookup()
 
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
-            m.assertEqual(m.node.themeAudioState.lookupPool.nodes[0].control, "stop")
-            m.assertEqual(m.node.themeAudioState.lookupPool.nodes[1].control, "stop")
+            m.assertEqual(m.lookupTasks[0].control, "stop")
+            m.assertEqual(m.lookupTasks[1].control, "stop")
         end function
 
         @it("replacement invalidates stream resolution before its lookup completes")
@@ -351,7 +411,7 @@ namespace tests
 
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
             m.completeLookup()
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[0].request.token, "replacement")
+            m.assertEqual(m.playbackTasks[0].request.token, "replacement")
         end function
 
         @it("a new source clears playing audio while retaining the next lookup")
@@ -369,8 +429,8 @@ namespace tests
             m.assertInvalid(m.node.audio.content)
             m.assertEqual(m.node.audio.control, "stop")
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[0].control, "stop")
-            m.assertEqual(m.node.themeAudioState.taskPool.nodes[1].control, "stop")
+            m.assertEqual(m.playbackTasks[0].control, "stop")
+            m.assertEqual(m.playbackTasks[1].control, "stop")
             m.assertEqual(m.node.themeAudioState.lookup.active.request.requestId, 2)
         end function
 
@@ -382,10 +442,7 @@ namespace tests
             'bs:disable-next-line 1140
             playTheme(m.request())
             m.completeLookup()
-            m.node.themeAudioState.taskPool.nodes[1].response = m.response(2)
-
-            'bs:disable-next-line 1140
-            onAlternatePlaybackInfoResponse()
+            m.top.findNode("ThemeAudioPlaybackInfoTask1").response = m.response(2)
 
             m.assertEqual(m.node.audio.control, "play")
             m.assertTrue(m.node.themeAudioState.isActive)
@@ -393,9 +450,9 @@ namespace tests
             m.assertInvalid(m.node.themeAudioState.lifecycle.pending)
         end function
 
-        @describe("accepted authentication failures")
+        @describe("theme response handling during session expiry")
 
-        @it("stops both theme stages before reporting lookup expiry")
+        @it("does not resolve a stream after a rejected lookup")
         function _()
             'bs:disable-next-line 1140
             playTheme(m.request())
@@ -403,9 +460,7 @@ namespace tests
             'bs:disable-next-line 1140
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false, authExpired: true })
 
-            m.assertEqual(m.top.authenticationRequired.request.token, "fresh")
-            m.assertTrue(m.top.authenticationRequired.response.authExpired)
-            m.assertInvalid(m.node.themeAudioState.request)
+            m.assertNotInvalid(m.node.themeAudioState.request)
             m.assertInvalid(m.node.themeAudioState.lookup.active)
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
             m.assertEqual(m.node.audio.control, "stop")
@@ -422,7 +477,7 @@ namespace tests
             'bs:disable-next-line 1140
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false, authExpired: true })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.themeAudioState.request)
         end function
 
         @it("ignores superseded lookup authentication failure")
@@ -435,7 +490,8 @@ namespace tests
             'bs:disable-next-line 1140
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false, authExpired: true })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.themeAudioState.lifecycle.active)
+            m.assertNotInvalid(m.node.themeAudioState.lookup.pending)
         end function
 
         @it("ignores duplicate lookup authentication failure")
@@ -444,15 +500,14 @@ namespace tests
             playTheme(m.request())
             'bs:disable-next-line 1140
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false, authExpired: true })
-            m.top.authenticationRequired = invalid
 
             'bs:disable-next-line 1140
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false, authExpired: true })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.themeAudioState.lifecycle.active)
         end function
 
-        @it("does not expire the session for ordinary lookup failure")
+        @it("does not resolve playback after an ordinary lookup failure")
         function _()
             'bs:disable-next-line 1140
             playTheme(m.request())
@@ -460,10 +515,10 @@ namespace tests
             'bs:disable-next-line 1140
             handleThemeSongsResponse({ requestId: 1, action: "themeSongs", ok: false, status: 403, failureKind: "accessDenied" })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.themeAudioState.lifecycle.active)
         end function
 
-        @it("stops both theme stages before reporting stream expiry")
+        @it("does not play a rejected stream while waiting for session teardown")
         function _()
             'bs:disable-next-line 1140
             playTheme(m.request())
@@ -472,9 +527,7 @@ namespace tests
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false, authExpired: true })
 
-            m.assertEqual(m.top.authenticationRequired.request.token, "fresh")
-            m.assertTrue(m.top.authenticationRequired.response.authExpired)
-            m.assertInvalid(m.node.themeAudioState.request)
+            m.assertNotInvalid(m.node.themeAudioState.request)
             m.assertInvalid(m.node.themeAudioState.lookup.active)
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
             m.assertEqual(m.node.audio.control, "stop")
@@ -492,7 +545,7 @@ namespace tests
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false, authExpired: true })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.themeAudioState.request)
         end function
 
         @it("ignores superseded stream authentication failure")
@@ -506,7 +559,7 @@ namespace tests
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false, authExpired: true })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertNotInvalid(m.node.themeAudioState.lookup.active)
         end function
 
         @it("ignores duplicate stream authentication failure")
@@ -516,15 +569,14 @@ namespace tests
             m.completeLookup()
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false, authExpired: true })
-            m.top.authenticationRequired = invalid
 
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false, authExpired: true })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.audio.content)
         end function
 
-        @it("does not expire the session for ordinary stream failure")
+        @it("does not start audio after an ordinary stream failure")
         function _()
             'bs:disable-next-line 1140
             playTheme(m.request())
@@ -533,9 +585,18 @@ namespace tests
             'bs:disable-next-line 1140
             handlePlaybackInfoResponse({ requestId: 1, action: "themeAudioPlaybackInfo", ok: false, status: 403, failureKind: "accessDenied" })
 
-            m.assertInvalid(m.top.authenticationRequired)
+            m.assertInvalid(m.node.audio.content)
         end function
 
     end class
+
+    sub OnReplacementThemeResponse(event as object)
+        response = event.getData()
+        if response.requestId <> 2 then return
+        suite = GetGlobalAA().replacementThemeSuite
+        suite.assertEqual(response.requestId, 2)
+        suite.assertEqual(event.getRoSGNode().request.itemId, "replacement-series")
+        suite.done()
+    end sub
 
 end namespace

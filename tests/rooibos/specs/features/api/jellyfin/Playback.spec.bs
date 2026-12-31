@@ -1,0 +1,51 @@
+import "pkg:/source/api/Playback.bs"
+
+namespace tests
+
+    @suite("Jellyfin Playback endpoints")
+    class JellyfinPlaybackTests extends rooibos.BaseTestSuite
+
+        @describe("Playback requests")
+
+        @it("sends a queued stop with the original credentials after an account switch")
+        function _()
+            m.stubCall(AuthSession.Current, { server: "https://new", token: "new" })
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+                return { url: requestUrl, authorization: headers.Authorization, displayRequest: displayRequest, body: body }
+            end function)
+
+            result = JellyfinApi.Playback.Report({ status: "stop", server: "https://old/base/", token: "old" }, "{}")
+
+            m.assertEqual(result.url, "https://old/base/Sessions/Playing/Stopped")
+            m.assertEqual(result.authorization, JellyfinAuth.BuildAuthorizationHeader("old"))
+            m.assertFalse(result.displayRequest)
+            m.assertEqual(result.body, "{}")
+        end function
+
+        @it("attributes a rejected report to its captured token")
+        function _()
+            m.stubCall(HttpClient.Request, { ok: false, authExpired: true })
+            m.expectCalled(AuthToken.PublishRejection("old"), "fingerprint")
+
+            result = JellyfinApi.Playback.Report({ status: "update", server: "https://old", token: "old" }, "{}")
+
+            m.assertTrue(result.authRejectionPublished)
+        end function
+
+        @it("closes the original live stream with an encoded ID and bounded timeout")
+        function _()
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+                return { url: requestUrl, method: method, authorization: headers.Authorization, timeoutMs: timeoutMs }
+            end function)
+
+            result = JellyfinApi.Playback.CloseLiveStream({ server: "https://old", token: "old" }, "a/b")
+
+            m.assertEqual(LCase(result.url), "https://old/livestreams/close?livestreamid=a%2fb")
+            m.assertEqual(result.method, "POST")
+            m.assertEqual(result.authorization, JellyfinAuth.BuildAuthorizationHeader("old"))
+            m.assertEqual(result.timeoutMs, 5000)
+        end function
+
+    end class
+
+end namespace

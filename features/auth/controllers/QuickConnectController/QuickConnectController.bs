@@ -1,6 +1,7 @@
 import "pkg:/source/api/QuickConnect.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 import "pkg:/source/ui/TimerControl.bs"
 
 '-------------------------------------------------------------------------------
@@ -14,10 +15,9 @@ sub init()
         server: ""
         secret: ""
         code: ""
-        nextTaskIndex: 0
-        taskBusy: [false, false]
         pendingRequest: invalid
     }
+    m.quickConnectTaskPool = new TaskPool("QuickConnectTask", "onTaskResponse", "onTaskStateChanged")
     initHandlers()
 end sub
 
@@ -25,7 +25,6 @@ end sub
 ' initReferences
 '-------------------------------------------------------------------------------
 sub initReferences()
-    m.tasks = [m.top.findNode("taskA"), m.top.findNode("taskB")]
     m.pollTimer = m.top.findNode("pollTimer")
     m.dispatchTimer = m.top.findNode("dispatchTimer")
 end sub
@@ -34,8 +33,6 @@ end sub
 ' initHandlers
 '-------------------------------------------------------------------------------
 sub initHandlers()
-    m.tasks[0].observeField("response", "onTaskResponse")
-    m.tasks[1].observeField("response", "onTaskResponse")
     m.pollTimer.observeField("fire", "onPollTimerFired")
     m.dispatchTimer.observeField("fire", "dispatchPendingRequest")
 end sub
@@ -79,26 +76,8 @@ end sub
 '-------------------------------------------------------------------------------
 sub dispatchRequest(request as object)
     state = m.attempt
-    taskIndex = -1
-    for offset = 0 to 1
-        candidate = (state.nextTaskIndex + offset) mod 2
-        if state.taskBusy[candidate] <> true then
-            taskIndex = candidate
-            exit for
-        end if
-    end for
-
-    if taskIndex < 0 then
-        ' Keep only the newest intent while both bounded Task nodes finish.
-        state.pendingRequest = request
-        return
-    end if
-
-    state.taskBusy[taskIndex] = true
-    state.nextTaskIndex = 1 - taskIndex
-    task = m.tasks[taskIndex]
-    task.request = request
-    task.control = TaskControl.Command.Run
+    state.pendingRequest = invalid
+    if not m.quickConnectTaskPool.Run(request) then state.pendingRequest = request
 end sub
 
 '-------------------------------------------------------------------------------
@@ -107,20 +86,14 @@ end sub
 sub onTaskResponse(event as object)
     response = event.getData()
     if response <> invalid then handleResponse(response)
-    releaseTask(event.getRoSGNode())
-    if m.attempt.pendingRequest <> invalid then m.dispatchTimer.control = TimerControl.Command.Start
 end sub
 
 '-------------------------------------------------------------------------------
-' releaseTask
+' onTaskStateChanged
 '-------------------------------------------------------------------------------
-sub releaseTask(task as object)
-    for i = 0 to m.tasks.Count() - 1
-        if m.tasks[i].isSameNode(task) then
-            m.attempt.taskBusy[i] = false
-            return
-        end if
-    end for
+sub onTaskStateChanged(event as object)
+    if event.getData() = TaskControl.State.Running then return
+    if m.attempt.pendingRequest <> invalid then m.dispatchTimer.control = TimerControl.Command.Start
 end sub
 
 '-------------------------------------------------------------------------------
@@ -135,7 +108,6 @@ sub dispatchPendingRequest()
         return
     end if
 
-    state.pendingRequest = invalid
     m.dispatchTimer.control = TimerControl.Command.Stop
     dispatchRequest(request)
 end sub

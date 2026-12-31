@@ -19,26 +19,22 @@ import "pkg:/source/DeepLink.bs"
 import "pkg:/source/task-lifecycle/LatestRequestLifecycle.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/playback/PlaybackProgress.bs"
-import "pkg:/source/task-lifecycle/TaskControl.bs"
+import "pkg:/source/task-lifecycle/TaskPool.bs"
 
 '-------------------------------------------------------------------------------
 ' init
 '-------------------------------------------------------------------------------
 sub init()
-    resolverTask = m.top.findNode("resolverTask")
-    resolverTaskAlternate = m.top.findNode("resolverTaskAlternate")
-    resolverTask.observeField("response", "onResolverResponse")
-    resolverTaskAlternate.observeField("response", "onAlternateResolverResponse")
     m.deepLinkState = {
         session: invalid
         deferredInput: invalid
         lifecycle: LatestRequestLifecycle.Create()
-        taskPool: { nodes: [resolverTask, resolverTaskAlternate], nextIndex: 0 }
         nextDestinationId: 0
         awaitingDestinationId: -1
         coldLaunchPending: false
     }
     LatestRequestLifecycle.Activate(m.deepLinkState.lifecycle)
+    m.resolverTaskPool = new TaskPool("DeepLinkResolverTask", "onResolverResponse")
 end sub
 
 '-------------------------------------------------------------------------------
@@ -102,10 +98,10 @@ sub queueDeferredInput()
     input = m.deepLinkState.deferredInput
     m.deepLinkState.deferredInput = invalid
     request = {
+        sessionGeneration: m.deepLinkState.session.sessionGeneration
         server: m.deepLinkState.session.server
         token: m.deepLinkState.session.token
         userId: m.deepLinkState.session.userId
-        accountKey: m.deepLinkState.session.accountKey
         contentId: input.contentId
         mediaType: input.mediaType
     }
@@ -119,25 +115,16 @@ end sub
 sub startPendingDeepLinkResolution()
     entry = LatestRequestLifecycle.TakeNext(m.deepLinkState.lifecycle)
     if entry = invalid then return
-    pool = m.deepLinkState.taskPool
-    task = pool.nodes[pool.nextIndex]
-    pool.nextIndex = (pool.nextIndex + 1) mod pool.nodes.Count()
-    task.request = entry.request
-    task.control = TaskControl.Command.Run
+    if not m.resolverTaskPool.Run(entry.request) then
+        handleResolverResponse({ ok: false, requestId: entry.request.requestId, action: "deepLinkResolve" })
+    end if
 end sub
 
 '-------------------------------------------------------------------------------
 ' onResolverResponse
 '-------------------------------------------------------------------------------
-sub onResolverResponse()
-    handleResolverResponse(m.deepLinkState.taskPool.nodes[0].response)
-end sub
-
-'-------------------------------------------------------------------------------
-' onAlternateResolverResponse
-'-------------------------------------------------------------------------------
-sub onAlternateResolverResponse()
-    handleResolverResponse(m.deepLinkState.taskPool.nodes[1].response)
+sub onResolverResponse(event as object)
+    handleResolverResponse(event.getData())
 end sub
 
 '-------------------------------------------------------------------------------
@@ -146,19 +133,18 @@ end sub
 sub handleResolverResponse(response as dynamic)
     completion = LatestRequestLifecycle.Complete(m.deepLinkState.lifecycle, response, "deepLinkResolve")
     if completion.matched <> true then return
+    if response.authExpired = true then
+        ' The response can arrive before session teardown. Keep the newest launch for sign-in.
+        m.deepLinkState.deferredInput = completion.context
+        pauseForAuthentication()
+        return
+    end if
     if completion.isCurrent <> true then
         startPendingDeepLinkResolution()
         return
     end if
 
-    if response.authExpired = true then
-        m.deepLinkState.deferredInput = completion.context
-        m.deepLinkState.session = invalid
-        m.top.authenticationRequired = {
-            message: RequestFailure.GetDisplayMessage(response, "Your session has expired. Please sign in again.")
-            accountKey: Strings.ToString(response.accountKey)
-        }
-    else if response.ok = true and response.payload <> invalid then
+    if response.ok = true and response.payload <> invalid then
         publishDestination(response.payload, completion.context.isColdLaunch)
     else
         requestHomeFallback((response.failureKind <> invalid ? "Unable to open the requested content. " : "") + RequestFailure.GetDisplayMessage(response, "Unable to open the requested content."), completion.context.isColdLaunch)
@@ -237,9 +223,7 @@ end sub
 ' stopResolverTasks
 '-------------------------------------------------------------------------------
 sub stopResolverTasks()
-    for each task in m.deepLinkState.taskPool.nodes
-        task.control = TaskControl.Command.Stop
-    end for
+    m.resolverTaskPool.Stop()
 end sub
 
 '-------------------------------------------------------------------------------

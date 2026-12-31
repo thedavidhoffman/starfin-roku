@@ -8,12 +8,13 @@ namespace tests
             m.originalCountMode = m.global.showUnwatchedEpisodeCount
             m.global.showUnwatchedEpisodeCount = "off"
             first = CreateObject("roSGNode", "Node")
-            first.addFields({ request: {}, response: {}, control: "stop" })
+            first.addFields({ request: {}, response: {}, control: "stop", state: "init" })
             second = CreateObject("roSGNode", "Node")
-            second.addFields({ request: {}, response: {}, control: "stop" })
-            m.node.refresh.tasks = [first, second]
+            second.addFields({ request: {}, response: {}, control: "stop", state: "init" })
+            m.countTasks = [first, second]
             m.node.refresh.lifecycle = LatestRequestLifecycle.Create()
-            m.node.refresh.nextIndex = 0
+            m.node.countTaskPool.nodes = m.countTasks
+            m.node.countTaskPool.nextIndex = 0
             m.node.refresh.countEnabled = false
             m.top.request = invalid
             m.top.response = invalid
@@ -26,35 +27,51 @@ namespace tests
 
         @describe("request lifecycle")
 
+        @it("allows a later refresh after both count tasks were busy")
+        function _()
+            m.countTasks[0].state = "run"
+            m.countTasks[1].state = "run"
+            request = { server: "server", token: "token", userId: "user", items: [{ Id: "series", Type: "Series" }], refreshWhenCountHidden: true }
+            m.top.request = request
+            m.assertInvalid(m.node.refresh.lifecycle.active)
+            m.assertInvalid(m.top.response)
+
+            m.countTasks[1].state = "done"
+            m.top.request = request
+
+            m.assertEqual(m.countTasks[1].request.itemIds, ["series"])
+            m.assertEqual(m.countTasks[1].control, "run")
+        end function
+
         @it("does no work while disabled")
         function _()
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
 
             m.assertInvalid(m.node.refresh.lifecycle.active)
-            m.assertEqual(m.node.refresh.tasks[0].control, "stop")
+            m.assertEqual(m.countTasks[0].control, "stop")
         end function
 
         @it("refreshes functional watched state while count badges are disabled")
         function _()
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "series", Type: "Series" }, { Id: "season", Type: "Season" }], refreshWhenCountHidden: true }
 
-            m.assertEqual(m.node.refresh.tasks[0].control, "run")
-            m.assertEqual(m.node.refresh.tasks[0].request.itemIds, ["series", "season"])
+            m.assertEqual(m.countTasks[0].control, "run")
+            m.assertEqual(m.countTasks[0].request.itemIds, ["series", "season"])
         end function
 
         @it("keeps functional refreshes available when count badges are turned off")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "series", Type: "Series" }], refreshWhenCountHidden: true }
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
 
             m.global.showUnwatchedEpisodeCount = "off"
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [{ Id: "series" }] })
 
             m.assertInvalid(m.top.response)
-            m.assertEqual(m.node.refresh.tasks[1].control, "run")
-            latestId = m.node.refresh.tasks[1].request.requestId
+            m.assertEqual(m.countTasks[1].control, "run")
+            latestId = m.countTasks[1].request.requestId
             payload = [{ Id: "series", Type: "Series", UserData: { UnplayedItemCount: 0, Played: true } }]
             'bs:disable-next-line 1140
             handleResponse({ requestId: latestId, ok: true, payload: payload })
@@ -65,7 +82,7 @@ namespace tests
         function _()
             request = { server: "server", token: "token", userId: "user", items: [{ Id: "series", Type: "Series" }], refreshWhenCountHidden: true }
             m.top.request = request
-            oldId = m.node.refresh.tasks[0].request.requestId
+            oldId = m.countTasks[0].request.requestId
             m.top.callFunc("cancel")
             m.top.request = request
             latestId = m.node.refresh.lifecycle.latestRequestId
@@ -85,31 +102,31 @@ namespace tests
 
             m.global.showUnwatchedEpisodeCount = "subtle"
 
-            m.assertEqual(m.node.refresh.tasks[0].request.itemIds, ["a", "b"])
-            m.assertEqual(m.node.refresh.tasks[0].request.userId, "user")
-            m.assertEqual(m.node.refresh.tasks[0].control, "run")
+            m.assertEqual(m.countTasks[0].request.itemIds, ["a", "b"])
+            m.assertEqual(m.countTasks[0].request.userId, "user")
+            m.assertEqual(m.countTasks[0].control, "run")
         end function
 
         @it("discards stale results and starts the latest request on the other task")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "b", Type: "Series" }] }
 
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [{ Id: "a" }] })
 
             m.assertInvalid(m.top.response)
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["b"])
-            m.assertEqual(m.node.refresh.tasks[1].control, "run")
+            m.assertEqual(m.countTasks[1].request.itemIds, ["b"])
+            m.assertEqual(m.countTasks[1].control, "run")
         end function
 
         @it("publishes the current successful result")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
-            id = m.node.refresh.tasks[0].request.requestId
+            id = m.countTasks[0].request.requestId
             payload = [{ Id: "a", Type: "Series", UserData: { UnplayedItemCount: 2 } }]
 
             'bs:disable-next-line 1140
@@ -122,7 +139,7 @@ namespace tests
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
-            id = m.node.refresh.tasks[0].request.requestId
+            id = m.countTasks[0].request.requestId
 
             'bs:disable-next-line 1140
             handleResponse({ requestId: id, ok: false, payload: [] })
@@ -135,7 +152,7 @@ namespace tests
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
-            id = m.node.refresh.tasks[0].request.requestId
+            id = m.countTasks[0].request.requestId
 
             m.top.callFunc("cancel")
             'bs:disable-next-line 1140
@@ -143,7 +160,7 @@ namespace tests
 
             m.assertInvalid(m.top.response)
             m.assertInvalid(m.top.request)
-            m.assertEqual(m.node.refresh.tasks[0].control, "stop")
+            m.assertEqual(m.countTasks[0].control, "stop")
         end function
 
         @it("repeated requests for the same item cannot commit an older generation")
@@ -151,14 +168,14 @@ namespace tests
             m.global.showUnwatchedEpisodeCount = "subtle"
             request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
             m.top.request = request
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             m.top.request = request
 
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [{ Id: "a", Type: "Series", UserData: { UnplayedItemCount: 200 } }] })
 
             m.assertInvalid(m.top.response)
-            m.assertTrue(m.node.refresh.tasks[1].request.requestId > firstId)
+            m.assertTrue(m.countTasks[1].request.requestId > firstId)
         end function
 
         @describe("destination and preference transitions")
@@ -167,7 +184,7 @@ namespace tests
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
 
             m.top.request = { server: "server", token: "token", userId: "user", items: [] }
             'bs:disable-next-line 1140
@@ -175,14 +192,14 @@ namespace tests
 
             m.assertInvalid(m.top.response)
             m.assertInvalid(m.node.refresh.lifecycle.active)
-            m.assertEqual(m.node.refresh.tasks[1].control, "stop")
+            m.assertEqual(m.countTasks[1].control, "stop")
         end function
 
         @it("disabling the setting rejects in-flight results")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = { server: "server", token: "token", userId: "user", items: [{ Id: "a", Type: "Series" }] }
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
 
             m.global.showUnwatchedEpisodeCount = "off"
             'bs:disable-next-line 1140
@@ -190,7 +207,7 @@ namespace tests
 
             m.assertInvalid(m.top.response)
             m.assertInvalid(m.node.refresh.lifecycle.active)
-            m.assertEqual(m.node.refresh.tasks[0].control, "stop")
+            m.assertEqual(m.countTasks[0].control, "stop")
         end function
 
         @it("refreshes aggregate counts with high contrast enabled")
@@ -199,15 +216,15 @@ namespace tests
 
             m.global.showUnwatchedEpisodeCount = "high-contrast"
 
-            m.assertEqual(m.node.refresh.tasks[0].request.itemIds, ["a"])
-            m.assertEqual(m.node.refresh.tasks[0].control, "run")
+            m.assertEqual(m.countTasks[0].request.itemIds, ["a"])
+            m.assertEqual(m.countTasks[0].control, "run")
         end function
 
         @it("switching to high contrast preserves an in-flight refresh")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            id = m.node.refresh.tasks[0].request.requestId
+            id = m.countTasks[0].request.requestId
 
             m.global.showUnwatchedEpisodeCount = "high-contrast"
             'bs:disable-next-line 1140
@@ -215,14 +232,14 @@ namespace tests
 
             m.assertEqual(m.top.response.payload, [{ Id: "a" }])
             m.assertInvalid(m.node.refresh.lifecycle.pending)
-            m.assertEqual(m.node.refresh.tasks[1].control, "stop")
+            m.assertEqual(m.countTasks[1].control, "stop")
         end function
 
         @it("switching to subtle after completion does not start another refresh")
         function _()
             m.global.showUnwatchedEpisodeCount = "high-contrast"
             m.top.request = m.targetedRequest(["a"])
-            id = m.node.refresh.tasks[0].request.requestId
+            id = m.countTasks[0].request.requestId
             'bs:disable-next-line 1140
             handleResponse({ requestId: id, ok: true, payload: [] })
 
@@ -231,14 +248,14 @@ namespace tests
             m.assertEqual(m.node.refresh.lifecycle.latestRequestId, id)
             m.assertInvalid(m.node.refresh.lifecycle.active)
             m.assertInvalid(m.node.refresh.lifecycle.pending)
-            m.assertEqual(m.node.refresh.tasks[1].control, "stop")
+            m.assertEqual(m.countTasks[1].control, "stop")
         end function
 
         @it("a style change preserves queued targeted work")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            activeId = m.node.refresh.tasks[0].request.requestId
+            activeId = m.countTasks[0].request.requestId
             m.top.request = m.targetedRequest(["b"])
             pendingId = m.node.refresh.lifecycle.pending.request.requestId
 
@@ -248,9 +265,9 @@ namespace tests
             'bs:disable-next-line 1140
             handleResponse({ requestId: activeId, ok: true, payload: [] })
 
-            m.assertEqual(m.node.refresh.tasks[1].request.requestId, pendingId)
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["a", "b"])
-            m.assertFalse(m.node.refresh.tasks[1].request.isFull)
+            m.assertEqual(m.countTasks[1].request.requestId, pendingId)
+            m.assertEqual(m.countTasks[1].request.itemIds, ["a", "b"])
+            m.assertFalse(m.countTasks[1].request.isFull)
         end function
 
         @describe("targeted aggregate requests")
@@ -261,14 +278,14 @@ namespace tests
 
             m.top.request = m.targetedRequest(["b", "b", "episode", "unknown"])
 
-            m.assertEqual(m.node.refresh.tasks[0].request.itemIds, ["b"])
+            m.assertEqual(m.countTasks[0].request.itemIds, ["b"])
         end function
 
         @it("carries active and pending targeted IDs into the latest request")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             m.top.request = m.targetedRequest(["b"])
             m.top.request = m.targetedRequest(["c"])
 
@@ -276,14 +293,14 @@ namespace tests
             handleResponse({ requestId: firstId, ok: true, payload: [] })
 
             m.assertInvalid(m.top.response)
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["a", "b", "c"])
+            m.assertEqual(m.countTasks[1].request.itemIds, ["a", "b", "c"])
         end function
 
         @it("a full refresh covers outstanding targeted requests")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             request = m.targetedRequest(["b"])
             request.Delete("itemIds")
             m.top.request = request
@@ -291,8 +308,8 @@ namespace tests
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [] })
 
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["a", "b", "c"])
-            m.assertTrue(m.node.refresh.tasks[1].request.isFull)
+            m.assertEqual(m.countTasks[1].request.itemIds, ["a", "b", "c"])
+            m.assertTrue(m.countTasks[1].request.isFull)
         end function
 
         @it("a targeted request retains an outstanding full refresh")
@@ -301,13 +318,13 @@ namespace tests
             request = m.targetedRequest(["a"])
             request.Delete("itemIds")
             m.top.request = request
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             m.top.request = m.targetedRequest(["b"])
 
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [] })
 
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["a", "b", "c"])
+            m.assertEqual(m.countTasks[1].request.itemIds, ["a", "b", "c"])
         end function
 
         @it("enabling after a targeted request uses the complete snapshot")
@@ -316,31 +333,48 @@ namespace tests
 
             m.global.showUnwatchedEpisodeCount = "subtle"
 
-            m.assertEqual(m.node.refresh.tasks[0].request.itemIds, ["a", "b", "c"])
+            m.assertEqual(m.countTasks[0].request.itemIds, ["a", "b", "c"])
+        end function
+
+        @it("keeps refreshes separate after the same account signs in again")
+        function _()
+            m.global.showUnwatchedEpisodeCount = "subtle"
+            m.top.request = m.targetedRequest(["a"])
+            firstId = m.countTasks[0].request.requestId
+            request = m.targetedRequest(["b"])
+            request.sessionGeneration = 8
+            m.top.request = request
+
+            'bs:disable-next-line 1140
+            handleResponse({ requestId: firstId, ok: true, payload: [] })
+
+            m.assertEqual(m.countTasks[1].request.sessionGeneration, 8)
+            m.assertEqual(m.countTasks[1].request.itemIds, ["b"])
         end function
 
         @it("does not carry targeted IDs across account changes")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             request = m.targetedRequest(["b"])
             request.userId = "other-user"
+            request.sessionGeneration = 8
             m.top.request = request
 
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [] })
 
             m.assertInvalid(m.top.response)
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["b"])
-            m.assertEqual(m.node.refresh.tasks[1].request.userId, "other-user")
+            m.assertEqual(m.countTasks[1].request.itemIds, ["b"])
+            m.assertEqual(m.countTasks[1].request.userId, "other-user")
         end function
 
         @it("reenabling after an active targeted refresh starts a full snapshot")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            oldId = m.node.refresh.tasks[0].request.requestId
+            oldId = m.countTasks[0].request.requestId
 
             m.global.showUnwatchedEpisodeCount = "off"
             m.global.showUnwatchedEpisodeCount = "subtle"
@@ -348,15 +382,15 @@ namespace tests
             handleResponse({ requestId: oldId, ok: true, payload: [] })
 
             m.assertInvalid(m.top.response)
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["a", "b", "c"])
-            m.assertTrue(m.node.refresh.tasks[1].request.requestId > oldId)
+            m.assertEqual(m.countTasks[1].request.itemIds, ["a", "b", "c"])
+            m.assertTrue(m.countTasks[1].request.requestId > oldId)
         end function
 
         @it("drops outstanding IDs no longer present in the current snapshot")
         function _()
             m.global.showUnwatchedEpisodeCount = "subtle"
             m.top.request = m.targetedRequest(["a"])
-            firstId = m.node.refresh.tasks[0].request.requestId
+            firstId = m.countTasks[0].request.requestId
             request = m.targetedRequest(["b"])
             request.items = [{ Id: "b", Type: "Season" }]
             m.top.request = request
@@ -364,7 +398,7 @@ namespace tests
             'bs:disable-next-line 1140
             handleResponse({ requestId: firstId, ok: true, payload: [] })
 
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["b"])
+            m.assertEqual(m.countTasks[1].request.itemIds, ["b"])
             m.assertInvalid(m.top.response)
         end function
 
@@ -377,7 +411,7 @@ namespace tests
             m.top.callFunc("cancel")
             m.top.request = m.targetedRequest(["c"])
 
-            m.assertEqual(m.node.refresh.tasks[1].request.itemIds, ["c"])
+            m.assertEqual(m.countTasks[1].request.itemIds, ["c"])
             m.assertInvalid(m.node.refresh.lifecycle.pending)
         end function
 
@@ -391,7 +425,7 @@ namespace tests
             m.top.request = request
 
             m.assertInvalid(m.node.refresh.lifecycle.active)
-            m.assertEqual(m.node.refresh.tasks[0].control, "stop")
+            m.assertEqual(m.countTasks[0].control, "stop")
         end function
 
         @it("enabling after a snapshot-only update refreshes current items")
@@ -403,11 +437,11 @@ namespace tests
 
             m.global.showUnwatchedEpisodeCount = "subtle"
 
-            m.assertEqual(m.node.refresh.tasks[0].request.itemIds, ["c"])
+            m.assertEqual(m.countTasks[0].request.itemIds, ["c"])
         end function
 
         private function targetedRequest(ids as object) as object
-            return { server: "server", token: "token", userId: "user", itemIds: ids, items: [{ Id: "a", Type: "Series" }, { Id: "b", Type: "Season" }, { Id: "c", Type: "Series" }, { Id: "episode", Type: "Episode" }] }
+            return { sessionGeneration: 7, server: "server", token: "token", userId: "user", itemIds: ids, items: [{ Id: "a", Type: "Series" }, { Id: "b", Type: "Season" }, { Id: "c", Type: "Series" }, { Id: "episode", Type: "Episode" }] }
         end function
 
     end class

@@ -25,7 +25,10 @@ namespace tests
             m.node.pageState.allEpisodes = false
             m.node.pageState.focusArea = "episodes"
             m.node.pageState.detailsLoad = LatestRequestLifecycle.Create()
-            m.node.pageState.detailsTaskPool.nextIndex = 0
+            m.firstDetailsTask = { state: "init", request: invalid, control: "" }
+            m.secondDetailsTask = { state: "init", request: invalid, control: "" }
+            m.node.detailsTaskPool.nodes = [m.firstDetailsTask, m.secondDetailsTask]
+            m.node.detailsTaskPool.nextIndex = 0
             m.top.selectedEpisodeDetails = invalid
             m.top.seasonWatchedStateChanged = invalid
             m.top.closeRequested = false
@@ -165,13 +168,13 @@ namespace tests
             renderEpisodes(m.node.pageState.episodes)
             'bs:disable-next-line 1140
             focusInitialEpisode("episode-2")
-            request = m.node.tvSeasonTask.request
+            request = m.firstDetailsTask.request
 
             m.top.settings = { "tv-ep-list-scroll": "horizontal", "show-season-summary-card": "on" }
 
             m.assertEqual(m.node.episodesList.jumpToRowItem, [0, 2])
             m.assertTrue(m.node.episodesList.isInFocusChain())
-            m.assertEqual(m.node.tvSeasonTask.request, request)
+            m.assertEqual(m.firstDetailsTask.request, request)
         end function
 
         @it("preserves episode identity when hiding the vertical summary")
@@ -350,14 +353,9 @@ namespace tests
             m.assertNotInvalid(m.top.findNode("rightChevron"))
         end function
 
-        @it("declares the tvSeasonTask node")
+        @it("creates the first TVSeasonTask node")
         function _()
-            m.assertNotInvalid(m.top.findNode("tvSeasonTask"))
-        end function
-
-        @it("declares the alternate tvSeasonTask node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("tvSeasonTaskAlternate"))
+            m.assertNotInvalid(m.top.findNode("TVSeasonTask1"))
         end function
 
         @describe("season rendering and navigation")
@@ -442,11 +440,14 @@ namespace tests
 
         @it("builds an adjacent season load request")
         function _()
+            m.node.pageState.request.sessionGeneration = 7
             season = m.createSeason("season-2", "Season 2")
             m.node.pageState.seasons = [m.node.pageState.season, season]
 
             'bs:disable-next-line 1140
             request = buildSeasonLoadRequest(season)
+
+            m.assertEqual(request.sessionGeneration, 7)
 
             m.assertEqual(request.seasonId, "season-2")
             m.assertTrue(request.keepSeasonNavFocus)
@@ -629,8 +630,7 @@ namespace tests
             task.addField("response", "assocarray", false)
             task.response = response
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(task)
+            m.top.findNode("TVSeasonTask1").response = task.response
 
             m.assertFalse(m.top.ready)
             m.assertEqual(m.top.loadFailed, "The requested episode is unavailable in this season.")
@@ -658,8 +658,7 @@ namespace tests
             Spinner.Show()
             logCount = m.collector.callFunc("getSnapshot").Count()
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(task)
+            m.top.findNode("TVSeasonTask1").response = task.response
 
             m.assertEqual(m.top.getScene().findNode("loadingSpinner").control, "stop")
             m.assertEqual(getGlobalAa().seasonFailureMessage, "Season unavailable.")
@@ -771,6 +770,19 @@ namespace tests
 
         @describe("focus and lifecycle")
 
+        @it("reports a season failure when both tasks are busy")
+        function _()
+            m.stubCall(AppMessage.Show, invalid)
+            m.firstDetailsTask.state = "run"
+            m.secondDetailsTask.state = "run"
+
+            m.top.loadRequest = m.createRequest()
+
+            m.assertInvalid(m.node.pageState.detailsLoad.active)
+            m.assertEqual(m.top.loadFailed, "Unable to load tv season.")
+            m.assertEqual(m.top.getScene().findNode("loadingSpinner").control, "stop")
+        end function
+
         @it("coalesces rapid season loads and starts the newest request after a stale response")
         function _()
             firstRequest = m.createRequest()
@@ -780,22 +792,21 @@ namespace tests
             thirdRequest.seasonId = "season-3"
 
             LatestRequestLifecycle.Queue(m.node.pageState.detailsLoad, firstRequest)
-            LatestRequestLifecycle.TakeNext(m.node.pageState.detailsLoad)
+            'bs:disable-next-line 1140
+            startPendingTVSeasonLoad()
             LatestRequestLifecycle.Queue(m.node.pageState.detailsLoad, secondRequest)
             LatestRequestLifecycle.Queue(m.node.pageState.detailsLoad, thirdRequest)
-            m.node.pageState.detailsTaskPool.nextIndex = 1
             completedTask = {
                 response: { ok: true, action: "tvSeasonComplete", seasonId: "season-1", requestId: 1 }
             }
             Spinner.Show()
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(completedTask)
+            m.top.findNode("TVSeasonTask1").response = completedTask.response
 
             m.assertEqual(m.node.pageState.detailsLoad.active.request.seasonId, "season-3")
             m.assertInvalid(m.node.pageState.detailsLoad.pending)
-            m.assertEqual(m.node.tvSeasonTaskAlternate.request.seasonId, "season-3")
-            m.assertEqual(m.node.tvSeasonTaskAlternate.control, "run")
+            m.assertEqual(m.secondDetailsTask.request.seasonId, "season-3")
+            m.assertEqual(m.secondDetailsTask.control, "run")
             m.assertEqual(m.top.getScene().findNode("loadingSpinner").control, "start")
         end function
 
@@ -816,8 +827,7 @@ namespace tests
             }
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, "season-1")
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(seriesTask)
+            m.top.findNode("TVSeasonTask1").response = seriesTask.response
 
             m.assertEqual(m.top.findNode("seasonLabel").text, "Season 1")
             m.assertFalse(m.node.pageState.request.seriesMetadataPending)
@@ -841,8 +851,7 @@ namespace tests
             }
             AsyncLifecycle.Begin(m.node.pageState.lifecycle, "season-1")
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(seasonsTask)
+            m.top.findNode("TVSeasonTask1").response = seasonsTask.response
 
             m.assertEqual(m.node.pageState.seasons.Count(), 2)
             m.assertEqual(m.node.pageState.nextSeason.Id, "season-2")
@@ -858,8 +867,7 @@ namespace tests
             }
             logCount = m.collector.callFunc("getSnapshot").Count()
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(unknownTask)
+            m.top.findNode("TVSeasonTask1").response = unknownTask.response
 
             m.assertNotInvalid(m.node.pageState.detailsLoad.active)
             m.assertFalse(m.top.ready)
@@ -884,8 +892,7 @@ namespace tests
             Spinner.Show()
             logCount = m.collector.callFunc("getSnapshot").Count()
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(completedTask)
+            m.top.findNode("TVSeasonTask1").response = completedTask.response
 
             m.assertEqual(m.node.pageState.episodes.Count(), 1)
             m.assertEqual(m.node.pageState.episodes[0].Id, "episode-2")
@@ -906,8 +913,7 @@ namespace tests
                 response: { ok: true, action: "tvSeasonComplete", seasonId: "season-1", requestId: 1 }
             }
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(completedTask)
+            m.top.findNode("TVSeasonTask1").response = completedTask.response
 
             m.assertInvalid(m.node.pageState.detailsLoad.active)
         end function
@@ -924,8 +930,7 @@ namespace tests
                 response: { ok: true, action: "tvSeason", seasonId: "season-9", requestId: 99, payload: {} }
             }
 
-            'bs:disable-next-line 1140
-            handleTVSeasonResponse(unrelatedTask)
+            m.top.findNode("TVSeasonTask1").response = unrelatedTask.response
 
             m.assertEqual(m.node.pageState.detailsLoad.active.request.seasonId, "season-1")
             m.assertEqual(m.node.pageState.detailsLoad.pending.request.seasonId, "season-2")
@@ -946,8 +951,8 @@ namespace tests
         function _()
             m.top.callFunc("deactivate")
 
-            m.assertEqual(m.top.findNode("tvSeasonTask").control, "stop")
-            m.assertEqual(m.top.findNode("tvSeasonTaskAlternate").control, "stop")
+            m.assertEqual(m.firstDetailsTask.control, "stop")
+            m.assertEqual(m.secondDetailsTask.control, "stop")
         end function
 
         @it("Back requests close")
