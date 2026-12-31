@@ -4,6 +4,10 @@ namespace tests
     @suite("LiveTvScheduleTask component")
     class LiveTvScheduleTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "token", userId: "user", sessionGeneration: 7 })
+        end function
+
         @describe("request validation")
 
         @it("rejects a missing request")
@@ -84,9 +88,14 @@ namespace tests
             m.assertFalse(response.payload.DoesExist("firstProgram"))
         end function
 
-        @it("attaches the rejected request token to an authenticated 401")
+        @it("publishes the rejected session once and omits the token from the response")
         function _()
-            m.top.request = { server: "http://server", userId: "user", token: "abc", channelIds: "one", startTime: "start", endTime: "end" }
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "abc", userId: "user", sessionGeneration: 7 })
+            m.top.request = { sessionGeneration: 7, server: "http://server", userId: "user", token: "abc", channelIds: "one", startTime: "start", endTime: "end" }
+            getGlobalAa().liveTvRejections = []
+            m.stubCall(EventBus.Publish, sub(eventName, payload)
+                getGlobalAa().liveTvRejections.Push({ eventName: eventName, payload: payload })
+            end sub)
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 return { ok: false, authExpired: true, status: 401 }
             end function)
@@ -94,7 +103,11 @@ namespace tests
             'bs:disable-next-line 1140
             executeRequest()
 
-            m.assertEqual(m.top.response.token, "abc")
+            rejections = getGlobalAa().liveTvRejections
+            getGlobalAa().Delete("liveTvRejections")
+            m.assertEqual(rejections, [{ eventName: Events.Auth.TokenRejected, payload: { tokenFingerprint: AuthToken.Fingerprint("abc") } }])
+            m.assertTrue(m.top.response.authRejectionPublished)
+            m.assertFalse(m.top.response.DoesExist("token"))
         end function
 
     end class

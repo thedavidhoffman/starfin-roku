@@ -1,10 +1,8 @@
+import "pkg:/source/api/Artwork.bs"
 import "pkg:/source/artwork/ArtworkSelection.bs"
 import "pkg:/source/artwork/ArtworkInventory.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 import "pkg:/source/api/JellyfinImage.bs"
 import "pkg:/source/Number.bs"
-import "pkg:/source/Url.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -19,29 +17,24 @@ end sub
 sub executeRequest()
     request = m.top.request
     try
-        itemEndpoint = request.server + "/Items/" + Encode.Url(request.itemId)
-        endpoint = itemEndpoint + "/RemoteImages"
         imageType = Strings.ToString(request.imageType, JellyfinImage.Type.Primary)
         if imageType <> JellyfinImage.Type.Primary and imageType <> JellyfinImage.Type.Thumb and imageType <> JellyfinImage.Type.Backdrop and imageType <> JellyfinImage.Type.Logo then
             m.top.response = { ok: false, errorMessage: "Unsupported artwork type." }
             return
         end if
-        headers = JellyfinAuth.BuildTokenHeaders(request.token)
+        options = { sessionGeneration: request.sessionGeneration, displayRequest: false }
         if imageType = JellyfinImage.Type.Backdrop and (request.command = ArtworkSelection.Command.Remove or request.command = ArtworkSelection.Command.Move) then
-            m.top.response = editBackdrop(request, itemEndpoint, headers)
+            m.top.response = editBackdrop(request, options)
             return
         else if request.command = ArtworkSelection.Command.Remove then
-            result = HttpClient.Request(itemEndpoint + "/Images/" + imageType, "DELETE", invalid, invalid, headers, false)
+            result = JellyfinApi.Artwork.DeleteImage(request.itemId, imageType, -1, options)
             m.top.response = { ok: result.ok, errorMessage: result.errorMessage }
             return
         else if request.command = ArtworkSelection.Command.Browse then
-            m.top.response = fetchChoices(endpoint, headers, request.startIndex, imageType)
+            m.top.response = fetchChoices(request, imageType)
             return
         else if request.command = ArtworkSelection.Command.Apply and Strings.Trim(request.imageUrl) <> "" then
-            ' The provider URL is one query value, including its own query string.
-            escapedUrl = CreateObject("roUrlTransfer").Escape(request.imageUrl)
-            endpoint += "/Download?type=" + imageType + "&imageUrl=" + escapedUrl
-            result = HttpClient.Request(endpoint, "POST", invalid, invalid, headers, false)
+            result = JellyfinApi.Artwork.DownloadImage(request.itemId, imageType, request.imageUrl, options)
             response = { ok: result.ok, errorMessage: result.errorMessage }
             if result.ok then response.inventory = ArtworkInventory.Fetch(request)
             m.top.response = response
@@ -57,7 +50,7 @@ end sub
 '-------------------------------------------------------------------------------
 ' editBackdrop
 '-------------------------------------------------------------------------------
-function editBackdrop(request as object, itemEndpoint as string, headers as object) as object
+function editBackdrop(request as object, options as object) as object
     imageType = JellyfinImage.Type.Backdrop
     index = Number.ToInteger(request.imageIndex, -1)
     if index < 0 then
@@ -79,15 +72,14 @@ function editBackdrop(request as object, itemEndpoint as string, headers as obje
     if not matches then
         return { ok: false, errorMessage: "The backdrop order changed. Select the backdrop again.", inventory: inventory }
     end if
-    imageEndpoint = itemEndpoint + "/Images/" + imageType + "/" + index.ToStr()
     if request.command = ArtworkSelection.Command.Move then
         target = Number.ToInteger(request.newIndex, -1)
         if target < 0 or Abs(target - index) <> 1 then
             return { ok: false, errorMessage: "Invalid backdrop position." }
         end if
-        result = HttpClient.Request(imageEndpoint + "/Index?newIndex=" + target.ToStr(), "POST", invalid, invalid, headers, false)
+        result = JellyfinApi.Artwork.SetIndex(request.itemId, imageType, index, target, options)
     else
-        result = HttpClient.Request(imageEndpoint, "DELETE", invalid, invalid, headers, false)
+        result = JellyfinApi.Artwork.DeleteImage(request.itemId, imageType, index, options)
     end if
     response = { ok: result.ok, errorMessage: result.errorMessage }
     if result.ok then response.inventory = ArtworkInventory.Fetch(request)
@@ -97,9 +89,10 @@ end function
 '-------------------------------------------------------------------------------
 ' fetchChoices
 '-------------------------------------------------------------------------------
-function fetchChoices(endpoint as string, headers as object, startIndex as integer, imageType as string) as object
-    query = Url.BuildQueryString({ type: imageType, startIndex: startIndex, limit: ArtworkSelection.PageSize })
-    result = HttpClient.Request(endpoint + query, "GET", invalid, invalid, headers)
+function fetchChoices(request as object, imageType as string) as object
+    startIndex = request.startIndex
+    params = { type: imageType, startIndex: startIndex, limit: ArtworkSelection.PageSize }
+    result = JellyfinApi.Artwork.GetRemoteImages(request.itemId, params, { sessionGeneration: request.sessionGeneration })
     if not result.ok then return { ok: false, errorMessage: result.errorMessage }
     if GetInterface(result.data, "ifAssociativeArray") = invalid or GetInterface(result.data.Images, "ifArray") = invalid then
         return { ok: false, errorMessage: "Invalid artwork list." }

@@ -1,8 +1,31 @@
+import "pkg:/source/tests/source/JellyfinRequests.bs"
+
 namespace tests
 
     @SGNode("FavoritesTask")
     @suite("FavoritesTask component")
     class FavoritesTaskTests extends rooibos.BaseTestSuite
+
+        @describe("Jellyfin requests")
+
+        @it("loads both favorite items and favorite people")
+        function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "https://server/base", token: "token", userId: "viewer", sessionGeneration: 7 })
+            GetGlobalAA().jellyfinRequests = []
+            m.stubCall(HttpClient.Request, TestJellyfinRequests.Capture)
+            m.top.request = { server: "https://server/base", token: "token", userId: "viewer", sessionGeneration: 7 }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            requests = GetGlobalAA().jellyfinRequests
+            GetGlobalAA().Delete("jellyfinRequests")
+            m.assertEqual(requests.Count(), 2)
+            m.assertEqual(requests[0].url.Split("?")[0], "https://server/base/Items")
+            m.assertEqual(requests[1].url.Split("?")[0], "https://server/base/Persons")
+            m.assertEqual(requests[0].method, "GET")
+            m.assertEqual(requests[0].authorization, JellyfinAuth.BuildAuthorizationHeader("token"))
+        end function
 
         @describe("request validation")
 

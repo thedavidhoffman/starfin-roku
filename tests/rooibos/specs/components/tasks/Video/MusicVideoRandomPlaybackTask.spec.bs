@@ -1,8 +1,30 @@
+import "pkg:/source/tests/source/JellyfinRequests.bs"
+
 namespace tests
 
     @SGNode("MusicVideoRandomPlaybackTask")
     @suite("MusicVideoRandomPlaybackTask component")
     class MusicVideoRandomPlaybackTaskTests extends rooibos.BaseTestSuite
+
+        @describe("Jellyfin requests")
+
+        @it("requests the active viewer music video candidates")
+        function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "https://server/base", token: "token", userId: "viewer", sessionGeneration: 7 })
+            GetGlobalAA().jellyfinRequests = []
+            m.stubCall(HttpClient.Request, TestJellyfinRequests.Capture)
+            m.top.request = { server: "https://server/base", token: "token", userId: "viewer", sessionGeneration: 7, libraryId: "library" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            requests = GetGlobalAA().jellyfinRequests
+            GetGlobalAA().Delete("jellyfinRequests")
+            m.assertEqual(requests.Count(), 1)
+            m.assertEqual(requests[0].url.Split("?")[0], "https://server/base/Users/viewer/Items")
+            m.assertEqual(requests[0].method, "GET")
+            m.assertEqual(requests[0].authorization, JellyfinAuth.BuildAuthorizationHeader("token"))
+        end function
 
         @describe("request construction")
 

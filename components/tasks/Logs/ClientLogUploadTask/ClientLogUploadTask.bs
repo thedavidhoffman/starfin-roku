@@ -1,7 +1,5 @@
+import "pkg:/source/api/ClientLogs.bs"
 import "pkg:/source/diagnostics/LogUpload.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -43,7 +41,7 @@ end sub
 ' checkUploadAvailability
 '-------------------------------------------------------------------------------
 function checkUploadAvailability(request as object) as object
-    response = HttpClient.Request(Url.NormalizeServer(request.server) + "/System/Configuration", "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token), false, 15000)
+    response = JellyfinApi.ClientLogs.GetServerConfiguration({ sessionGeneration: request.sessionGeneration, displayRequest: false, timeoutMs: 15000 })
     result = { ok: response.ok, availability: LogUpload.Availability.Unknown }
     if response.ok and GetInterface(response.data, "ifAssociativeArray") <> invalid then
         if GetInterface(response.data.AllowClientLogUpload, "ifBoolean") <> invalid then
@@ -61,9 +59,8 @@ end function
 function uploadLog(request as object) as object
     document = LogUpload.BuildDocument(request.entries)
     if document.ok <> true then return document
-    headers = JellyfinAuth.BuildTokenHeaders(request.token)
-    headers["Content-Type"] = "text/plain; charset=utf-8"
-    response = HttpClient.Request(Url.NormalizeServer(request.server) + "/ClientLog/Document", "POST", invalid, document.body, headers, false, 30000)
+    options = { sessionGeneration: request.sessionGeneration, headers: { "Content-Type": "text/plain; charset=utf-8" }, displayRequest: false, timeoutMs: 30000 }
+    response = JellyfinApi.ClientLogs.UploadDocument(document.body, options)
     if response.ok <> true then
         return { ok: false, status: response.status, failureKind: response.failureKind, errorMessage: LogUpload.FailureMessage(response) }
     end if

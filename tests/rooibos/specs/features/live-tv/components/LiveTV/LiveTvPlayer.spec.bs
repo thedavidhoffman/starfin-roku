@@ -341,14 +341,14 @@ namespace tests
             m.assertEqual(m.top.playbackFailed, "")
         end function
 
-        @it("reports the tuned channel schedule rejection and releases its pending lookup")
+        @it("releases the tuned channel lookup after JellyfinApi reports expiry")
         function _()
             now = DateTime.NowSeconds()
             m.startChannel(now - 1800, now - 60)
             m.acceptStream()
             m.setPlaying(now)
             request = m.node.liveAiring.task.request
-            m.node.liveAiring.task.response = { ok: false, authExpired: true, channelIds: request.channelIds, startTime: request.startTime, endTime: request.endTime, token: "airing-token" }
+            m.node.liveAiring.task.response = { ok: false, authExpired: true, channelIds: request.channelIds, startTime: request.startTime, endTime: request.endTime, authRejectionPublished: true }
             listener = CreateObject("roSGNode", "EventBusTestListener")
             listener.callFunc("startListening", "authTokenRejected")
 
@@ -356,8 +356,7 @@ namespace tests
             onLiveAiringSchedule()
             listener.callFunc("stopListening", "authTokenRejected")
 
-            m.assertEqual(listener.deliveries, 1)
-            m.assertEqual(listener.lastPayload, { tokenFingerprint: "849f828e53edd900df5e0dddaea3cf6405f1b85a6da2253bc967f2a3821cc9c5" })
+            m.assertEqual(listener.deliveries, 0)
             m.assertInvalid(m.node.liveAiring.session.scheduleRequest)
         end function
 

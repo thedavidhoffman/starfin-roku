@@ -1,9 +1,7 @@
+import "pkg:/source/api/Authentication.bs"
 import "pkg:/source/String.bs"
 import "pkg:/source/Json.bs"
 import "pkg:/source/diagnostics/Logger.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -44,10 +42,7 @@ function login(request as object) as object
         Json.Pair("Pw", request.password)
     ])
 
-    loginUrl = request.server + "/Users/AuthenticateByName?format=json"
-    result = HttpClient.Request(loginUrl, "POST", invalid, body, {
-        Authorization: JellyfinAuth.BuildClientHeader()
-    })
+    result = JellyfinApi.Authentication.Login(request.server, body)
     
     if result.ok <> true then return result
     payload = result.data
@@ -76,8 +71,7 @@ function logout(request as object) as object
     if request.server = invalid or request.server = "" then return { ok: true, action: "logout" }
     if request.token = invalid or request.token = "" then return { ok: true, action: "logout" }
 
-    requestUrl = request.server + "/Sessions/Logout"
-    result = HttpClient.Request(requestUrl, "POST", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token))
+    result = JellyfinApi.Authentication.Logout(request.server, request.token)
     result.AddReplace("action", "logout")
     return result
 end function
@@ -101,10 +95,7 @@ function authorize(request as object) as object
     ' The official Jellyfin Roku app loads the saved token into session and uses
     ' AboutMe(), with a fallback AuthenticateByName call using an empty password.
     ' We validate the token directly against the current user endpoint instead.
-    userUrl = request.server + "/Users/" + Strings.ToString(request.userId)
-    result = HttpClient.Request(userUrl, "GET", request.token, invalid, {
-        Authorization: JellyfinAuth.BuildAuthorizationHeader(request.token, request.userId)
-    })
+    result = JellyfinApi.Authentication.GetSavedUser(request.server, request.token, request.userId)
 
     if result.ok <> true then
         result.action = "authorize"

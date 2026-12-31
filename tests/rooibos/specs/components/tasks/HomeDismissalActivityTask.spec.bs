@@ -4,6 +4,11 @@ namespace tests
     @suite("Jellyfin playback dates for Home hides")
     class HomeDismissalActivityTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "token", userId: "user", sessionGeneration: 7 })
+            m.stubCall(AuthToken.PublishRejection, "fingerprint")
+        end function
+
         protected override function afterEach()
             getGlobalAa().Delete("dismissalActivityUrl")
             getGlobalAa().Delete("dismissalActivityRequests")
@@ -30,6 +35,17 @@ namespace tests
             m.assertTrue(Instr(1, activityUrl, "limit=1") > 0)
             m.assertEqual(Instr(1, activityUrl, "isplayed"), 0)
             m.assertEqual(m.top.response.payload.series, DateTime.FromUtcIsoMilliseconds("2026-08-19T12:01:00Z"))
+        end function
+
+        @it("abandons remaining targets when the issuing session changes")
+        function _()
+            m.top.request = { server: "http://server", token: "token", userId: "user", sessionGeneration: 6, targets: { movie: "Movie", series: "Series" } }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertFalse(m.top.response.ok)
+            m.assertTrue(m.top.response.staleSession)
         end function
 
         @it("reads the hide cutoff directly from the movie")

@@ -1,9 +1,10 @@
 # Jellyfin API
 
 `features/api/jellyfin/JellyfinApi.bs` provides the shared request functions for
-authenticated Jellyfin and Starbase endpoints. Import `pkg:/source/api/JellyfinApi.bs`
-from task-side code. Collections, DVD and authenticated requests in pooled tasks
-use this API. Quick Connect runs before sign-in and uses its own authentication flow.
+authenticated Jellyfin and Starbase endpoints. Tasks import the endpoint module for
+the operation, such as `pkg:/source/api/Items.bs` for item queries. Home, library
+browsing, search, media actions, artwork, Live TV, account settings and log uploads
+all use this API.
 
 Shared transport and payload helpers live directly in `features/api/`.
 Jellyfin endpoints live alongside `JellyfinApi.bs` and Starbase extensions
@@ -32,7 +33,14 @@ Supply the serialized POST body with the field casing required by Jellyfin.
 Options support `headers`, `timeoutMs`, `displayRequest`, `jsonFlags` and
 `logAction`. JellyfinApi supplies Authorization from the session and ignores
 caller overrides. HttpClient handles transport, logging and response parsing.
-Keep public requests, sign-in and external URLs on their own request paths.
+Discovery, password login, Quick Connect, saved-token validation and logout use
+`JellyfinApi.Authentication` with the selected server and the credentials for that
+operation. These calls can run before an active session exists. External metadata
+services use their own transport.
+
+Trickplay starts a binary sheet download through `JellyfinApi.Trickplay`. The
+task retains its transfer and message port so it can cancel a download, validate
+the partial file and release cached sheets when playback ends.
 
 ## Item endpoints
 
@@ -56,7 +64,7 @@ the original request against the active session before sending the device profil
 ## Playback reports and cleanup
 
 `JellyfinApi.Playback.Report` posts start, progress and stop reports with the
-original playback credentials and timeout. `CloseLiveStream` uses those same
+original playback credentials and timeout. Trailer cleanup uses the same captured-session path to stop the original encoding. `CloseLiveStream` uses those same
 credentials and a five-second timeout for failed negotiations. These operations
 can finish after the playback page closes. A rejected token is identified by its
 fingerprint so AuthController can compare it with the current token.
@@ -98,10 +106,9 @@ during transport discards the response, including a late 401. Both cases return
 results. A write already sent may still take effect on the original server.
 Tasks retain responsibility for cancellation, pagination and response correlation.
 
-Pooled tasks carry the generation from the originating session through queued
-requests, retries and follow-up calls. They pass only that counter to the API
-for session matching. Playback reports and cleanup use the captured credentials
-as described above.
+Authenticated tasks carry the issuing session generation through queued requests, retries
+and follow-up calls. They pass it to JellyfinApi alongside any transport options.
+Playback reports and cleanup use the captured credentials as described above.
 
 A signed-out call without a stale session guard returns `authenticationRequired` without contacting the server
 or publishing an expiry event. For a current authenticated 401, JellyfinApi

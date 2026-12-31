@@ -1,10 +1,7 @@
+import "pkg:/source/api/Items.bs"
 import "pkg:/source/media-actions/MediaDeletion.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -24,10 +21,9 @@ sub executeRequest()
             m.top.response = failure
             return
         end if
-        headers = JellyfinAuth.BuildTokenHeaders(request.token)
         if request.action = MediaDeletion.Command.Permission then
             query = { UserId: request.userId, Ids: request.itemId, Fields: "CanDelete", Recursive: true, EnableImages: false, EnableTotalRecordCount: false }
-            result = HttpClient.Request(request.server + "/Items" + Url.BuildQueryString(query), "GET", invalid, invalid, headers)
+            result = JellyfinApi.Items.Get(query, { sessionGeneration: request.sessionGeneration })
             allowed = false
             if result.ok = true and result.data <> invalid and type(result.data.Items) = "roArray" then
                 for each item in result.data.Items
@@ -36,7 +32,7 @@ sub executeRequest()
             end if
             m.top.response = { ok: result.ok, canDelete: allowed }
         else if request.action = MediaDeletion.Command.Delete then
-            result = HttpClient.Request(request.server + "/Items/" + Encode.Url(request.itemId), "DELETE", invalid, invalid, headers)
+            result = JellyfinApi.Items.DeleteById(request.itemId, { sessionGeneration: request.sessionGeneration })
             m.top.response = { ok: result.ok, status: result.status, failureKind: result.failureKind, errorMessage: result.errorMessage }
         else
             m.top.response = { ok: false, errorMessage: "Unknown media deletion request." }

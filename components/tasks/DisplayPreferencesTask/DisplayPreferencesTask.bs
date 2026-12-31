@@ -1,12 +1,9 @@
+import "pkg:/source/api/DisplayPreferences.bs"
 import "pkg:/source/Array.bs"
-import "pkg:/source/Encode.bs"
 import "pkg:/source/Json.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
 import "pkg:/source/task-lifecycle/TaskResponse.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 
 ' Reads and writes Jellyfin /DisplayPreferences documents scoped by user, client,
 ' and preference ID. Features can store server-backed settings as string values
@@ -45,12 +42,12 @@ function requestPreferences(method as string, document = invalid as dynamic) as 
         failure = TaskRequest.ValidateRequest(request, method, ["userId", "client", "preferenceId"])
         if failure <> invalid then return failure
 
-        body = invalid
-        if document <> invalid then body = Json.Serialize(document)
-
-        requestUrl = request.server + "/DisplayPreferences/" + Encode.Url(request.preferenceId)
-        requestUrl += Url.BuildQueryString({ userId: request.userId, client: request.client })
-        result = HttpClient.Request(requestUrl, method, invalid, body, JellyfinAuth.BuildTokenHeaders(request.token), true, 5000)
+        options = { sessionGeneration: request.sessionGeneration, timeoutMs: 5000 }
+        if method = "GET" then
+            result = JellyfinApi.DisplayPreferences.Get(request.preferenceId, request.client, options)
+        else
+            result = JellyfinApi.DisplayPreferences.Save(request.preferenceId, request.client, Json.Serialize(document), options)
+        end if
         if result.ok <> true then return TaskResponse.Failure(result, method)
         return TaskResponse.Success(request, method, result.data)
     catch error

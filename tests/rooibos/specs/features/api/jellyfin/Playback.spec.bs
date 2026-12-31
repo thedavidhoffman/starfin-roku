@@ -32,6 +32,21 @@ namespace tests
             m.assertTrue(result.authRejectionPublished)
         end function
 
+        @it("stops the original trailer encoding after the active account changes")
+        function _()
+            m.stubCall(AuthSession.Current, { server: "https://new", token: "new" })
+            m.stubCall(HttpClient.Request, function(url, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
+                return { url: url, method: method, authorization: headers.Authorization, timeoutMs: timeoutMs }
+            end function)
+
+            result = JellyfinApi.Playback.StopEncoding({ server: "https://old", token: "old", playSessionId: "session/1" }, "device")
+
+            m.assertEqual(result.method, "DELETE")
+            m.assertEqual(LCase(result.url), "https://old/videos/activeencodings?deviceid=device&playsessionid=session%2f1")
+            m.assertEqual(result.authorization, JellyfinAuth.BuildAuthorizationHeader("old"))
+            m.assertEqual(result.timeoutMs, 5000)
+        end function
+
         @it("closes the original live stream with an encoded ID and bounded timeout")
         function _()
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")

@@ -1,8 +1,30 @@
+import "pkg:/source/tests/source/JellyfinRequests.bs"
+
 namespace tests
 
     @SGNode("HomeMediaLibraryTask")
     @suite("HomeMediaLibraryTask component")
     class HomeMediaLibraryTaskTests extends rooibos.BaseTestSuite
+
+        @describe("Jellyfin requests")
+
+        @it("requests the selected home library for the active viewer")
+        function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "https://server/base", token: "token", userId: "viewer", sessionGeneration: 7 })
+            GetGlobalAA().jellyfinRequests = []
+            m.stubCall(HttpClient.Request, TestJellyfinRequests.Capture)
+            m.top.request = { server: "https://server/base", token: "token", userId: "viewer", sessionGeneration: 7, parentId: "library" }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            requests = GetGlobalAA().jellyfinRequests
+            GetGlobalAA().Delete("jellyfinRequests")
+            m.assertEqual(requests.Count(), 1)
+            m.assertEqual(requests[0].url.Split("?")[0], "https://server/base/Users/viewer/Items")
+            m.assertEqual(requests[0].method, "GET")
+            m.assertEqual(requests[0].authorization, JellyfinAuth.BuildAuthorizationHeader("token"))
+        end function
 
         @describe("request behavior")
 

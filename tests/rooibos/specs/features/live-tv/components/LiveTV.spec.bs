@@ -511,29 +511,28 @@ namespace tests
             m.assertEqual(content.getChild(0).HDPosterUrl, "")
         end function
 
-        @it("publishes the original channel-list token fingerprint and ends loading on a 401")
+        @it("ends channel loading after JellyfinApi reports an expired session")
         function _()
             AsyncLifecycle.Begin(m.node.liveTvState.lifecycle, "user")
             m.node.liveTvState.isLoading = true
             listener = CreateObject("roSGNode", "EventBusTestListener")
             listener.callFunc("startListening", "authTokenRejected")
 
-            m.node.channelsTask.response = { action: "liveTvChannels", userId: "user", ok: false, authExpired: true, token: "rejected-channel-token" }
+            m.node.channelsTask.response = { action: "liveTvChannels", userId: "user", ok: false, authExpired: true, authRejectionPublished: true }
             listener.callFunc("stopListening", "authTokenRejected")
 
             m.assertFalse(m.node.liveTvState.isLoading)
-            m.assertEqual(listener.deliveries, 1)
-            m.assertEqual(listener.lastPayload, { tokenFingerprint: "d2aa81489dcfa64d82b29920f36dd7a473567d15c8381315516d32e6082b6137" })
+            m.assertEqual(listener.deliveries, 0)
         end function
 
-        @it("detaches a rejected schedule batch and publishes its fingerprint")
+        @it("detaches a rejected schedule batch after JellyfinApi reports expiry")
         function _()
             task = CreateObject("roSGNode", "LiveTvScheduleTask")
             m.top.appendChild(task)
             m.node.scheduleTask = task
             m.node.liveTvState.schedule.initialDisplayed = true
             AsyncLifecycle.Begin(m.node.liveTvState.scheduleLifecycle, AsyncLifecycle.BuildKey(["channel", "start", "end"]))
-            response = { action: "liveTvSchedule", channelIds: "channel", startTime: "start", endTime: "end", ok: false, authExpired: true, token: "rejected-schedule-token" }
+            response = { action: "liveTvSchedule", channelIds: "channel", startTime: "start", endTime: "end", ok: false, authExpired: true, authRejectionPublished: true }
             listener = CreateObject("roSGNode", "EventBusTestListener")
             listener.callFunc("startListening", "authTokenRejected")
 
@@ -543,8 +542,7 @@ namespace tests
 
             m.assertInvalid(task.getParent())
             m.assertTrue(m.node.liveTvState.schedule.loadFailed)
-            m.assertEqual(listener.deliveries, 1)
-            m.assertEqual(listener.lastPayload, { tokenFingerprint: "721392ac1bfaeea38faced7d2f95aa617ab069319e59d047a0c1fcc95aedd879" })
+            m.assertEqual(listener.deliveries, 0)
         end function
 
         @it("ignores channels without an id")

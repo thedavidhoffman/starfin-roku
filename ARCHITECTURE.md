@@ -46,7 +46,8 @@ owners of their own loading and rendering lifecycles.
   All three builds preserve the existing `pkg:/source/api/` imports. Rooibos specs
   mirror the source layout under `tests/rooibos/specs/features/api/`.
   [JellyfinApi](.docs/feature/jellyfin-api.md) uses AuthSession for authenticated
-  requests to the active server. HttpClient owns transport and response parsing.
+  requests to the active server. Tasks also use its endpoint modules for sign-in,
+  captured-session playback cleanup and trickplay sheet downloads. HttpClient owns JSON transport and response parsing.
 - `features/auth/` owns login, account selection, server discovery, Quick Connect,
   authentication tasks, credential storage, request authentication helpers and
   the runtime session. All three builds retain the existing package paths.
@@ -166,9 +167,8 @@ Pages update their retained item data or reload it. Cards render from their owne
 The Live TV guide, tuned-channel airing lookup, JellyfinApi and channel favorite operations publish `Events.Auth.TokenRejected`
 with the SHA-256 fingerprint of the token used by the rejected request. Callers with the rejected token use
 `AuthToken.PublishRejection(token)`, which returns the published fingerprint or an empty string
-if fingerprinting fails. Channel, schedule and recording tasks return the token captured at execution
-in the local authenticated 401 response. The publisher hashes that token so a reused task
-cannot attribute an old response to a newer token. AuthController compares the
+if fingerprinting fails. JellyfinApi publishes the rejection for the session that issued a channel, schedule
+or recording request. The returned publication flag prevents duplicate handling. AuthController compares the
 fingerprint with the active token and owns session expiration. MainScene routes
 its `sessionExpired` notification to sign-in. MainScene skips the guide and player
 when registering task observers. Other consumers of shared playback tasks and

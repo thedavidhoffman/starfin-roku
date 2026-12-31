@@ -1,3 +1,6 @@
+import "pkg:/source/api/Users.bs"
+import "pkg:/source/api/Playlists.bs"
+import "pkg:/source/api/LiveTv.bs"
 import "pkg:/source/api/ApiPayload.bs"
 import "pkg:/source/api/JellyfinImage.bs"
 import "pkg:/source/api/JellyfinLibrary.bs"
@@ -5,10 +8,6 @@ import "pkg:/source/String.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/library-browse/LibraryBrowse.bs"
-import "pkg:/source/Encode.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
 import "pkg:/source/Array.bs"
 
@@ -75,6 +74,7 @@ sub executeRequest()
     if requestMode = "nonAlphabetic" then
         response = loadNonAlphabeticPage(request, params, startIndex, pageSize)
     else
+        options = { sessionGeneration: request.sessionGeneration, timeoutMs: getVideoLibraryTimeoutMs(request) }
         if requestMode = "playlist" or requestMode = LibraryBrowse.Mode.Recordings then
             pageParams = {
                 userId: Strings.ToString(request.userId)
@@ -87,14 +87,13 @@ sub executeRequest()
             }
             if requestMode = LibraryBrowse.Mode.Recordings then
                 pageParams.fields = "Overview"
-                requestUrl = request.server + "/LiveTv/Recordings" + Url.BuildQueryString(pageParams)
+                response = JellyfinApi.LiveTv.GetRecordings(pageParams, options)
             else
-                requestUrl = request.server + "/Playlists/" + Strings.ToString(request.libraryId) + "/Items" + Url.BuildQueryString(pageParams)
+                response = JellyfinApi.Playlists.GetItems(request.libraryId, pageParams, options)
             end if
         else
-            requestUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items" + Url.BuildQueryString(params)
+            response = JellyfinApi.Users.GetItems(params, options)
         end if
-        response = HttpClient.Request(requestUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token), true, getVideoLibraryTimeoutMs(request))
     end if
     if response.ok <> true then
         response.AddReplace("action", "videoLibrary")
@@ -169,8 +168,8 @@ function loadNonAlphabeticPage(request as object, params as object, startIndex a
             lowerParams[key] = baseParams[key]
         end for
         lowerParams.AddReplace("nameLessThan", "A")
-        lowerUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items" + Url.BuildQueryString(lowerParams)
-        lowerResponse = HttpClient.Request(lowerUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token), true, getVideoLibraryTimeoutMs(request))
+        options = { sessionGeneration: request.sessionGeneration, timeoutMs: getVideoLibraryTimeoutMs(request) }
+        lowerResponse = JellyfinApi.Users.GetItems(lowerParams, options)
         if lowerResponse.ok <> true then return lowerResponse
 
         upperParams = {}
@@ -178,8 +177,7 @@ function loadNonAlphabeticPage(request as object, params as object, startIndex a
             upperParams[key] = baseParams[key]
         end for
         upperParams.AddReplace("nameStartsWithOrGreater", "Z")
-        upperUrl = request.server + "/Users/" + Strings.ToString(request.userId) + "/Items" + Url.BuildQueryString(upperParams)
-        upperResponse = HttpClient.Request(upperUrl, "GET", invalid, invalid, JellyfinAuth.BuildTokenHeaders(request.token), true, getVideoLibraryTimeoutMs(request))
+        upperResponse = JellyfinApi.Users.GetItems(upperParams, options)
         if upperResponse.ok <> true then return upperResponse
 
         items = ApiPayload.GetItems(lowerResponse.data)

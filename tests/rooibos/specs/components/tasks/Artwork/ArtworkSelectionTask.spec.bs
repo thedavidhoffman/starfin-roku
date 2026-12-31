@@ -6,6 +6,11 @@ namespace tests
     @suite("Jellyfin artwork selection requests")
     class ArtworkSelectionTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://example.invalid", token: "fixture", userId: "user", sessionGeneration: 7 })
+            m.stubCall(AuthToken.PublishRejection, "fingerprint")
+        end function
+
         @describe("remote image catalog")
 
         @it("advances the server offset past unavailable provider URLs")
@@ -85,6 +90,7 @@ namespace tests
 
         @it("deletes the selected item's title logo")
         function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://fixture", token: "fixture", userId: "user", sessionGeneration: 7 })
             m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Logo" }
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 return { ok: method = "DELETE" and requestUrl = "http://fixture/Items/movie/Images/Logo" }
@@ -98,10 +104,11 @@ namespace tests
 
         @it("moves a backdrop one position using the indexed image endpoint")
         function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://fixture", token: "fixture", userId: "user", sessionGeneration: 7 })
             m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "moveArtwork", imageType: "Backdrop", imageIndex: 0, imageTag: "first", newIndex: 1, targetTag: "second" }
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 if method = "GET" then return { ok: true, data: [{ ImageType: "Backdrop", ImageIndex: 0, ImageTag: "first" }, { ImageType: "Backdrop", ImageIndex: 1, ImageTag: "second" }] }
-                return { ok: method = "POST" and requestUrl = "http://fixture/Items/movie/Images/Backdrop/0/Index?newIndex=1" }
+                return { ok: method = "POST" and LCase(requestUrl) = "http://fixture/items/movie/images/backdrop/0/index?newindex=1" }
             end function)
 
             'bs:disable-next-line 1140
@@ -113,6 +120,7 @@ namespace tests
 
         @it("deletes a backdrop by its index without touching the other images")
         function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://fixture", token: "fixture", userId: "user", sessionGeneration: 7 })
             m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Backdrop", imageIndex: 1, imageTag: "second" }
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
                 if method = "GET" then return { ok: true, data: [{ ImageType: "Backdrop", ImageIndex: 1, ImageTag: "second" }] }
@@ -127,6 +135,7 @@ namespace tests
 
         @it("returns the latest inventory when another client has changed the selected index")
         function _()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://fixture", token: "fixture", userId: "user", sessionGeneration: 7 })
             m.top.request = { server: "http://fixture", token: "fixture", itemId: "movie", command: "removeArtwork", imageType: "Backdrop", imageIndex: 0, imageTag: "old" }
             m.stubCall(HttpClient.Request, { ok: true, data: [{ ImageType: "Backdrop", ImageIndex: 0, ImageTag: "replacement" }] })
 
@@ -162,12 +171,21 @@ namespace tests
                 command: "applyArtwork"
                 imageUrl: "https://provider.invalid/poster?size=full&lang=en"
             }
+            m.hadSessionField = m.global.hasField("authSession")
+            if m.hadSessionField then m.previousSession = m.global.authSession
+            AuthSession.RegisterFields(m.global)
+            m.global.authSession = { isAuthenticated: true, server: fixture.server, token: m.saveTask.request.token, userId: "viewer", sessionGeneration: 1 }
             GetGlobalAA().artworkSaveSuite = m
             m.saveTask.observeFieldScoped("response", "tests_OnArtworkFixtureSave")
             m.saveTask.control = "run"
         end sub
 
         private sub checkSave(response as object)
+            if m.hadSessionField then
+                m.global.authSession = m.previousSession
+            else
+                m.global.removeField("authSession")
+            end if
             m.saveTask.unobserveFieldScoped("response")
             GetGlobalAA().Delete("artworkSaveSuite")
             try

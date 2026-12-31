@@ -23,7 +23,8 @@ previous one at the end. Removing the only favorite leaves the guide empty.
 
 Channel discovery, program schedules, recording timers, channel favorite changes, stream negotiation,
 tuned-channel airing lookups and playstate reports publish a rejected token's
-fingerprint. A match with the current session returns the viewer to sign-in once,
+fingerprint. For channel and schedule requests, JellyfinApi publishes that fingerprint
+and the task response carries only the publication flag to indicate it was reported. A match with the current session returns the viewer to sign-in once,
 including when multiple startup requests receive a 401. A delayed playstate
 response identifies the token used for that report, even after retuning or
 leaving playback. JellyfinApi reports a negotiation 401. The player skips stream
@@ -67,7 +68,7 @@ If the timer was replaced, removed, or started recording while the menu
 was open, the guide updates its recording indicators and asks the viewer to
 reopen Options. A new recording on an airing already in progress captures the
 remainder of the broadcast. If Jellyfin rejects the token on a recording request,
-the guide releases the task and publishes `Events.Auth.TokenRejected` with the
+the guide releases the task. JellyfinApi publishes `Events.Auth.TokenRejected` with the
 SHA-256 fingerprint of the rejected token. AuthController expires the session only
 when the fingerprint matches the active token. MainScene then returns the viewer
 to sign-in. If either the publisher or AuthController cannot fingerprint its token,

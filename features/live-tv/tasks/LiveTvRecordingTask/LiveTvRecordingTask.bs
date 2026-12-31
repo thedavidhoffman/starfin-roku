@@ -1,12 +1,10 @@
+import "pkg:/source/api/LiveTv.bs"
 import "pkg:/source/tv/LiveTvRecording.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 import "pkg:/source/Array.bs"
 import "pkg:/source/DateTime.bs"
 import "pkg:/source/EventBus.bs"
-import "pkg:/source/Encode.bs"
 import "pkg:/source/Json.bs"
 import "pkg:/source/Number.bs"
 import "pkg:/source/String.bs"
@@ -30,7 +28,7 @@ sub executeRequest()
     end if
 
     if request.command = LiveTvRecording.Command.Folders then
-        response = sendTimerRequest(request, "/LiveTv/Recordings/Folders?userId=" + Encode.Url(request.userId), "GET")
+        response = JellyfinApi.LiveTv.GetRecordingFolders({ sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
         if response.ok = true and not Arrays.IsArray(response.data?.Items) then response = { ok: false, errorMessage: "Invalid recording folder list." }
         m.top.response = response
     else if request.command = LiveTvRecording.Command.Schedule or request.command = LiveTvRecording.Command.Series then
@@ -64,8 +62,11 @@ end sub
 ' loadScheduleEntries
 '-------------------------------------------------------------------------------
 function loadScheduleEntries(request as object) as object
-    path = request.command = LiveTvRecording.Command.Series ? "/LiveTv/SeriesTimers" : "/LiveTv/Timers"
-    response = sendTimerRequest(request, path, "GET")
+    if request.command = LiveTvRecording.Command.Series then
+        response = JellyfinApi.LiveTv.GetSeriesTimers({ sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
+    else
+        response = JellyfinApi.LiveTv.GetTimers({ sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
+    end if
     if response.ok <> true then return response
     if not Arrays.IsArray(response.data?.Items) then return { ok: false, errorMessage: "Invalid recording list." }
     return { ok: true, items: response.data.Items }
@@ -76,16 +77,15 @@ end function
 '-------------------------------------------------------------------------------
 function changeScheduledRule(request as object) as object
     if Strings.Trim(request.seriesTimerId) = "" then return { ok: false, errorMessage: "Missing series recording ID." }
-    path = "/LiveTv/SeriesTimers/" + Encode.Url(request.seriesTimerId)
-    response = sendTimerRequest(request, path, "GET")
+    response = JellyfinApi.LiveTv.GetSeriesTimer(request.seriesTimerId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     if response.ok <> true then return response
     rule = response.data
     if not Arrays.IsAssocArray(rule) or rule.Id <> request.seriesTimerId then return { ok: false, errorMessage: "Series recording changed." }
     if LiveTvRecording.RuleChoice(rule) <> request.expectedChoice then return { ok: false, errorMessage: "Series settings changed. Review the current settings." }
-    if request.command = LiveTvRecording.Command.RemoveRule then return sendTimerRequest(request, path, "DELETE")
+    if request.command = LiveTvRecording.Command.RemoveRule then return JellyfinApi.LiveTv.DeleteSeriesTimer(request.seriesTimerId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     if not LiveTvRecording.IsSeriesChoice(request.choice) then return { ok: false, errorMessage: "Invalid episode choice." }
     LiveTvRecording.ApplyRuleChoice(rule, request.choice)
-    return sendTimerRequest(request, path, "POST", Json.Serialize(rule))
+    return JellyfinApi.LiveTv.UpdateSeriesTimer(request.seriesTimerId, Json.Serialize(rule), { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
 end function
 
 '-------------------------------------------------------------------------------
@@ -93,8 +93,7 @@ end function
 '-------------------------------------------------------------------------------
 function changeScheduledAiring(request as object) as object
     if Strings.Trim(request.timerId) = "" then return { ok: false, errorMessage: "Missing recording ID." }
-    path = "/LiveTv/Timers/" + Encode.Url(request.timerId)
-    response = sendTimerRequest(request, path, "GET")
+    response = JellyfinApi.LiveTv.GetTimer(request.timerId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     if response.ok <> true then return response
     airing = response.data
     if not Arrays.IsAssocArray(airing) or airing.Id <> request.timerId then return { ok: true, optionsChanged: true }
@@ -105,14 +104,14 @@ function changeScheduledAiring(request as object) as object
     airingEnd = DateTime.FromIsoSeconds(airing.EndDate)
     if airingStart <> request.startTime or airingEnd <> request.endTime then return { ok: true, optionsChanged: true }
     if LiveTvRecording.AvailableCommand(timer, airingStart, airingEnd, DateTime.NowSeconds()) <> request.command then return { ok: true, optionsChanged: true }
-    return sendTimerRequest(request, path, "DELETE")
+    return JellyfinApi.LiveTv.DeleteTimer(request.timerId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
 end function
 
 '-------------------------------------------------------------------------------
 ' loadRecordingTimers
 '-------------------------------------------------------------------------------
 function loadRecordingTimers(request as object) as object
-    response = sendTimerRequest(request, "/LiveTv/Timers", "GET")
+    response = JellyfinApi.LiveTv.GetTimers({ sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     if response.ok <> true then return response
     if not Arrays.IsAssocArray(response.data) or not Arrays.IsArray(response.data.Items) then
         return { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "The server returned an invalid recording schedule." }
@@ -147,7 +146,7 @@ function changeSeriesRule(request as object) as object
     end if
     if creating then
         if request.seriesTimerId <> "" or not LiveTvRecording.IsSeriesChoice(request.choice) then return { ok: false, errorMessage: "Invalid series recording choice." }
-        defaults = sendTimerRequest(request, "/LiveTv/Timers/Defaults?ProgramId=" + Encode.Url(request.programId), "GET")
+        defaults = JellyfinApi.LiveTv.GetTimerDefaults(request.programId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
         if defaults.ok <> true then return defaults
         if not Arrays.IsAssocArray(defaults.data) then return { ok: false, errorMessage: "The server returned invalid recording defaults." }
         payload = defaults.data
@@ -159,16 +158,16 @@ function changeSeriesRule(request as object) as object
     end if
 
     ' A skipped episode can have a series rule even when it has no active episode timer.
-    airing = sendTimerRequest(request, "/LiveTv/Programs/" + Encode.Url(request.programId), "GET")
+    airing = JellyfinApi.LiveTv.GetProgram(request.programId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     if airing.ok <> true then return airing
     program = airing.data
     if not Arrays.IsAssocArray(program) or LCase(Strings.ToString(program.Id)) <> LCase(request.programId) then return { ok: false, errorMessage: "Unable to verify the selected airing." }
     if program.IsSeries <> true or DateTime.FromIsoSeconds(program.EndDate) <= DateTime.NowSeconds() or Strings.ToString(program.SeriesTimerId) <> request.seriesTimerId then
         result = { ok: true, optionsChanged: true }
     else if creating then
-        result = sendTimerRequest(request, "/LiveTv/SeriesTimers", "POST", body)
+        result = JellyfinApi.LiveTv.CreateSeriesTimer(body, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     else
-        result = sendTimerRequest(request, "/LiveTv/SeriesTimers/" + Encode.Url(request.seriesTimerId), "DELETE")
+        result = JellyfinApi.LiveTv.DeleteSeriesTimer(request.seriesTimerId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     end if
 
     if result.authExpired = true then return result
@@ -192,7 +191,7 @@ function changeRecordingTimer(request as object) as object
         return { ok: false, failureKind: RequestFailure.Kind.InvalidRequest, errorMessage: "Invalid recording airing." }
     end if
     if request.command = LiveTvRecording.Command.Record then
-        defaults = sendTimerRequest(request, "/LiveTv/Timers/Defaults?ProgramId=" + Encode.Url(request.programId), "GET")
+        defaults = JellyfinApi.LiveTv.GetTimerDefaults(request.programId, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
         if defaults.ok <> true then return defaults
         if not Arrays.IsAssocArray(defaults.data) then
             return { ok: false, failureKind: RequestFailure.Kind.UnexpectedResponse, errorMessage: "The server returned invalid recording defaults." }
@@ -217,9 +216,9 @@ function changeRecordingTimer(request as object) as object
     end if
 
     if request.command = LiveTvRecording.Command.Record then
-        writeResponse = sendTimerRequest(request, "/LiveTv/Timers", "POST", body)
+        writeResponse = JellyfinApi.LiveTv.CreateTimer(body, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     else
-        writeResponse = sendTimerRequest(request, "/LiveTv/Timers/" + Encode.Url(timer.id), "DELETE")
+        writeResponse = JellyfinApi.LiveTv.DeleteTimer(timer.id, { sessionGeneration: request.sessionGeneration, timeoutMs: LiveTvRecording.RequestTimeoutMs })
     end if
 
     return reconcileRecordingWrite(request, programId, timer <> invalid, snapshot.timers, writeResponse)
@@ -229,11 +228,11 @@ end function
 ' reconcileRecordingWrite
 '-------------------------------------------------------------------------------
 function reconcileRecordingWrite(request as object, programId as string, cancelledTimer as boolean, timers as object, writeResponse as object) as object
-    if writeResponse.authExpired = true then return writeResponse
+    if writeResponse.authExpired = true or writeResponse.staleSession = true then return writeResponse
     ' A timed-out write may have reached Jellyfin. Retry only the timer read.
     refreshed = loadRecordingTimers(request)
-    if refreshed.ok <> true and refreshed.authExpired <> true then refreshed = loadRecordingTimers(request)
-    if refreshed.authExpired = true then return refreshed
+    if refreshed.ok <> true and refreshed.authExpired <> true and refreshed.staleSession <> true then refreshed = loadRecordingTimers(request)
+    if refreshed.authExpired = true or refreshed.staleSession = true then return refreshed
     if refreshed.ok = true then
         writeResponse.timers = refreshed.timers
         return writeResponse
@@ -250,13 +249,4 @@ function reconcileRecordingWrite(request as object, programId as string, cancell
     end if
     writeResponse.timers = timers
     return writeResponse
-end function
-
-'-------------------------------------------------------------------------------
-' sendTimerRequest
-'-------------------------------------------------------------------------------
-function sendTimerRequest(request as object, path as string, method as string, body = invalid as dynamic) as object
-    response = HttpClient.Request(request.server + path, method, invalid, body, JellyfinAuth.BuildTokenHeaders(request.token), true, LiveTvRecording.RequestTimeoutMs)
-    if response.authExpired = true then response.token = request.token
-    return response
 end function

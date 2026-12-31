@@ -1,12 +1,9 @@
+import "pkg:/source/api/Items.bs"
 import "pkg:/source/Array.bs"
-import "pkg:/source/Encode.bs"
 import "pkg:/source/home-helpers/HomeDismissals.bs"
 import "pkg:/source/MediaItem.bs"
 import "pkg:/source/task-lifecycle/TaskRequest.bs"
 import "pkg:/source/task-lifecycle/TaskResponse.bs"
-import "pkg:/source/Url.bs"
-import "pkg:/source/api/HttpClient.bs"
-import "pkg:/source/api/JellyfinAuth.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -29,12 +26,11 @@ sub executeRequest()
         end if
         dates = {}
         if Arrays.IsAssocArray(request.targets) then
-            headers = JellyfinAuth.BuildTokenHeaders(request.token)
+            options = { sessionGeneration: request.sessionGeneration, displayRequest: false, timeoutMs: 5000 }
             for each targetId in request.targets
                 isSeries = request.targets[targetId] = MediaItem.Type.Series
-                activityUrl = buildActivityUrl(request, targetId, isSeries)
-                result = HttpClient.Request(activityUrl, "GET", invalid, invalid, headers, false, 5000)
-                if result.authExpired = true then
+                result = loadActivity(targetId, isSeries, options)
+                if result.authExpired = true or result.staleSession = true then
                     m.top.response = TaskResponse.Failure(result, action)
                     return
                 end if
@@ -54,13 +50,12 @@ sub executeRequest()
 end sub
 
 '-------------------------------------------------------------------------------
-' buildActivityUrl
+' loadActivity
 '-------------------------------------------------------------------------------
-function buildActivityUrl(request as object, targetId as string, isSeries as boolean) as string
-    if not isSeries then return request.server + "/Items/" + Encode.Url(targetId) + Url.BuildQueryString({ userId: request.userId })
+function loadActivity(targetId as string, isSeries as boolean, options as object) as object
+    if not isSeries then return JellyfinApi.Items.GetById(targetId, {}, options)
 
     params = {
-        userId: request.userId
         parentId: targetId
         recursive: true
         includeItemTypes: MediaItem.Type.Episode
@@ -71,7 +66,7 @@ function buildActivityUrl(request as object, targetId as string, isSeries as boo
         enableUserData: true
         enableTotalRecordCount: false
     }
-    return request.server + "/Items" + Url.BuildQueryString(params)
+    return JellyfinApi.Items.Get(params, options)
 end function
 
 '-------------------------------------------------------------------------------

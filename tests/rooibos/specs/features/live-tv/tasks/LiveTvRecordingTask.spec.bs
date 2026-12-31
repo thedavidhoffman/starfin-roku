@@ -6,13 +6,18 @@ namespace tests
     @suite("LiveTvRecordingTask component")
     class LiveTvRecordingTaskTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://test.invalid", token: "token", userId: "viewer", sessionGeneration: 8 })
+            m.stubCall(AuthToken.PublishRejection, "fingerprint")
+        end function
+
         @describe("Jellyfin recording timers")
 
         @it("requests recording folders accessible to the current user")
         function _()
             response = m.runRecordingRequest("folders", "", false, [{ ok: true, data: { Items: [{ Id: "folder" }] } }], 3600, "", { userId: "viewer" })
 
-            m.assertEqual(getGlobalAa().recordingHttpCalls[0].url, "http://test.invalid/LiveTv/Recordings/Folders?userId=viewer")
+            m.assertEqual(LCase(getGlobalAa().recordingHttpCalls[0].url), "http://test.invalid/livetv/recordings/folders?userid=viewer")
             m.assertEqual(response.data.Items[0].Id, "folder")
         end function
 
@@ -37,7 +42,8 @@ namespace tests
 
             calls = getGlobalAa().recordingHttpCalls
             m.assertEqual(calls.Count(), 4)
-            m.assertEqual(calls[0].url, "http://test.invalid/LiveTv/Timers/Defaults?ProgramId=Program-1")
+            m.assertEqual(calls[0].url.Split("=")[1], "Program-1")
+            m.assertEqual(LCase(calls[0].url.Split("=")[0]), "http://test.invalid/livetv/timers/defaults?programid")
             m.assertEqual(calls[1].url, "http://test.invalid/LiveTv/Timers")
             m.assertEqual(calls[2].method, "POST")
             m.assertEqual(calls[2].url, "http://test.invalid/LiveTv/Timers")
@@ -333,6 +339,18 @@ namespace tests
             m.assertInvalid(response.timers["program-1"])
         end function
 
+        @it("discards a recording result when its originating session changes during reconciliation")
+        function _()
+            response = m.runRecordingRequest("cancel", "timer-1", false, [
+                m.timerSnapshot("New")
+                { ok: true, status: 204 }
+                { ok: false, staleSession: true }
+            ])
+
+            m.assertTrue(response.staleSession)
+            m.assertEqual(GetGlobalAA().recordingHttpCalls.Count(), 3)
+        end function
+
         @it("reports session expiry during the read after an acknowledged write")
         function _()
             response = m.runRecordingRequest("cancel", "timer-1", false, [
@@ -342,7 +360,7 @@ namespace tests
             ])
 
             m.assertTrue(response.authExpired)
-            m.assertEqual(response.token, "token")
+            m.assertTrue(response.authRejectionPublished)
             m.assertEqual(response.status, 401)
             m.assertEqual(getGlobalAa().recordingHttpCalls.Count(), 3)
         end function
