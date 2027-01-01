@@ -126,7 +126,7 @@ namespace tests
 
             content.callFunc("updateSystemInformation")
 
-            m.assertEqual(content.sections[1].entries[5].value, expectedValue)
+            m.assertEqual(content.sections[0].entries[5].value, expectedValue)
             m.assertTrue(m.hasLabel(content, "APP REGISTRY USAGE"))
             m.assertTrue(m.hasLabel(content, expectedValue))
         end function
@@ -265,11 +265,14 @@ namespace tests
 
         @describe("information rendering")
 
-        @it("renders application information")
+        @it("starts with the installed app version followed by device information when Starbase is unavailable")
         function _()
             content = m.createRenderedContent()
 
-            m.assertTrue(m.hasLabel(content, "APPLICATION INFORMATION"))
+            appInfo = CreateObject("roAppInfo")
+            sheet = content.findNode("propertySheet")
+            m.assertEqual(content.findNode("versionLabel").text, appInfo.GetTitle() + " " + appInfo.GetVersion())
+            m.assertEqual(sheet.getChild(0).text, "ROKU DEVICE INFORMATION")
         end function
 
         @it("renders Roku device information")
@@ -376,12 +379,48 @@ namespace tests
             m.assertTrue(found)
         end function
 
-        @it("shows the scrollbar for rendered system information")
+        @it("keeps the version visible while scrolling to the last registry row")
         function _()
-            content = m.createRenderedContent()
+            m.top.callFunc("updateSystemInformation")
+            entries = []
+            for i = 1 to 30
+                entries.Push({ key: "Setting " + i.ToStr(), value: "on" })
+            end for
+            m.top.sections = [{ title: "Account registry", entries: entries }]
+            version = m.top.findNode("versionLabel")
+            viewport = m.top.findNode("propertyViewport")
+            track = m.top.findNode("scrollTrack")
+            thumb = m.top.findNode("scrollThumb")
+            sheet = m.top.findNode("propertySheet")
+            versionY = version.sceneBoundingRect().y
+            m.assertTrue(viewport.translation[1] >= version.translation[1] + version.height)
+            m.assertEqual(viewport.translation[1] + viewport.clippingRect.height, 782)
+            m.assertEqual(track.height, viewport.clippingRect.height)
+            m.assertEqual(track.translation[1], viewport.translation[1])
 
-            m.assertTrue(content.findNode("scrollTrack").visible)
-            m.assertTrue(content.findNode("scrollThumb").visible)
+            for i = 1 to 12
+                'bs:disable-next-line 1140
+                onKeyEvent("down", true)
+            end for
+            'bs:disable-next-line 1140
+            onKeyEvent("down", false)
+
+            m.assertTrue(sheet.translation[1] < 0)
+            m.assertEqual(version.sceneBoundingRect().y, versionY)
+            m.assertEqual(thumb.translation[1] + thumb.height, track.translation[1] + track.height)
+        end function
+
+        @it("hides the scrollbar when only device and global registry information are shown")
+        function _()
+            m.stubCall(AuthStore.ListAllAccounts, [])
+
+            m.top.callFunc("updateSystemInformation")
+
+            m.assertEqual(m.top.sections.Count(), 2)
+            m.assertTrue(m.hasLabel(m.top, "ROKU DEVICE INFORMATION"))
+            m.assertTrue(m.hasLabel(m.top, "GLOBAL APPLICATION REGISTRY"))
+            m.assertFalse(m.top.findNode("scrollTrack").visible)
+            m.assertFalse(m.top.findNode("scrollThumb").visible)
         end function
 
         @it("replaces previously rendered system information")

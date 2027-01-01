@@ -454,7 +454,7 @@ on selection, and failures use AppMessage. No filter preference is persisted.
 StarbaseController owns one authenticated discovery attempt per connection,
 task cancellation, response correlation and the credential-free capabilities
 snapshot. MainScene starts discovery on authentication, resets it on logout
-and login routing, and forwards each module to its consumer. Settings reads
+and login routing, and forwards each module to its consumer. System Information displays
 the installed version independently of module availability. Authentication
 expiry events carry the session generation so stale failures cannot affect a
 new account. Other discovery failures are logged and silently disable Starbase.

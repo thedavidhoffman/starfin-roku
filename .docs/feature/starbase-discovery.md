@@ -37,8 +37,8 @@ Unknown modules are ignored.
 - [Enhanced Collections](enhanced-collections.md) uses
   `modules.enhancedCollections.hasContent` on picker entry and when discovery
   finishes while the picker is open. The picker owns template requests.
-- Settings reads the installed version when opening, including when neither
+- System Information displays the installed version when opening, including when neither
   module has content.
 
 The controller and task specs live under `tests/rooibos/specs/features/starbase`.
-MainScene specs cover distribution to Home, Collections and Settings.
+MainScene specs cover distribution to Home, Collections and System Information.
