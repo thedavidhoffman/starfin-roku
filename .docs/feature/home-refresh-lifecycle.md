@@ -35,11 +35,9 @@ visible so device automation can inspect their terminal states. They are
 detached when superseded. Per-library Latest Media tasks are detached as each
 response completes.
 
-Home publishes dynamically created tasks through `taskCreated`.
-HomePage forwards this event for tasks owned by its watching controller. MainScene observes that event and adds
-the standard authentication-response observer before the task runs. A 401 from
-a watching or dynamic Latest Media request therefore expires only the
-matching active account through the same path as declarative task nodes.
+HomePage and its watching controller observe their workers for shelf updates.
+JellyfinApi reports a current-session 401 directly to AuthController through
+the token rejection event, even if Home has already released the task.
 
 ## Focus during refreshes
 

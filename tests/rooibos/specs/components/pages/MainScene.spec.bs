@@ -41,7 +41,6 @@ namespace tests
             m.node.homePage.visible = false
             m.node.header.visible = false
             m.node.playbackController.playRequest = invalid
-            m.node.playbackController.playerOpened = false
             m.node.playbackController.selectedPerson = invalid
             m.node.playbackController.closed = invalid
         end function
@@ -1317,42 +1316,6 @@ namespace tests
             m.assertTrue(Instr(1, entries[0], "Opening season " + Char.DoubleQuote + "Series - Season 1" + Char.DoubleQuote) > 0)
         end function
 
-        @it("observes authentication failures from tasks in an opened player")
-        function _()
-            m.node.authController = { expireActiveSessionRequested: invalid }
-            m.openPlayback("movie-1")
-            task = m.node.playbackController.findNode("VideoPlaybackInfoTask1")
-            task.request = { token: "token" }
-
-            task.response = {
-                authExpired: true
-                errorMessage: "Session expired"
-            }
-
-            request = m.node.authController.expireActiveSessionRequested
-            m.assertNotInvalid(request)
-            m.assertEqual(request.accountKey, "account-1")
-            m.assertEqual(request.message, "Session expired")
-        end function
-
-        @it("observes authentication failures from tasks created after page initialization")
-        function _()
-            m.node.authController = { expireActiveSessionRequested: invalid }
-            task = CreateObject("roSGNode", "LatestMediaTask")
-            task.request = { token: "token" }
-
-            m.node.homePage.taskCreated = task
-            task.response = {
-                authExpired: true
-                errorMessage: "Dynamic session expired"
-            }
-
-            request = m.node.authController.expireActiveSessionRequested
-            m.assertNotInvalid(request)
-            m.assertEqual(request.accountKey, "account-1")
-            m.assertEqual(request.message, "Dynamic session expired")
-        end function
-
         @it("opens Person from playback and records playback as its source")
         function _()
             m.openPlayback("movie-1")
@@ -2034,6 +1997,19 @@ namespace tests
             resolverRequest = m.node.deepLinkController.findNode("DeepLinkResolverTask1").request
             m.assertEqual(resolverRequest.contentId, "movie-1")
             m.assertEqual(m.node.authController.switchAccountRequest.accountKey, "account-2")
+        end function
+
+        @it("returns an authenticated viewer to login on session expiry")
+        function _()
+            m.node.authenticatedContent.visible = true
+            m.node.homePage.visible = true
+            m.node.login.visible = false
+
+            m.node.authController.sessionExpired = { server: "http://server", username: "viewer", message: "Sign in again." }
+
+            m.assertTrue(m.node.login.visible)
+            m.assertFalse(m.node.authenticatedContent.visible)
+            m.assertEqual(m.node.login.statusMessage, "Sign in again.")
         end function
 
         @it("pairs the authentication dialog interval after a saved session expires")
@@ -4219,97 +4195,6 @@ namespace tests
             m.assertTrue(shelf.isInFocusChain())
             m.assertEqual(shelf.callFunc("getFocusedItem").Id, "season-2")
         end function
-
-        @describe("Live TV authentication ownership")
-
-        @it("leaves guide, player and durable Live TV report tasks to their event publishers")
-        function _()
-            player = m.openWindowedLiveTv()
-            guide = m.node.liveTvPage
-            reporter = player.playstateReporter
-
-            m.assertFalse(guide.hasField("taskCreated"))
-            m.assertFalse(guide.findNode("channelsTask").hasField("__authResponseObserved"))
-            m.assertFalse(player.findNode("playbackInfoTask").hasField("__authResponseObserved"))
-            m.assertFalse(player.findNode("liveAiringScheduleTask").hasField("__authResponseObserved"))
-            m.assertFalse(reporter.findNode("PlaystateTask1").hasField("__authResponseObserved"))
-            m.assertInvalid(reporter.findNode("PlaystateTask2"))
-        end function
-
-        @describe("durable audio authentication responses")
-
-        @it("ignores an old-token audio failure after the same account logs in again")
-        function _()
-            m.prepareAudioAuthResponse()
-            task = m.node.audioPlaybackReporter.findNode("PlaystateTask1")
-            task.request = { server: "http://server", userId: "user", token: "old-token" }
-
-            m.assertTrue(task.__authResponseObserved)
-            m.deliverAudioAuthFailure(task)
-
-            m.assertInvalid(m.node.authController.expireActiveSessionRequested)
-        end function
-
-        @it("ignores an old token even when the account key still matches")
-        function _()
-            'bs:disable-next-line 1140
-            accountKey = authResolveRequestAccountKey({ accountKey: "account-1", token: "replaced" })
-
-            m.assertEqual(accountKey, "")
-        end function
-
-        @it("ignores a request from a previous generation of the same account")
-        function _()
-            previous = AuthSession.Current()
-            AuthSession.Set(previous)
-
-            'bs:disable-next-line 1140
-            accountKey = authResolveRequestAccountKey(previous)
-
-            m.assertEqual(accountKey, "")
-        end function
-
-        @it("routes a current-token audio failure to the active account")
-        function _()
-            m.prepareAudioAuthResponse()
-            task = m.node.audioPlaybackReporter.findNode("PlaystateTask1")
-            task.request = { server: "http://server", userId: "user", token: "token" }
-
-            m.assertTrue(task.__authResponseObserved)
-            m.deliverAudioAuthFailure(task)
-
-            m.assertEqual(m.node.authController.expireActiveSessionRequested.accountKey, "account-1")
-        end function
-
-        @it("leaves a published API rejection to the token observer")
-        function _()
-            m.prepareAudioAuthResponse()
-            task = m.node.audioPlaybackReporter.findNode("PlaystateTask1")
-            task.request = { token: "token" }
-
-            m.deliverAudioAuthFailure(task, true)
-
-            m.assertInvalid(m.node.authController.expireActiveSessionRequested)
-        end function
-
-        sub deliverAudioAuthFailure(task as object, published = false as boolean)
-            event = {
-                task: task
-                published: published
-                getData: function()
-                    return { ok: false, authExpired: true, authRejectionPublished: m.published }
-                end function
-                getRoSGNode: function()
-                    return m.task
-                end function
-            }
-            'bs:disable-next-line 1140
-            authHandleTaskResponse(event)
-        end sub
-
-        sub prepareAudioAuthResponse()
-            m.node.authController = { expireActiveSessionRequested: invalid }
-        end sub
 
         @describe("Home refresh integration")
 

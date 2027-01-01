@@ -67,7 +67,9 @@ when all the cards are hidden. If one hide list is malformed, Home keeps
 its last confirmed list and still uses the other one. A hide that affects both
 shelves requires both lists to be readable. A failed save leaves the last
 confirmed hides in effect and shows the error when the viewer returns to Home
-in the same session.
+in the same session. If Jellyfin rejects a save with a 401, a published token
+rejection triggers sign-in recovery. If publication fails, Home reports the
+failed save and continues with the next queued hide.
 
 The menu captures the selected title and offered actions, so a refresh while it
 is open still targets the intended title. After a card disappears, Home keeps

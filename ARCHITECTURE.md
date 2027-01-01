@@ -164,16 +164,13 @@ are `openMediaActions`, `openMediaArtwork`, `mediaArtworkChanged`, and `mediaIte
 Artwork editors publish changes with the item ID, image type, tags, and account context. If a committed backdrop edit lacks a fresh inventory, MediaActionsController owns one recovery read for that item and session so dismissing the editor does not interrupt the update.
 Pages update their retained item data or reload it. Cards render from their owner's content. See [Media Actions](.docs/feature/media-actions.md) and [Artwork](.docs/feature/artwork.md).
 
-The Live TV guide, tuned-channel airing lookup, JellyfinApi and channel favorite operations publish `Events.Auth.TokenRejected`
-with the SHA-256 fingerprint of the token used by the rejected request. Callers with the rejected token use
-`AuthToken.PublishRejection(token)`, which returns the published fingerprint or an empty string
-if fingerprinting fails. JellyfinApi publishes the rejection for the session that issued a channel, schedule
-or recording request. The returned publication flag prevents duplicate handling. AuthController compares the
-fingerprint with the active token and owns session expiration. MainScene routes
-its `sessionExpired` notification to sign-in. MainScene skips the guide and player
-when registering task observers. Other consumers of shared playback tasks and
-Home's On Now shelf keep their existing routing. A missing or mismatched fingerprint
-leaves the active session in place.
+JellyfinApi checks that the issuing session is still current before publishing
+`Events.Auth.TokenRejected` with the rejected token's fingerprint. AuthController
+matches the fingerprint against the active token and expires the session once.
+MainScene observes its `sessionExpired` notification to route to sign-in.
+For Starbase discovery, a 401 that could not publish a fingerprint reaches
+MainScene through the controller's `authenticationRequired` event. MainScene
+checks the issuing generation before requesting expiry for the active account.
 
 ## Navigation and overlays
 
@@ -840,9 +837,8 @@ metadata and user/device membership. List metadata and storage are derived from
 that definition; SettingsNavigation.Category names all existing indices. Local
 category handlers and lazy panel ownership remain unchanged.
 
-DVD recovery keeps ownership at existing boundaries: DvdPlayer cleans up and emits
-an account-scoped authenticationRequired event; MainScene routes it through normal
-sign-in recovery. DvdSessionTask owns the 30-second unconfirmed-filter-admission
+JellyfinApi reports rejected DVD requests. DvdPlayer releases its resources
+as MainScene routes to sign-in. DvdSessionTask owns the 30-second unconfirmed-filter-admission
 window and session cleanup on expiry. Confirmed pending commands retain their
 existing acknowledgment flow. Catalog parse failures reuse the player's discovery
 failure presentation rather than introducing a second validity state.

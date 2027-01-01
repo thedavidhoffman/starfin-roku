@@ -98,8 +98,18 @@ describe('DVD native library workflow', function () {
     }, 'Interactive DVD menu or playing title', 60000);
     await captureEvidence(this, 'dvd-native-startup');
     if (surface === 'menu') {
+      const childCount = await read(env, '#dvdPlayer.getChildCount()');
+      let sessionTask;
+      for (let index = 0; index < childCount; index++) {
+        const child = `#dvdPlayer.${index}`;
+        if (await read(env, `${child}.subtype()`) === 'DvdSessionTask') {
+          sessionTask = child;
+          break;
+        }
+      }
+      assert.ok(sessionTask, 'Interactive DVD menu has a session worker');
       await key(env, 'Ok');
-      await waitFor(async () => await read(env, '#dvdPlayer.taskCreated.command.action') === 'button',
+      await waitFor(async () => await read(env, `${sessionTask}.command.action`) === 'button',
         'DVD menu button command', 15000);
     } else {
       await key(env, 'Play');

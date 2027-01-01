@@ -2,7 +2,6 @@ import "pkg:/source/auth/AuthSession.bs"
 import "pkg:/source/overlay/Overlay.bs"
 import "pkg:/source/AccountPicker.bs"
 import "pkg:/source/String.bs"
-import "pkg:/source/task-lifecycle/RequestFailure.bs"
 
 '-------------------------------------------------------------------------------
 ' authSyncSavedSessionToLogin
@@ -163,106 +162,6 @@ sub restoreAccountPickerFocus(source as string)
         m.header.callFunc("focusUserMenuButton")
     end if
 end sub
-
-'-------------------------------------------------------------------------------
-' handleComponentError
-'-------------------------------------------------------------------------------
-function handleComponentError(response as dynamic, accountKey as string) as boolean
-    if response = invalid then return false
-
-    if response.authExpired = true then
-        m.authController.expireActiveSessionRequested = {
-            message: RequestFailure.GetDisplayMessage(response, "Your session has expired. Please sign in again.")
-            accountKey: accountKey
-        }
-        return true
-    end if
-
-    return false
-end function
-
-'-------------------------------------------------------------------------------
-' authAppendDynamicPage
-'-------------------------------------------------------------------------------
-sub authAppendDynamicPage(page as object)
-    dismissMessage()
-    m.dynamicPageHost.appendChild(page)
-    authObserveTaskOwner(page)
-end sub
-
-'-------------------------------------------------------------------------------
-' authObserveTaskOwner
-'-------------------------------------------------------------------------------
-sub authObserveTaskOwner(node as object)
-    if node.hasField("taskCreated") and node.hasField("__authTaskOwnerObserved") <> true then
-        node.addField("__authTaskOwnerObserved", "boolean", false)
-        node.__authTaskOwnerObserved = true
-        node.observeField("taskCreated", "authHandleTaskCreated")
-    end if
-
-    authObserveTaskResponses(node)
-end sub
-
-'-------------------------------------------------------------------------------
-' authHandleTaskCreated
-'-------------------------------------------------------------------------------
-sub authHandleTaskCreated(event as object)
-    task = event.getData()
-    if task = invalid then return
-
-    authObserveTaskResponses(task)
-end sub
-
-'-------------------------------------------------------------------------------
-' authObserveTaskResponses
-'-------------------------------------------------------------------------------
-sub authObserveTaskResponses(node as object)
-    ' Live TV components report their own rejected requests, including shared playback tasks.
-    if node.isSubtype("LiveTV") or node.isSubtype("LiveTvPlayer") then return
-    if node.isSubtype("Task") and node.hasField("response") then
-        if node.hasField("__authResponseObserved") <> true then
-            node.addField("__authResponseObserved", "boolean", false)
-            node.__authResponseObserved = true
-            node.observeField("response", "authHandleTaskResponse")
-        end if
-    end if
-
-    for each child in node.getChildren(-1, 0)
-        authObserveTaskResponses(child)
-    end for
-end sub
-
-'-------------------------------------------------------------------------------
-' authHandleTaskResponse
-'-------------------------------------------------------------------------------
-sub authHandleTaskResponse(event as object)
-    response = event.getData()
-    if response = invalid or response.authExpired <> true or response.authRejectionPublished = true then return
-
-    task = event.getRoSGNode()
-    if task = invalid or task.hasField("request") <> true then return
-    accountKey = authResolveRequestAccountKey(task.request)
-    if accountKey = "" then return
-
-    handleComponentError(response, accountKey)
-end sub
-
-'-------------------------------------------------------------------------------
-' authResolveRequestAccountKey
-'-------------------------------------------------------------------------------
-function authResolveRequestAccountKey(request as dynamic) as string
-    if request = invalid then return ""
-    session = AuthSession.Current()
-    if not session.isAuthenticated then return ""
-    if request.sessionGeneration <> invalid and request.sessionGeneration <> session.sessionGeneration then return ""
-
-    accountKey = Strings.ToString(request.accountKey)
-    requestToken = Strings.ToString(request.token)
-    if accountKey = "" and requestToken = "" then return ""
-    if accountKey <> "" and accountKey <> session.accountKey then return ""
-    if requestToken <> "" and requestToken <> session.token then return ""
-    return session.accountKey
-end function
 
 '-------------------------------------------------------------------------------
 ' authHandleLogoutPressed

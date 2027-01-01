@@ -613,13 +613,32 @@ namespace tests
             m.assertEqual(getGlobalAa().homeStatusCapture.writes, 1)
         end function
 
-        function hideHomeTestMovie()
+        @it("reports an unpublished 401 on a preference write and starts the next queued hide")
+        function _()
+            m.node.watchingController.holdDismissalResponse = true
+            m.stubCall(AppMessage.Show, m.captureStatusMessage)
+            m.hideHomeTestMovie()
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { movie: 1000& } })
+            m.respondToWatchingTask(m.watchingState().dismissals.task, { ok: true, payload: { CustomPrefs: {} } })
+            writeTask = m.watchingState().dismissals.task
+            m.assertEqual(writeTask.functionName, "writePreferences")
+            m.hideHomeTestMovie("second")
+            m.assertTrue(writeTask.isSameNode(m.watchingState().dismissals.task))
+
+            writeTask.response = { ok: false, status: 401, authExpired: true, authRejectionPublished: false }
+
+            m.assertEqual(getGlobalAa().homeStatusCapture.message, "Couldn't hide this title. Please try again.")
+            m.assertFalse(m.watchingState().dismissals.hidden.watching.DoesExist("movie"))
+            m.assertEqual(m.watchingState().dismissals.task.request.targets, { second: "Movie" })
+        end function
+
+        function hideHomeTestMovie(movieId = "movie" as string)
             action = "HideFromContinueWatching"
             origin = {
-                server: "http://server", token: "token", userId: "user", item: { Id: "movie", Type: "Movie" }
+                server: "http://server", token: "token", userId: "user", item: { Id: movieId, Type: "Movie" }
                 homeDismissalActions: [action]
             }
-            m.top.callFunc("handleHomeDismissalSelected", { itemId: "movie", action: action }, origin)
+            m.top.callFunc("handleHomeDismissalSelected", { itemId: movieId, action: action }, origin)
         end function
 
         function sectionTasks() as object
@@ -1297,11 +1316,6 @@ namespace tests
         @it("declares the shelvesTranslation node")
         function _()
             m.assertNotInvalid(m.top.findNode("shelvesTranslation"))
-        end function
-
-        @it("declares the dynamic task registration field")
-        function _()
-            m.assertTrue(m.top.hasField("taskCreated"))
         end function
 
         @it("publishes readiness after core refresh work completes")
