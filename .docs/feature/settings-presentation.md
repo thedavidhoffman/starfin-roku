@@ -84,20 +84,19 @@ automatic wrapped-text height so a fixed pixel limit does not suppress their sec
 General retains the API-key text-input focus frame. Advanced keeps its
 Reset, Abort and Erase all data confirmation inside one card.
 
-## Subtitle pages and saving
+## Subtitle settings and saving
 
-Current user -> Subtitles has two fixed pages: Jellyfin mode and preferred language,
-then local per-account burn-in. A bottom-right page number and chevron
-indicate navigation; both chevrons appear to the right of the number. Pages use
-a short fade. The language picker replaces page one temporarily and Back returns
-to Edit without saving. See [account subtitle settings](account-subtitle-settings.md).
+The left column holds Jellyfin mode and preferred language. The right column
+holds local burn-in and stays usable during account loading or retry. Edit opens
+a full-width language picker. Back returns to Edit without saving.
+See [account subtitle settings](account-subtitle-settings.md).
 
 Burn-in and other local settings save when Settings closes. Mode and language
 save to Jellyfin when closing Settings, before local preferences are saved.
 Failures open a separate Retry/Discard/Keep editing confirmation above Settings.
 Closing saves block input immediately and delay spinner visuals by two seconds.
-Retry retains page-two focus while loading;
-completion focuses the mode list or Retry unless the viewer has navigated away.
+Retry focuses the account loading indicator. Completion restores mode or Retry focus
+only while that indicator owns focus.
 Mode descriptions follow the focused mode while its list owns focus, otherwise
 the saved/pending selection, including pending edits.
 
@@ -180,7 +179,7 @@ in the definition, matching the navigation offset contract.
 
 Category-specific references, handlers, options and value application remain
 owned by SettingsContent. Panels are still created lazily and retained, edits
-survive category changes, and subtitle paging, previews, focus restoration and
+survive category changes, and subtitle navigation, previews, focus restoration and
 Advanced reset confirmation keep their existing behavior. Separate category
 tests exercise list-driven initialization alongside existing navigation and
 retained-state coverage.

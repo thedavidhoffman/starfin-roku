@@ -687,19 +687,18 @@ files documented in `AGENTS.md`.
 SettingsDialog owns its fixed dimensions, SettingsContent owns the card width,
 and SettingsCard owns its content inset and native radio focus overhang. SettingsCard
 derives radio geometry and owns reusable card rendering. SettingsNavigation identifies the subtitle category. AccountSubtitles names
-the editor controls and pages. SettingsContent creates Libraries
+the editor controls. SettingsContent creates Libraries
 initially and retains other panels on first visit. It supplies the subtitle panel
 with retained account state, language choices and the local burn-in setting.
 SettingsStore persists burn-in per account. SettingsMigration removes the
 obsolete device-wide key during settings loading. Accounts without a saved value use
 During transcoding.
 
-Subtitle navigation uses two fixed pages (Jellyfin preferences, then local
-burn-in) with a non-focusable chevron/page indicator and a short fade. SettingsSubtitlesPanel handles paging.
+SettingsSubtitlesPanel owns the account and burn-in columns, focus between them,
+and the temporary full-width language picker. Account loading affects the left column.
 
-SettingsContent owns the media-layout radio cards, edited snapshot, and two-page
-navigation independently of subtitle paging. The first page contains paired
-Movie/Music and TV Series/TV Episode rows; the second contains Theme music.
+SettingsContent owns the media-layout radio cards and edited snapshot. Its paired
+Movie/Music and TV Series/TV Episode rows sit above the full-width Theme music card.
 SettingsCard owns rendering and radio geometry, preserving explicitly declared
 card widths. SettingsStore retains independent account preferences for movies,
 TV series, TV episodes, and music, with legacy compatibility on read and cleanup

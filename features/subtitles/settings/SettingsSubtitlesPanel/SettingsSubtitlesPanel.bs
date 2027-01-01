@@ -3,8 +3,6 @@ import "pkg:/source/ui/Remote.bs"
 import "pkg:/source/subtitles/SubtitleBurnIn.bs"
 import "pkg:/source/subtitles/AccountSubtitles.bs"
 import "pkg:/source/ui/SpinnerControl.bs"
-import "pkg:/source/ui/AnimationControl.bs"
-import "pkg:/source/settings/SettingsNavigation.bs"
 
 '-------------------------------------------------------------------------------
 ' init
@@ -35,7 +33,7 @@ sub initReferences()
         picker: m.top.findNode("accountSubtitlePicker"), editor: m.top.findNode("accountSubtitleEditor")
         fields: m.top.findNode("accountSubtitleFields"), failure: m.top.findNode("accountSubtitleFailure")
         spinner: m.top.findNode("accountSubtitleSpinner"), state: invalid
-        pages: { localPage: m.top.findNode("subtitleLocalPage"), accountPage: m.top.findNode("subtitleAccountPage"), up: m.top.findNode("subtitlePageUp"), down: m.top.findNode("subtitlePageDown"), number: m.top.findNode("subtitlePageNumber"), fade: m.top.findNode("subtitlePageFade"), index: AccountSubtitles.Page.Account }
+        returnAccountControl: AccountSubtitles.Control.Mode
     }
 end sub
 
@@ -44,7 +42,8 @@ end sub
 '-------------------------------------------------------------------------------
 sub initHandlers()
     m.accountUi.burnIn.observeField("itemSelected", "onSubtitleBurnInSelected")
-    m.accountUi.burnIn.observeField("itemFocused", "onSubtitleBurnInFocused")
+    m.accountUi.burnInCard.observeField("focusedChild", "updateSubtitleBurnInDescription")
+    m.accountUi.burnIn.observeField("itemFocused", "updateSubtitleBurnInDescription")
     m.top.observeField("accountSubtitleState", "onAccountSubtitleState")
     m.top.observeField("accountSubtitleLanguageOptions", "onAccountLanguageOptionsChanged")
     m.accountUi.modes.observeField("itemSelected", "onAccountModeSelected")
@@ -70,7 +69,7 @@ sub onAccountSubtitleState()
         m.accountUi.picker.visible = false
         m.accountUi.editor.visible = true
     end if
-    if ownedLoadingFocus and m.accountUi.pages.index = AccountSubtitles.Page.Account and m.top.visible then
+    if ownedLoadingFocus and m.top.visible then
         if state.status = AccountSubtitles.Status.Ready or state.status = AccountSubtitles.Status.Failed then focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
     end if
     updateAccountModeDescription()
@@ -127,7 +126,6 @@ function focusAccountSubtitleControl(index as integer) as boolean
             if index <> AccountSubtitles.Control.Mode then return false
             controls[AccountSubtitles.Control.Mode] = m.accountUi.retry
         else if state.status <> AccountSubtitles.Status.Ready then
-            showSubtitlePage(AccountSubtitles.Page.Account)
             m.accountUi.spinner.setFocus(true)
             return true
         end if
@@ -135,13 +133,6 @@ function focusAccountSubtitleControl(index as integer) as boolean
     for each button in [m.accountUi.language, m.accountUi.retry]
         button.hasFocusVisual = button.isSameNode(controls[index])
     end for
-    pageIndex = AccountSubtitles.Page.Local
-    if index <> AccountSubtitles.Control.BurnIn then pageIndex = AccountSubtitles.Page.Account
-    if m.accountUi.pages.index <> pageIndex then
-        if index = AccountSubtitles.Control.BurnIn then m.accountUi.burnIn.jumpToItem = 0
-        if index = AccountSubtitles.Control.Mode and state.status = AccountSubtitles.Status.Ready then m.accountUi.modes.jumpToItem = 0
-    end if
-    showSubtitlePage(pageIndex)
     controls[index].setFocus(true)
     updateAccountModeDescription()
     return true
@@ -158,7 +149,16 @@ function handleAccountSubtitleKey(key as string) as boolean
         return true
     end if
     if not m.top.isInFocusChain() then return false
+    if key = Remote.Key.Right then
+        if m.accountUi.burnIn.isInFocusChain() then return true
+        m.accountUi.returnAccountControl = m.accountUi.language.isInFocusChain() ? AccountSubtitles.Control.Language : AccountSubtitles.Control.Mode
+        return focusAccountSubtitleControl(AccountSubtitles.Control.BurnIn)
+    end if
     if key = Remote.Key.Left then
+        if m.accountUi.burnIn.isInFocusChain() then
+            if state.status = AccountSubtitles.Status.Ready then return focusAccountSubtitleControl(m.accountUi.returnAccountControl)
+            return focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
+        end if
         for each button in [m.accountUi.language, m.accountUi.retry]
             button.hasFocusVisual = false
         end for
@@ -167,16 +167,11 @@ function handleAccountSubtitleKey(key as string) as boolean
         return true
     end if
     if key = Remote.Key.Down then
-        if m.accountUi.language.isInFocusChain() or m.accountUi.retry.isInFocusChain() or m.accountUi.spinner.hasFocus() then return focusAccountSubtitleControl(AccountSubtitles.Control.BurnIn)
         if m.accountUi.modes.isInFocusChain() and m.accountUi.modes.itemFocused = AccountSubtitles.Modes().Count() - 1 then return focusAccountSubtitleControl(AccountSubtitles.Control.Language)
         return true
     end if
     if key = Remote.Key.Up then
         if m.accountUi.language.isInFocusChain() then return focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
-        if m.accountUi.burnIn.isInFocusChain() and m.accountUi.burnIn.itemFocused = 0 then
-            if state.status = AccountSubtitles.Status.Ready then return focusAccountSubtitleControl(AccountSubtitles.Control.Language)
-            return focusAccountSubtitleControl(AccountSubtitles.Control.Mode)
-        end if
         return true
     end if
     return false
@@ -251,30 +246,9 @@ end sub
 '-------------------------------------------------------------------------------
 sub onAccountRetry()
     m.accountUi.retry.hasFocusVisual = false
-    showSubtitlePage(AccountSubtitles.Page.Account)
     m.accountUi.spinner.control = SpinnerControl.Command.Start
     m.accountUi.spinner.setFocus(true)
     m.top.accountSubtitleAction = { kind: AccountSubtitles.Action.Retry }
-end sub
-
-'-------------------------------------------------------------------------------
-' showSubtitlePage
-'-------------------------------------------------------------------------------
-sub showSubtitlePage(index as integer)
-    pages = m.accountUi.pages
-    changed = pages.index <> index
-    pages.index = index
-    pages.localPage.visible = index = AccountSubtitles.Page.Local
-    pages.accountPage.visible = index = AccountSubtitles.Page.Account
-    pages.up.visible = index = AccountSubtitles.Page.Local
-    pages.down.visible = index = AccountSubtitles.Page.Account
-    pages.number.text = "1 / 2"
-    if index = AccountSubtitles.Page.Local then pages.number.text = "2 / 2"
-    if changed then
-        pages.fade.control = AnimationControl.Command.Stop
-        pages.fade.control = AnimationControl.Command.Start
-    end if
-    updateSubtitleBusyIndicator()
 end sub
 
 '-------------------------------------------------------------------------------
@@ -283,7 +257,7 @@ end sub
 sub updateSubtitleBusyIndicator()
     state = m.accountUi.state
     command = SpinnerControl.Command.Stop
-    if state <> invalid and m.accountUi.pages.index = AccountSubtitles.Page.Account then
+    if state <> invalid then
         if state.status = AccountSubtitles.Status.Loading then command = SpinnerControl.Command.Start
     end if
     if m.accountUi.spinner.control <> command then m.accountUi.spinner.control = command
@@ -296,14 +270,16 @@ sub onSubtitleBurnInSelected()
     selectedIndex = m.accountUi.burnIn.itemSelected
     if selectedIndex < 0 then return
     m.accountUi.burnIn.checkedItem = selectedIndex
+    updateSubtitleBurnInDescription()
     m.top.burnInSelected = getSubtitleBurnInModeForIndex(selectedIndex)
 end sub
 
 '-------------------------------------------------------------------------------
-' onSubtitleBurnInFocused
+' updateSubtitleBurnInDescription
 '-------------------------------------------------------------------------------
-sub onSubtitleBurnInFocused()
-    index = m.accountUi.burnIn.itemFocused
+sub updateSubtitleBurnInDescription()
+    index = m.accountUi.burnIn.checkedItem
+    if m.accountUi.burnIn.isInFocusChain() and m.accountUi.burnIn.itemFocused >= 0 then index = m.accountUi.burnIn.itemFocused
     m.accountUi.burnInCard.description = getSubtitleBurnInDescription(index)
 end sub
 
@@ -316,7 +292,7 @@ sub setSubtitleBurnInOption(value as dynamic)
     if value = SubtitleBurnIn.Mode.Always then selectedIndex = 2
     m.accountUi.burnIn.checkedItem = selectedIndex
     m.accountUi.burnIn.jumpToItem = selectedIndex
-    m.accountUi.burnInCard.description = getSubtitleBurnInDescription(selectedIndex)
+    updateSubtitleBurnInDescription()
 end sub
 
 '-------------------------------------------------------------------------------

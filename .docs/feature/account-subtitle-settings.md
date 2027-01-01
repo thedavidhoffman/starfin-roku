@@ -1,12 +1,11 @@
 # Jellyfin account subtitle settings
 
-Current user -> Subtitles shows Jellyfin account mode and preferred language on
-page 1, followed by local per-account burn-in on page 2. Device -> Subtitles is removed.
-
-The single-line account note sits above the mode card on page 1 in muted SmallestBoldSystemFont.
-Glass cards below contain subtitle mode and preferred language, using uppercase
-SmallBoldSystemFont headings. The mode description occupies one line with a blank
-44px row before it. The language card has a compact Edit button and current value.
+Current user > Subtitles shows Jellyfin subtitle mode and preferred language in
+the left column and the per-account Roku burn-in preference in the right column.
+The mode and burn-in cards are each 572px wide and 504px tall, with 52px option
+rows and a 16px gap between cards. Wrapped descriptions have 144px for mode
+and 244px for burn-in. Burn-in describes the highlighted option while its list
+has focus and the checked option when focus moves away. Edit opens the full-width language picker.
 
 ## Editing and saving on close
 
@@ -21,7 +20,7 @@ Mode, language and save-status changes update selections without rebuilding the 
 
 Mode/language choices update a pending snapshot without requests. Category changes
 preserve edits; reverting both values to the loaded snapshot avoids a save.
-The account notice reads "Saved to your Jellyfin account when you close Settings."
+The column labels identify where each preference is saved.
 Back saves changed account preferences first, then local settings, and closes.
 Closing with no account edits (including during initial loading) saves local
 settings normally and cancels account loading.
@@ -36,7 +35,7 @@ Settings through a dedicated top-level confirmation OverlayHost. It displays the
 error in a scrollable area and Retry saving, Discard subtitle changes and close,
 and Keep editing. Keep editing is initially focused and Back selects it. Retry
 fetches fresh configuration again. Discard performs no account write but saves
-local settings and closes. Keep editing restores the prior control/page. A timed-out
+local settings and closes. Keep editing restores the prior control. A timed-out
 request may already have reached Jellyfin; Discard does not undo that server write.
 Long errors can be scrolled by moving Up from Retry; Down at the end returns to Retry.
 
@@ -59,7 +58,7 @@ forwards editor actions, and coordinates save-on-close, local persistence,
 blocking UI, and failure decisions. AccountSubtitleTask performs each request
 with the shared 30-second HTTP timeout.
 
-SettingsSubtitlesPanel owns both editor pages, their controls, and the language
+SettingsSubtitlesPanel owns both editor columns, their controls, and the language
 picker. SettingsContent supplies account state and retains the local burn-in
 selection in its settings snapshot. Deactivating the dialog cancels the
 controller's task and releases its blocking and confirmation UI.
@@ -104,30 +103,20 @@ field casing and waits for Home readiness before navigating the System menu.
 
 The account note aligns with the cards at x=3. The account spinner uses its
 standard two-second visual delay, preventing a dark-overlay flash on fast loads
-while the account page loads. Closing saves use the separate full-screen blocker.
+while the account settings load. Closing saves use the separate full-screen blocker.
 
-## Subtitle pages
+## Subtitle navigation
 
-SettingsCard owns the glass background, heading, padding and description. Page 1
-contains the one-line Jellyfin notice, mode and language. Page 2 contains
-burn-in in a 384px card with a 120px description area. The category list stays fixed.
-A non-focusable bottom-right indicator shows 1 / 2 with a down chevron on page 1,
-and 2 / 2 with an up chevron on page 2. Down from the language Edit button opens
-page 2 at the first burn-in option; Up from that option returns to Edit on page 1. Pages switch with a brief fade,
-not scrolling. The language picker returns to page 1 and restores Edit focus.
-The picker uses a SettingsCard with an uppercase heading, ten visible scrolling
-language rows, balanced native-focus margins, and selection/Back guidance below.
-Before the page number, a static, non-focusable "Additional settings" label uses
-the same muted SmallestSystemFont on both pages, regardless of focused option.
-The language picker hides the label with the rest of the editor. Page numbers,
-chevrons and navigation are unchanged.
-While account data loads or Retry has focus, Down opens burn-in on page 2.
-Up from the first burn-in option returns to the loading control or Retry on page 1.
-Retry keeps focus on page 1 while loading. Completion focuses the account controls
-or Retry if that page still owns focus; returning to local burn-in does not cause
-a later response to steal focus. Mode descriptions follow the focused mode while
-its list owns focus and the selected mode otherwise, including pending selections.
-Burn-in saves locally on close; mode/language save to Jellyfin before closure.
+Right from a mode, Edit, Retry, or the loading indicator enters burn-in. Left
+from burn-in returns to the originating account control, using the loading
+indicator or Retry when account data is unavailable. Left from the account
+column returns to categories. Down from the last mode reaches Edit. Up from
+Edit returns to the mode list. Up and Down navigate burn-in choices.
+
+Edit temporarily replaces both columns with a ten-row language picker.
+Selecting a language or pressing Back restores Edit focus. The mode description
+follows the focused mode while its list has focus and the pending selection
+otherwise. A load or retry completing while burn-in has focus leaves focus there.
 
 ## Burn-in registry cleanup
 

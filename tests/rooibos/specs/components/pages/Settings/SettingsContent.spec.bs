@@ -426,6 +426,7 @@ namespace tests
             m.top.accountKey = "rooibos-episode-images-default"
             m.top.callFunc("loadSettingsValues")
             m.assertEqual(m.node.settingsControls.homeEpisodeImagesOptions.checkedItem, 0)
+            m.assertEqual(m.top.findNode("tvArtworkCard").title, "TV artwork in ""Continue Watching"" and ""Next Up""")
             m.assertEqual(m.node.categoryControls[SettingsNavigation.Category.Home][1], m.node.settingsControls.homeEpisodeImagesOptions)
             options = m.node.settingsControls.homeEpisodeImagesOptions.content
             m.assertEqual(options.getChild(0).title, "Series artwork")
@@ -566,8 +567,23 @@ namespace tests
             'bs:disable-next-line 1140
             showCategory(4)
 
-            m.top.findNode("subtitleBurnInOptions").itemFocused = 2
+            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.BurnIn)
+            m.top.findNode("subtitleBurnInOptions").jumpToItem = 2
             m.assertTrue(Instr(1, m.top.findNode("subtitleBurnInCard").description, "most reliable synchronization") > 0)
+        end function
+
+        @it("describes the checked burn-in option when focus returns to subtitle mode")
+        function _()
+            m.showAccountEditor()
+            m.node.subtitlePanel.callFunc("setSubtitleBurnInOption", SubtitleBurnIn.Mode.DuringTranscoding)
+            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.BurnIn)
+            m.top.findNode("subtitleBurnInOptions").jumpToItem = 2
+
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+
+            m.assertTrue(m.top.findNode("accountSubtitleModes").isInFocusChain())
+            m.assertTrue(Instr(1, m.top.findNode("subtitleBurnInCard").description, "already transcoding") > 0)
         end function
 
         @it("shows only the selected category panel")
@@ -1123,6 +1139,7 @@ namespace tests
             card = m.top.findNode("accountSubtitleLanguagePickerCard")
             languages = m.top.findNode("accountSubtitleLanguages")
             m.assertTrue(languages.getParent().isSameNode(card))
+            m.assertFalse(m.top.findNode("accountSubtitleEditor").visible)
             m.assertTrue(languages.isInFocusChain())
             m.assertEqual(card.cardWidth, 1160.0)
             m.assertEqual(card.cardHeight, 664.0)
@@ -1162,15 +1179,13 @@ namespace tests
             m.assertFalse(focused)
         end function
 
-        @it("Down from Edit opens burn-in on page two")
+        @it("Right from Edit focuses burn-in")
         function _()
             m.showAccountEditor()
             m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Language)
             'bs:disable-next-line 1140
-            onKeyEvent("down", true)
+            onKeyEvent("right", true)
             m.assertTrue(m.top.findNode("subtitleBurnInOptions").isInFocusChain())
-            m.assertEqual(m.top.findNode("subtitleBurnInOptions").itemFocused, 0)
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "2 / 2")
         end function
 
         @it("retains Edit focus when pending preferences update")
@@ -1223,7 +1238,7 @@ namespace tests
             m.assertTrue(m.top.findNode("userCategoryList").isInFocusChain())
         end function
 
-        @describe("subtitle paging")
+        @describe("subtitle column navigation")
 
         @it("enters Jellyfin preferences first from the category list")
         function _()
@@ -1234,9 +1249,6 @@ namespace tests
             onKeyEvent("right", true)
 
             m.assertTrue(m.top.findNode("accountSubtitleModes").isInFocusChain())
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "1 / 2")
-            m.assertTrue(m.top.findNode("subtitlePageDown").visible)
-            m.assertFalse(m.top.findNode("subtitlePageUp").visible)
         end function
 
         @it("returns from burn-in to Retry while account loading has failed")
@@ -1245,19 +1257,16 @@ namespace tests
             m.top.accountSubtitleState = { status: "failed", pending: invalid }
             m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Mode)
             'bs:disable-next-line 1140
-            onKeyEvent("down", true)
+            onKeyEvent("right", true)
             m.assertTrue(m.top.findNode("subtitleBurnInOptions").isInFocusChain())
-            m.assertTrue(m.top.findNode("subtitlePageUp").visible)
-            m.assertFalse(m.top.findNode("subtitlePageDown").visible)
 
             'bs:disable-next-line 1140
-            onKeyEvent("up", true)
+            onKeyEvent("left", true)
 
             m.assertTrue(m.top.findNode("accountSubtitleRetry").isInFocusChain())
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "1 / 2")
         end function
 
-        @it("Up from the first mode stays on page one")
+        @it("Up from the first mode stays on the mode list")
         function _()
             m.showAccountEditor()
             m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Mode)
@@ -1267,10 +1276,9 @@ namespace tests
             onKeyEvent("up", true)
 
             m.assertTrue(m.top.findNode("accountSubtitleModes").isInFocusChain())
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "1 / 2")
         end function
 
-        @it("Down from the last burn-in option stays on page two")
+        @it("Down from the last burn-in option stays on burn-in")
         function _()
             m.showAccountEditor()
             m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.BurnIn)
@@ -1280,7 +1288,6 @@ namespace tests
             onKeyEvent("down", true)
 
             m.assertTrue(m.top.findNode("subtitleBurnInOptions").isInFocusChain())
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "2 / 2")
         end function
 
         @it("keeps local burn-in focusable when the account request fails")
@@ -1292,40 +1299,64 @@ namespace tests
             m.assertTrue(m.top.findNode("subtitleBurnInOptions").isInFocusChain())
         end function
 
-        @it("opens the Jellyfin preferences page for mode focus")
+        @it("shows both columns when account modes receive focus")
         function _()
             m.showAccountEditor()
             m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Mode)
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
-            m.assertFalse(m.top.findNode("subtitleLocalPage").visible)
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "1 / 2")
+            mode = m.top.findNode("accountSubtitleModeCard")
+            burnIn = m.top.findNode("subtitleBurnInCard")
+            m.assertTrue(m.top.findNode("accountSubtitleFields").visible)
+            m.assertTrue(burnIn.visible)
+            m.assertEqual(mode.cardWidth + 16, burnIn.translation[0])
+            m.assertEqual(mode.translation[1], burnIn.translation[1])
+            m.assertEqual(mode.cardHeight, burnIn.cardHeight)
+            m.assertEqual(m.top.findNode("accountSubtitleLanguageCard").translation[1], mode.translation[1] + mode.cardHeight + 16)
+            m.assertTrue(mode.descriptionHeight >= 144)
+            m.assertTrue(burnIn.descriptionHeight >= 240)
             m.assertTrue(m.top.findNode("accountSubtitleModes").isInFocusChain())
         end function
 
-        @it("restores the Jellyfin page after cancelling its language picker")
+        @it("restores the editor after cancelling its language picker")
         function _()
             m.showAccountEditor()
             m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Language)
             m.top.findNode("accountSubtitleLanguage").buttonSelected = true
             'bs:disable-next-line 1140
             onKeyEvent("back", true)
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
+            m.assertTrue(m.top.findNode("accountSubtitleEditor").visible)
             m.assertTrue(m.top.findNode("accountSubtitleLanguage").isInFocusChain())
         end function
 
-        @it("Up from the first burn-in option returns to Edit")
+        @it("Left from burn-in returns to the originating language control")
         function _()
             m.showAccountEditor()
-            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.BurnIn)
-            m.top.findNode("subtitleBurnInOptions").jumpToItem = 0
+            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Language)
             'bs:disable-next-line 1140
-            onKeyEvent("up", true)
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "1 / 2")
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+            m.assertTrue(m.top.findNode("accountSubtitleEditor").visible)
             m.assertTrue(m.top.findNode("accountSubtitleLanguage").isInFocusChain())
         end function
 
-        @it("keeps Retry on page one and focuses modes after success")
+        @it("returns to the highlighted subtitle mode after visiting burn-in")
+        function _()
+            m.showAccountEditor()
+            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Mode)
+            modes = m.top.findNode("accountSubtitleModes")
+            modes.jumpToItem = 3
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            m.assertTrue(m.top.findNode("subtitleBurnInOptions").isInFocusChain())
+            'bs:disable-next-line 1140
+            onKeyEvent("left", true)
+
+            m.assertTrue(modes.isInFocusChain())
+            m.assertEqual(modes.itemFocused, 3)
+        end function
+
+        @it("focuses modes after a successful focused retry")
         function _()
             m.showAccountEditor()
             m.top.accountSubtitleState = { status: "failed", pending: invalid }
@@ -1333,14 +1364,14 @@ namespace tests
 
             m.top.findNode("accountSubtitleRetry").buttonSelected = true
             m.assertTrue(m.top.findNode("accountSubtitleSpinner").hasFocus())
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
+            m.assertTrue(m.top.findNode("accountSubtitleEditor").visible)
             m.assertFalse(m.top.findNode("accountSubtitleRetry").hasFocusVisual)
             m.assertEqual(m.top.accountSubtitleAction.kind, "retry")
             m.top.accountSubtitleState = { status: "loading", pending: invalid }
             m.top.accountSubtitleState = m.readyAccountState()
 
             m.assertTrue(m.top.findNode("accountSubtitleModes").isInFocusChain())
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
+            m.assertTrue(m.top.findNode("accountSubtitleEditor").visible)
         end function
 
         @it("restores Retry focus when a retry fails")
@@ -1354,7 +1385,7 @@ namespace tests
             m.top.accountSubtitleState = { status: "failed", pending: invalid }
 
             m.assertTrue(m.top.findNode("accountSubtitleRetry").isInFocusChain())
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
+            m.assertTrue(m.top.findNode("accountSubtitleEditor").visible)
         end function
 
         @it("allows returning to burn-in during retry without stealing focus on completion")
@@ -1366,11 +1397,11 @@ namespace tests
             m.top.accountSubtitleState = { status: "loading", pending: invalid }
 
             'bs:disable-next-line 1140
-            onKeyEvent("down", true)
+            onKeyEvent("right", true)
             m.top.accountSubtitleState = m.readyAccountState()
 
             m.assertTrue(m.top.findNode("subtitleBurnInOptions").isInFocusChain())
-            m.assertTrue(m.top.findNode("subtitleLocalPage").visible)
+            m.assertTrue(m.top.findNode("subtitleBurnInCard").visible)
             m.assertFalse(m.top.findNode("accountSubtitleSpinner").visible)
         end function
 
@@ -1441,7 +1472,7 @@ namespace tests
             m.top.callFunc("restoreEditorFocus")
 
             m.assertTrue(modes.isInFocusChain())
-            m.assertTrue(m.top.findNode("subtitleAccountPage").visible)
+            m.assertTrue(m.top.findNode("accountSubtitleEditor").visible)
             m.assertInvalid(m.node.focusState.returnFocus)
         end function
 
@@ -1465,56 +1496,6 @@ namespace tests
             m.top.accountSubtitleState = { status: "idle", pending: invalid }
 
             m.assertInvalid(m.node.focusState.returnFocus)
-        end function
-
-        @describe("static subtitle paging label")
-
-        @it("keeps the label visible across burn-in option focus changes")
-        function _()
-            m.showAccountEditor()
-            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.BurnIn)
-            options = m.top.findNode("subtitleBurnInOptions")
-            options.jumpToItem = 2
-
-            m.assertTrue(m.top.findNode("subtitlePageHint").visible)
-            m.assertEqual(m.top.findNode("subtitlePageHint").text, "Additional settings")
-
-            options.jumpToItem = 1
-
-            m.assertTrue(m.top.findNode("subtitlePageHint").visible)
-        end function
-
-        @it("keeps the label visible across subtitle mode focus changes")
-        function _()
-            m.showAccountEditor()
-            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Mode)
-
-            m.assertTrue(m.top.findNode("subtitlePageHint").visible)
-            m.assertEqual(m.top.findNode("subtitlePageHint").text, "Additional settings")
-
-            m.top.findNode("accountSubtitleModes").jumpToItem = 1
-
-            m.assertTrue(m.top.findNode("subtitlePageHint").visible)
-        end function
-
-        @it("keeps the same label when navigating between subtitle pages")
-        function _()
-            m.showAccountEditor()
-            m.node.subtitlePanel.callFunc("focusAccountSubtitleControl", AccountSubtitles.Control.Language)
-
-            'bs:disable-next-line 1140
-            onKeyEvent("down", true)
-
-            m.assertEqual(m.top.findNode("subtitlePageHint").text, "Additional settings")
-            m.assertTrue(m.top.findNode("subtitlePageHint").visible)
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "2 / 2")
-
-            'bs:disable-next-line 1140
-            onKeyEvent("up", true)
-
-            m.assertEqual(m.top.findNode("subtitlePageHint").text, "Additional settings")
-            m.assertTrue(m.top.findNode("subtitlePageHint").visible)
-            m.assertEqual(m.top.findNode("subtitlePageNumber").text, "1 / 2")
         end function
 
         function showAccountEditor()
@@ -2060,6 +2041,7 @@ namespace tests
             count = m.top.findNode("unwatchedEpisodeCountCard")
             options = m.top.findNode("showUnwatchedEpisodeCountOptions")
 
+            m.assertEqual(count.title, "Unwatched episode count")
             m.assertTrue(watched.cardWidth < count.cardWidth)
             m.assertEqual(watched.cardWidth + count.cardWidth + 16, 1160.0)
             m.assertEqual(count.translation, [watched.cardWidth + 16, 308.0])

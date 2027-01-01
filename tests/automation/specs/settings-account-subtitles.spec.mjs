@@ -36,9 +36,9 @@ describe('Starfin Jellyfin account subtitle settings', function () {
     await waitFor(async () => await value('#loadingSpinner.blockInteraction') === false && await value(`${settingsContent}.#accountSubtitleSpinner.control`) === 'stop', 'account request finished', 35000);
   }
 
-  async function openAccountPage() {
+  async function openAccountSettings() {
     await openSettingsFromSystemMenu(environment, categories.accountSubtitles);
-    await waitFor(async () => await value(`${settingsContent}.#subtitleAccountPage.visible`) === true, 'Jellyfin preferences page');
+    await waitFor(async () => await value(`${settingsContent}.#accountSubtitleEditor.visible`) === true, 'subtitle editor');
     await waitFor(async () => await value(`${settingsContent}.#accountSubtitleFields.visible`) === true, 'account subtitle fields loaded', 35000);
     await waitForIdle();
   }
@@ -55,7 +55,7 @@ describe('Starfin Jellyfin account subtitle settings', function () {
 
   before(async function () {
     environment = await ensureAuthenticated();
-    await openAccountPage();
+    await openAccountSettings();
     server = (await value('#overlayHost.0.server')).replace(/\/$/, '');
     token = await value('#overlayHost.0.token');
     original = (await api('/Users/Me')).Configuration;
@@ -96,7 +96,7 @@ describe('Starfin Jellyfin account subtitle settings', function () {
     assert.equal(saved.SubtitleMode, targetMode);
     assert.equal(saved.SubtitleLanguagePreference, before.SubtitleLanguagePreference);
     assert.deepEqual(otherSettings(saved), otherSettings(before));
-    await openAccountPage();
+    await openAccountSettings();
     await captureEvidence(this, 'settings-account-subtitle-mode-saved');
     assert.equal(await value(`${settingsContent}.#accountSubtitleModes.checkedItem`), targetIndex);
   });
@@ -118,7 +118,7 @@ describe('Starfin Jellyfin account subtitle settings', function () {
     if (languageIndex === 0) assert.equal(saved.SubtitleLanguagePreference, '');
     assert.equal(saved.SubtitleMode, before.SubtitleMode);
     assert.deepEqual(otherSettings(saved), otherSettings(before));
-    await openAccountPage();
+    await openAccountSettings();
     assert.equal(await value(`${settingsContent}.#accountSubtitleCurrentLanguage.text`), pendingLanguageLabel);
   });
 
@@ -131,7 +131,7 @@ describe('Starfin Jellyfin account subtitle settings', function () {
     await environment.ecp.sendKeypress(environment.ecp.Key.Back);
     await waitFor(async () => await value(`${settingsContent}.#accountSubtitlePicker.visible`) === false, 'language picker dismissed');
     assert.equal(await value(`${settingsContent}.#accountSubtitleCurrentLanguage.text`), previous);
-    assert.equal(await value(`${settingsContent}.#subtitleAccountPage.visible`), true);
+    assert.equal(await value(`${settingsContent}.#accountSubtitleEditor.visible`), true);
     assert.equal(await environment.odc.isInFocusChain({ base: 'scene', keyPath: `${settingsContent}.#accountSubtitleLanguage` }), true);
     assert.deepEqual((await api('/Users/Me')).Configuration, before);
   });

@@ -6,7 +6,7 @@ available, with Jellyfin's percentage as a fallback. A watched movie or episode
 with no saved position shows only its watched check.
 
 Settings > Current user > Theme contains side-by-side Watched indicator and
-Show unwatched episode count cards below the theme choices. Their widths follow
+Unwatched episode count cards below the theme choices. Their widths follow
 the measured headings so trailing space is equal, with a 16px gap. Left/Right moves between badge cards, Up returns
 to the theme choices, and Left from Watched indicator returns to categories.
 
@@ -37,7 +37,7 @@ are ignored while login is visible. Theme previews do not change the badge style
 
 ## Remaining unwatched episodes
 
-Settings > Current user > Theme contains **Show unwatched episode count**, with
+Settings > Current user > Theme contains **Unwatched episode count**, with
 Off, Subtle, and High contrast choices. The default is Off for existing and new accounts. This
 preference applies to Series and Season artwork on every surface that already
 supports watched badges, including season summary artwork in episode lists.
@@ -192,15 +192,15 @@ no persistence-completion signal or automatic retry is currently implemented.
 ### Settings navigation
 
 Theme choices occupy the full-width top card. Watched indicator is the left
-badge card; Show unwatched episode count is the right badge card. Right from
+badge card; Unwatched episode count is the right badge card. Right from
 Watched indicator enters the count choices, and Left returns, preserving the
 option row where possible. Down from the last theme choice enters Watched
 indicator. Up from the first option in either badge card returns to Theme.
 Captured editor focus restores the appropriate badge card after save failure.
 
-TV settings retain their original single-page layout: TV episode list scroll,
-Show season summary card in TV episode list, and TV artwork in "Next Up" and
-"Continue Watching", in that order. There are no TV page indicators or fades.
+TV settings include TV episode list scroll and Show season summary card in TV
+episode list. Home settings include TV artwork in "Continue Watching" and
+"Next Up". There are no TV page indicators or fades.
 
 Functional coverage includes batched badge inputs, layout/measurement reuse,
 count sizes, style independence, eligibility,

@@ -182,7 +182,7 @@ refresh eligible to present messages.
 
 ## Episode artwork preference
 
-Settings > TV includes "TV artwork in Next Up and Continue Watching", stored
+Settings > Home includes **TV artwork in "Continue Watching" and "Next Up"**, stored
 per account as
 `home-episode-images`: `series`, `episode-with-logo`, or `episode-without-logo`. The options
 are Series artwork, Episode thumbnail with logo, and Episode thumbnail without

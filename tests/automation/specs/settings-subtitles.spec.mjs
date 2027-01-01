@@ -18,20 +18,12 @@ describe('Starfin Subtitles settings persistence', function () {
       const focused = async (nodeId) => environment.odc.isInFocusChain({ base: 'scene', keyPath: `${settingsContent}.#${nodeId}` });
       await waitFor(async () => await focused('accountSubtitleModes') === true,
         'subtitle modes to load and receive focus', 35000);
-      await environment.odc.setValue({
-        base: 'scene', keyPath: `${settingsContent}.#accountSubtitleModes.jumpToItem`, value: 4
-      });
-      await waitFor(async () => await value('#accountSubtitleModes.itemFocused') === 4, 'the last subtitle mode');
-      await environment.ecp.sendKeypress(environment.ecp.Key.Down);
-      await waitFor(async () => await focused('accountSubtitleLanguage') === true, 'Edit to receive focus');
-      await environment.ecp.sendKeypress(environment.ecp.Key.Down);
-      await waitFor(async () =>
-        await value('#subtitleLocalPage.visible') === true &&
-        await value('#subtitleAccountPage.visible') === false &&
-        await focused('subtitleBurnInOptions') === true &&
-        await value('#subtitleBurnInOptions.itemFocused') === 0,
-      'burn-in page to open with its first option focused');
-
+      await environment.ecp.sendKeypress(environment.ecp.Key.Right);
+      await waitFor(async () => await focused('subtitleBurnInOptions'), 'burn-in column to receive focus');
+      const currentIndex = await value('#subtitleBurnInOptions.itemFocused');
+      for (let index = 0; index < currentIndex; index++) {
+        await environment.ecp.sendKeypress(environment.ecp.Key.Up);
+      }
       for (let index = 0; index < testCase.index; index++) {
         await environment.ecp.sendKeypress(environment.ecp.Key.Down);
       }
