@@ -51,7 +51,6 @@ sub report(id as string, status as string, position as float, duration as float,
     request.duration = duration
     request.isFinished = finished
     request.isPaused = paused
-    request.timeoutMs = 10000
     request.attempt = 0
     if status = Playstate.Status.Update and m.reporting.queue.Count() > 0 then
         lastIndex = m.reporting.queue.Count() - 1
@@ -76,13 +75,27 @@ end sub
 ' startActiveReport
 '-------------------------------------------------------------------------------
 sub startActiveReport()
-    request = {}
-    request.Append(m.reporting.active)
-    ' Durable writes may outlive login; correlate authentication failures by token.
-    request.Delete("accountKey")
     ' Keep the same request and retry budget until a node accepts the write.
-    m.reporting.waitingForTask = not m.reportTaskPool.Run(request)
+    m.reporting.waitingForTask = not m.reportTaskPool.Run(buildRequest(m.reporting.active))
 end sub
+
+'-------------------------------------------------------------------------------
+' buildRequest
+'-------------------------------------------------------------------------------
+function buildRequest(reportEntry as object) as object
+    return {
+        requestId: reportEntry.requestId
+        sessionGeneration: reportEntry.sessionGeneration
+        itemId: reportEntry.itemId
+        status: reportEntry.status
+        position: reportEntry.position
+        isPaused: reportEntry.isPaused
+        playSessionId: reportEntry.playSessionId
+        mediaSourceId: reportEntry.mediaSourceId
+        playMethod: reportEntry.playMethod
+        canSeek: reportEntry.canSeek
+    }
+end function
 
 '-------------------------------------------------------------------------------
 ' onReportTaskStateChanged
@@ -101,7 +114,7 @@ sub onReportResponse(event as object)
     if request = invalid or response = invalid then return
     if Number.ToInteger(response.requestId, -1) <> request.requestId then return
     if request.status = Playstate.Status.Stop then
-        if response.ok <> true and request.attempt = 0 then
+        if response.ok <> true and response.staleSession <> true and request.attempt = 0 then
             request.attempt = 1
             m.reporting.sequence++
             request.requestId = m.reporting.sequence

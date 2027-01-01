@@ -36,6 +36,14 @@ namespace tests
         end function
 
         protected override function afterEach()
+            if m.logCollector <> invalid then
+                if m.hadLogService then
+                    m.global.logService = m.previousLogService
+                else
+                    m.global.removeField("logService")
+                end if
+                m.logCollector = invalid
+            end if
             getGlobalAa().Delete("apiFixture")
             if m.hadSessionField then
                 m.global.authSession = m.previousSession
@@ -59,7 +67,7 @@ namespace tests
             m.assertEqual(params.userId, "a/b")
             m.assertEqual(request.headers.Authorization, JellyfinAuth.BuildAuthorizationHeader("fixture"))
             m.assertInvalid(request.token)
-            m.assertEqual(request.timeoutMs, 60000)
+            m.assertEqual(request.timeoutMs, 30000)
             m.assertTrue(request.displayRequest)
         end function
 
@@ -155,9 +163,35 @@ namespace tests
             m.assertEqual(getGlobalAa().apiFixture.events.Count(), 0)
         end function
 
+        private sub captureLogs()
+            m.hadLogService = m.global.hasField("logService")
+            if m.hadLogService then
+                m.previousLogService = m.global.logService
+            else
+                m.global.addField("logService", "node", false)
+            end if
+            m.logCollector = CreateObject("roSGNode", "Node")
+            m.logCollector.addField("appendRequested", "string", true)
+            m.global.logService = m.logCollector
+        end sub
+
+        @it("logs the operation and generations when dispatch is skipped")
+        function _()
+            m.captureLogs()
+            oldGeneration = m.generation - 1
+            JellyfinApi.Delete("/Videos/ActiveEncodings", { PlaySessionId: "private-id" }, { sessionGeneration: oldGeneration, logAction: "encoding cleanup" })
+
+            expected = "[JellyfinApi] Skipped encoding cleanup before send: session changed (request generation " + oldGeneration.ToStr() + ", active generation " + m.generation.ToStr() + ")."
+            m.assertEqual(Right(m.logCollector.appendRequested, Len(expected)), expected)
+            m.assertEqual(Instr(1, m.logCollector.appendRequested, "private-id"), 0)
+        end function
+
         @it("blocks a queued write from an earlier generation")
         function _()
+            m.captureLogs()
             result = JellyfinApi.Post("/Items", "", {}, { sessionGeneration: m.generation - 1 })
+
+            m.assertTrue(Instr(1, m.logCollector.appendRequested, "Skipped POST before send") > 0)
 
             m.assertTrue(result.staleSession)
             m.assertEqual(getGlobalAa().apiFixture.calls, 0)
@@ -168,12 +202,14 @@ namespace tests
         @it("discards a late 401 after the same account signs in again with the same token")
         function _()
             fixture = getGlobalAa().apiFixture
+            m.captureLogs()
             fixture.reauthenticate = true
             fixture.response = { ok: false, status: 401, authExpired: true }
 
             result = JellyfinApi.Get("/Items", {}, { sessionGeneration: m.generation })
 
             m.assertEqual(fixture.calls, 1)
+            m.assertEqual(m.logCollector.appendRequested, "")
             m.assertEqual(AuthSession.Current().sessionGeneration, m.generation + 1)
             m.assertTrue(result.staleSession)
             m.assertInvalid(result.authExpired)

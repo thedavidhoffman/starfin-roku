@@ -1,0 +1,53 @@
+import "pkg:/source/task-lifecycle/TaskControl.bs"
+
+class TaskRunner
+    private taskType as string
+    private responseHandler as string
+    private activeTasks as object
+
+    '---------------------------------------------------------------------------
+    ' new
+    '---------------------------------------------------------------------------
+    sub new(taskType as string, responseHandler as string)
+        m.taskType = taskType
+        m.responseHandler = responseHandler
+        m.activeTasks = GetGlobalAA().top.createChild("Group")
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' Run
+    '---------------------------------------------------------------------------
+    sub Run(request as object)
+        task = m.activeTasks.createChild(m.taskType)
+        task.observeFieldScoped("response", m.responseHandler)
+        task.observeFieldScoped("state", "onTaskRunnerTaskStateChanged")
+        task.request = request
+        task.control = TaskControl.Command.Run
+    end sub
+
+    '---------------------------------------------------------------------------
+    ' StopAll
+    '---------------------------------------------------------------------------
+    sub StopAll()
+        for each task in m.activeTasks.getChildren(-1, 0)
+            task.unobserveFieldScoped("response")
+            task.unobserveFieldScoped("state")
+            task.control = TaskControl.Command.Stop
+            m.activeTasks.removeChild(task)
+        end for
+    end sub
+end class
+
+'-------------------------------------------------------------------------------
+' onTaskRunnerTaskStateChanged
+'-------------------------------------------------------------------------------
+sub onTaskRunnerTaskStateChanged(event as object)
+    state = event.getData()
+    if state <> TaskControl.State.Stopped and state <> TaskControl.State.Done then return
+
+    task = event.getRoSGNode()
+    activeTasks = task.getParent()
+    if activeTasks = invalid then return
+    task.unobserveFieldScoped("state")
+    activeTasks.removeChild(task)
+end sub

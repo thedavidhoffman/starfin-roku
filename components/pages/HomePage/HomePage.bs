@@ -419,7 +419,9 @@ sub runHomeTask(action as string, componentName as string, responseHandler as st
     m.tasks[action] = task
     m.top.taskCreated = task
     task.observeField("response", responseHandler)
-    task.request = buildHomeTaskRequest(request)
+    workerRequest = buildHomeTaskRequest(request)
+    if componentName = "LiveTvOnNowTask" and request.limit <> invalid then workerRequest.limit = request.limit
+    task.request = workerRequest
     m.homeState.sync.attempted[action] = task.request.homeRevision
     task.control = TaskControl.Command.Run
 end sub
@@ -428,11 +430,12 @@ end sub
 ' buildHomeTaskRequest
 '-------------------------------------------------------------------------------
 function buildHomeTaskRequest(request as object) as object
-    taskRequest = cloneRequest(request)
-    taskRequest.homeRevision = m.homeState.sync.revision
-    taskRequest.homeQueryId = m.homeState.queryId
-    taskRequest.homeSessionKey = m.homeState.sessionKey
-    return taskRequest
+    return {
+        sessionGeneration: request.sessionGeneration
+        homeRevision: m.homeState.sync.revision
+        homeQueryId: m.homeState.queryId
+        homeSessionKey: m.homeState.sessionKey
+    }
 end function
 
 '-------------------------------------------------------------------------------
@@ -654,6 +657,7 @@ sub runLatestMediaTasks(onlyLibraries = invalid as dynamic)
 
         request = buildHomeTaskRequest(m.homeState.request)
         request.parentId = library.id
+        if m.homeState.request.limit <> invalid then request.limit = m.homeState.request.limit
         task.request = request
         m.homeState.sync.attempted["latest:" + libraryId] = request.homeRevision
         task.control = TaskControl.Command.Run
@@ -1131,20 +1135,6 @@ function isLiveTvLibrary(item as dynamic) as boolean
 end function
 
 '-------------------------------------------------------------------------------
-' cloneRequest
-'-------------------------------------------------------------------------------
-function cloneRequest(request as object) as object
-    clone = {}
-    if request = invalid then return clone
-
-    for each key in request
-        clone[key] = request[key]
-    end for
-
-    return clone
-end function
-
-'-------------------------------------------------------------------------------
 ' onKeyEvent
 '-------------------------------------------------------------------------------
 function onKeyEvent(key as string, press as boolean) as boolean
@@ -1284,7 +1274,7 @@ sub refreshEpisodeCounts()
             end for
         end if
     end for
-    m.episodeCountRefresh.request = { sessionGeneration: request.sessionGeneration, server: request.server, token: request.token, userId: request.userId, items: items }
+    m.episodeCountRefresh.request = { sessionGeneration: request.sessionGeneration, items: items }
 end sub
 
 '-------------------------------------------------------------------------------

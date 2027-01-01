@@ -1,3 +1,4 @@
+import "pkg:/source/diagnostics/Logger.bs"
 import "pkg:/source/api/AuthToken.bs"
 import "pkg:/source/api/HttpClient.bs"
 import "pkg:/source/api/JellyfinAuth.bs"
@@ -42,7 +43,13 @@ namespace JellyfinApi
         session = AuthSession.Current()
 
         ' stale session check
-        if options.sessionGeneration <> invalid and options.sessionGeneration <> session.sessionGeneration then 
+        if options.sessionGeneration <> invalid and options.sessionGeneration <> session.sessionGeneration then
+            collector = invalid
+            if m.global <> invalid then collector = m.global.logService
+            log = new Logger("JellyfinApi", collector)
+            operation = Strings.ToString(options.logAction)
+            if operation = "" then operation = httpMethod
+            log.write("Skipped " + operation + " before send: session changed (request generation " + Strings.ToString(options.sessionGeneration) + ", active generation " + Strings.ToString(session.sessionGeneration) + ").")
             return __StaleSession()
         end if
 
@@ -72,7 +79,7 @@ namespace JellyfinApi
 
         ' Callers can override defaults such as the timeout and supply additional HTTP headers, 
         ' but they cannot override the Authorization header.
-        settings = { displayRequest: true, timeoutMs: 60000, jsonFlags: "", logAction: "" }
+        settings = { displayRequest: true, timeoutMs: HttpClient.DefaultTimeoutMs, jsonFlags: "", logAction: "" }
         settings.Append(options)
         headers = JellyfinAuth.BuildTokenHeaders(session.token)
         if settings.headers <> invalid then

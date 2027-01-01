@@ -32,7 +32,7 @@ response = JellyfinApi.Users.GetItems(params, options)
 Supply the serialized POST body with the field casing required by Jellyfin.
 Options support `headers`, `timeoutMs`, `displayRequest`, `jsonFlags` and
 `logAction`. JellyfinApi supplies Authorization from the session and ignores
-caller overrides. HttpClient handles transport, logging and response parsing.
+caller overrides. The shared HTTP timeout is 30 seconds per request. HttpClient handles transport, logging and response parsing.
 Discovery, password login, Quick Connect, saved-token validation and logout use
 `JellyfinApi.Authentication` with the selected server and the credentials for that
 operation. These calls can run before an active session exists. External metadata
@@ -63,11 +63,11 @@ the original request against the active session before sending the device profil
 
 ## Playback reports and cleanup
 
-`JellyfinApi.Playback.Report` posts start, progress and stop reports with the
-original playback credentials and timeout. Trailer cleanup uses the same captured-session path to stop the original encoding. `CloseLiveStream` uses those same
-credentials and a five-second timeout for failed negotiations. These operations
-can finish after the playback page closes. A rejected token is identified by its
-fingerprint so AuthController can compare it with the current token.
+Playback reports, failed-tune live stream closure, and trailer encoding cleanup
+use the session generation captured for playback. Leaving the player allows
+queued requests to finish. Start, progress, and stop reports use a ten-second
+timeout for movies, episodes, audio, and Live TV. If the viewer signs out before
+dispatch, the shared API skips the old request. Failed-tune live stream cleanup has a five-second timeout. Trailer encoding cleanup uses the shared HTTP timeout.
 
 ## User items and Starbase templates
 
@@ -86,7 +86,7 @@ Import `pkg:/source/api/Dvd.bs` for `JellyfinApi.Starbase.Dvd`. Each operation r
 the generation captured when MainScene opened the DVD browser.
 
 - `GetLibraries`, `GetLibrary` and `GetDiscManifest` load the catalog, titles and disc.
-  Bookmark refresh uses the same library endpoint. `GetFilters` has a three-second timeout.
+  Bookmark refresh uses the same library endpoint. `GetFilters` uses the shared HTTP timeout.
 - `CreateSession`, `GetSession`, `SendCommand`, `SendHeartbeat`, `GetPlaylist` and
   `DeleteSession` use a ten-second timeout and double-precision JSON parsing.
   Commands carry their action for logging. Playlist readiness uses the API,
@@ -106,9 +106,16 @@ during transport discards the response, including a late 401. Both cases return
 results. A write already sent may still take effect on the original server.
 Tasks retain responsibility for cancellation, pagination and response correlation.
 
+Callers build worker requests from the fields each task consumes. Page settings, navigation state, and retry bookkeeping stay with the owner.
+
 Authenticated tasks carry the issuing session generation through queued requests, retries
 and follow-up calls. They pass it to JellyfinApi alongside any transport options.
-Playback reports and cleanup use the captured credentials as described above.
+Workers validate the issuing generation and their operation-specific inputs with
+`TaskRequest.ValidateFields()`. A worker that resolves media or artwork URLs also
+receives the server. Channel discovery keeps the viewer ID for response matching,
+and guide schedules use it in the POST body. Owners retain their full session
+context when creating Roku media nodes or tracking account-specific operations.
+When a generation mismatch prevents dispatch, the diagnostic log records the operation and both generations. Calls without an operation label log the HTTP method. A late response does not produce a skipped-dispatch entry.
 
 A signed-out call without a stale session guard returns `authenticationRequired` without contacting the server
 or publishing an expiry event. For a current authenticated 401, JellyfinApi

@@ -33,6 +33,7 @@ On a shelf refresh, Home uses the playback dates already present in Continue
 Watching. A fresh episode date can bring a series back while its lookup is
 pending. Next Up can return an unwatched future episode, so Home checks the
 latest episode activity once for each affected series across both shelves.
+Each lookup uses the shared 30-second HTTP timeout.
 Each successful lookup updates its series as soon as it arrives, including
 when Jellyfin reports older or empty history. A failed lookup keeps the best
 playback evidence Home has and can retry on the next refresh. Results from

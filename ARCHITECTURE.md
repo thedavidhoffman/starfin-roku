@@ -47,7 +47,7 @@ owners of their own loading and rendering lifecycles.
   mirror the source layout under `tests/rooibos/specs/features/api/`.
   [JellyfinApi](.docs/feature/jellyfin-api.md) uses AuthSession for authenticated
   requests to the active server. Tasks also use its endpoint modules for sign-in,
-  captured-session playback cleanup and trickplay sheet downloads. HttpClient owns JSON transport and response parsing.
+  playback cleanup and trickplay sheet downloads. HttpClient owns JSON transport and response parsing.
 - `features/auth/` owns login, account selection, server discovery, Quick Connect,
   authentication tasks, credential storage, request authentication helpers and
   the runtime session. All three builds retain the existing package paths.
@@ -234,8 +234,10 @@ SettingsContent captures return focus and retains the complete local settings
 snapshot. SettingsSubtitlesPanel owns both editor pages, the language picker,
 and subtitle control focus. The account task receives explicit session data.
 
-- Pass session and feature context explicitly in request assocarrays, including
-  values such as `server`, `token`, `userId`, library IDs, and item IDs.
+- For active-session Jellyfin requests, pass the issuing `sessionGeneration` and
+  operation inputs such as library and item IDs. Include `server` for workers
+  that resolve media URLs, or `userId` for a request body or response correlation
+  that needs it. Playback reports and cleanup carry the generation of the session that started playback.
 - Task responses should include a success field, correlation identity such as
   `itemId` or query ID, payload data on success, and an error message on failure.
 - Use `AsyncLifecycle` when responses can arrive after a page changes. Use
@@ -778,7 +780,7 @@ AudioPlayer owns track selection and player observations. The scene-lifetime
 AudioPlaybackReporter owns ordered audio reporting and terminal retry independently
 of page teardown. MainScene supplies its reference and routes account-matched outcome
 events, without owning report queues or API calls. PlaystateTask remains the API
-boundary, with optional correlation and timeout parameters preserving video callers.
+boundary. Audio, video, and Live TV reports share the ten-second timeout in JellyfinApi.Playback.Report.
 Home defers listening snapshots while terminal writes are pending. Completion focus
 is established before acknowledgment messages capture their return target.
 

@@ -24,9 +24,9 @@ namespace tests
             m.assertEqual(response.errorMessage, "Invalid request.")
         end function
 
-        @it("rejects a missing user ID")
+        @it("rejects a missing session generation")
         function _()
-            m.node.top.request = { server: "server", token: "token", libraryId: "library" }
+            m.node.top.request = { libraryId: "library" }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -34,13 +34,13 @@ namespace tests
             response = m.node.top.response
             m.assertFalse(response.ok)
             m.assertEqual(response.action, "videoLibrary")
-            m.assertEqual(response.errorMessage, "Invalid request userId.")
+            m.assertEqual(response.errorMessage, "Invalid request sessionGeneration.")
             m.assertEqual(response.libraryId, "library")
         end function
 
         @it("rejects a missing library ID")
         function _()
-            m.node.top.request = { server: "server", token: "token", userId: "user" }
+            m.node.top.request = { sessionGeneration: 7 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -61,7 +61,7 @@ namespace tests
                 getGlobalAa().mixedLibraryUrl = requestUrl
                 return { ok: true, data: { Items: [{ Id: "recorded-episode", Type: "Episode" }], TotalRecordCount: 101 } }
             end function)
-            m.top.request = { server: "http://server", token: "token", userId: "user", libraryId: "dvr-1", collectionType: "mixed", includeItemTypes: "Movie,Episode,Video", pageStartIndex: 100, queryId: 2 }
+            m.top.request = { sessionGeneration: 7, libraryId: "dvr-1", collectionType: "mixed", includeItemTypes: "Movie,Episode,Video", pageStartIndex: 100, queryId: 2 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -91,7 +91,7 @@ namespace tests
                 return { ok: true, data: { Items: [{ Id: "partial-episode" }], TotalRecordCount: 101 } }
             end function)
             m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "http://server", token: "token", userId: "viewer", sessionGeneration: 7 })
-            m.top.request = { server: "http://server", token: "token", userId: "viewer", libraryId: "recordings", collectionType: "recordings", pageStartIndex: 100 }
+            m.top.request = { sessionGeneration: 7, libraryId: "recordings", collectionType: "recordings", pageStartIndex: 100 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -110,52 +110,36 @@ namespace tests
 
         @describe("request timeouts")
 
-        @it("allows movie library requests up to 120 seconds")
+        @it("uses the shared HTTP deadline for movie browsing")
         function _()
-            'bs:disable-next-line 1140
-            timeoutMs = getVideoLibraryTimeoutMs({ collectionType: "movies" })
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().catalogTimeoutMs = timeoutMs
+                return { ok: true, data: { Items: [], TotalRecordCount: 0 } }
+            end function)
+            m.top.request = { sessionGeneration: 7, libraryId: "movies", collectionType: "movies" }
 
-            m.assertEqual(timeoutMs, 120000)
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(getGlobalAa().catalogTimeoutMs, 30000)
+            getGlobalAa().Delete("catalogTimeoutMs")
         end function
 
-        @it("allows TV library requests up to 120 seconds")
+        @it("uses the shared HTTP deadline for non-alphabetic TV browsing")
         function _()
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().catalogTimeoutMs = timeoutMs
+                return { ok: true, data: { Items: [], TotalRecordCount: 0 } }
+            end function)
+            m.top.request = { sessionGeneration: 7, libraryId: "shows", collectionType: "tvshows", startsWith: "#" }
+
             'bs:disable-next-line 1140
-            timeoutMs = getVideoLibraryTimeoutMs({ collectionType: "tvshows" })
+            executeRequest()
 
-            m.assertEqual(timeoutMs, 120000)
-        end function
-
-        @it("keeps collection-content requests at 60 seconds")
-        function _()
-            'bs:disable-next-line 1140
-            timeoutMs = getVideoLibraryTimeoutMs({ collectionType: "collection" })
-
-            m.assertEqual(timeoutMs, 60000)
-        end function
-
-        @it("keeps playlist requests at 60 seconds")
-        function _()
-            'bs:disable-next-line 1140
-            timeoutMs = getVideoLibraryTimeoutMs({ collectionType: "playlist" })
-
-            m.assertEqual(timeoutMs, 60000)
-        end function
-
-        @it("keeps music-video requests at 60 seconds")
-        function _()
-            'bs:disable-next-line 1140
-            timeoutMs = getVideoLibraryTimeoutMs({ collectionType: "musicvideos" })
-
-            m.assertEqual(timeoutMs, 60000)
-        end function
-
-        @it("uses 60 seconds for an unspecified library mode")
-        function _()
-            'bs:disable-next-line 1140
-            timeoutMs = getVideoLibraryTimeoutMs({})
-
-            m.assertEqual(timeoutMs, 60000)
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(getGlobalAa().catalogTimeoutMs, 30000)
+            getGlobalAa().Delete("catalogTimeoutMs")
         end function
 
         @describe("non-alphabetic requests")
@@ -262,7 +246,7 @@ namespace tests
                 context.watchTaskUrls.Push(requestUrl)
                 return { ok: true, data: { Items: [], TotalRecordCount: 0 } }
             end function)
-            m.top.request = { server: "http://server", token: "token", userId: "user", libraryId: "library", includeItemTypes: "Series", collectionType: "tvshows", watchStatus: "Watched", sortBy: "SortName", sortOrder: "Descending", startsWith: "A", pageStartIndex: 100 }
+            m.top.request = { sessionGeneration: 7, libraryId: "library", includeItemTypes: "Series", collectionType: "tvshows", watchStatus: "Watched", sortBy: "SortName", sortOrder: "Descending", startsWith: "A", pageStartIndex: 100 }
             'bs:disable-next-line 1140
             executeRequest()
 
@@ -284,7 +268,7 @@ namespace tests
                 context.watchTaskUrls.Push(requestUrl)
                 return { ok: true, data: { Items: [], TotalRecordCount: 0 } }
             end function)
-            m.top.request = { server: "http://server", token: "token", userId: "user", libraryId: "library", includeItemTypes: "Series", collectionType: "tvshows", watchStatus: "Unwatched", sortBy: "SortName", sortOrder: "Descending", startsWith: "A", pageStartIndex: 100 }
+            m.top.request = { sessionGeneration: 7, libraryId: "library", includeItemTypes: "Series", collectionType: "tvshows", watchStatus: "Unwatched", sortBy: "SortName", sortOrder: "Descending", startsWith: "A", pageStartIndex: 100 }
             'bs:disable-next-line 1140
             executeRequest()
 
@@ -306,7 +290,7 @@ namespace tests
                 context.watchTaskUrls.Push(requestUrl)
                 return { ok: true, data: { Items: [{ Id: "hash", Name: "1 title", SortName: "1 title" }], TotalRecordCount: 1 } }
             end function)
-            request = { server: "http://server", token: "token", userId: "user", libraryId: "library", watchStatus: "Watched", sortBy: "SortName", sortOrder: "Ascending" }
+            request = { sessionGeneration: 7, libraryId: "library", watchStatus: "Watched", sortBy: "SortName", sortOrder: "Ascending" }
             'bs:disable-next-line 1140
             loadNonAlphabeticPage(request, { filters: "IsPlayed" }, 0, 1)
             request.watchStatus = "Unwatched"

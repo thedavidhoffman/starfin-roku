@@ -45,7 +45,7 @@ entries are rejected before joining. `Arrays.IsArray()` checks for Roku's `ifArr
 interface without validating element types. Entry contents are preserved without whitespace
 validation. Documents exceeding 1,000,000 UTF-8 bytes are rejected without trimming
 or sending. There are no
-automatic retries. The request timeout is 30 seconds; capability checks use 15 seconds.
+automatic retries. Both capability checks and uploads use the shared 30-second HTTP timeout.
 
 Success opens an acknowledgment containing Jellyfin's `FileName`. A successful
 response without a filename explicitly says the log was accepted without one.

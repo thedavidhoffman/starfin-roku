@@ -11,32 +11,47 @@ namespace tests
 
         @describe("preference loading")
 
-        @it("requires an explicit user id")
+        @it("rejects a missing session generation before sending an HTTP request")
         function _()
-            m.top.request = { server: "http://server", token: "token" }
+            m.top.request = {}
+            getGlobalAa().homePreferencesHttpCalled = false
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().homePreferencesHttpCalled = true
+                return { ok: true, data: {} }
+            end function)
 
             'bs:disable-next-line 1140
             executeRequest()
 
+            httpCalled = getGlobalAa().homePreferencesHttpCalled
+            getGlobalAa().Delete("homePreferencesHttpCalled")
+            m.assertFalse(httpCalled)
+            m.assertEqual(m.top.response.failureKind, "invalidRequest")
+            m.assertEqual(m.top.response.errorMessage, "Invalid request sessionGeneration.")
             m.assertFalse(m.top.response.ok)
             m.assertEqual(m.top.response.action, "homePreferences")
         end function
 
         @it("publishes the display preferences payload")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user" }
-            m.stubCall(HttpClient.Request, { ok: true, data: { CustomPrefs: { homesection0: "nextup" } } })
+            m.top.request = { sessionGeneration: 7 }
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().homePreferenceTimeoutMs = timeoutMs
+                return { ok: true, data: { CustomPrefs: { homesection0: "nextup" } } }
+            end function)
 
             'bs:disable-next-line 1140
             executeRequest()
 
             m.assertTrue(m.top.response.ok)
+            m.assertEqual(getGlobalAa().homePreferenceTimeoutMs, HttpClient.DefaultTimeoutMs)
+            getGlobalAa().Delete("homePreferenceTimeoutMs")
             m.assertEqual(m.top.response.payload.CustomPrefs.homesection0, "nextup")
         end function
 
         @it("preserves authentication failure details")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user" }
+            m.top.request = { sessionGeneration: 7 }
             m.stubCall(HttpClient.Request, { ok: false, status: 401, authExpired: true })
 
             'bs:disable-next-line 1140
@@ -48,7 +63,7 @@ namespace tests
 
         @it("preserves timeout failures for the Home fallback")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user" }
+            m.top.request = { sessionGeneration: 7 }
             m.stubCall(HttpClient.Request, { ok: false, failureKind: "timeout" })
 
             'bs:disable-next-line 1140

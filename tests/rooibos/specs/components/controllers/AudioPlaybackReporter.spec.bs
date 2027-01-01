@@ -7,7 +7,7 @@ namespace tests
         protected override function beforeEach()
             m.reporter = CreateObject("roSGNode", "AudioPlaybackReporterTestHarness")
             m.top.appendChild(m.reporter)
-            m.id = m.reporter.callFunc("beginSession", { server: "http://server", token: "token", userId: "user", accountKey: "account", itemId: "track", playSessionId: "play", mediaSourceId: "source" })
+            m.id = m.reporter.callFunc("beginSession", { server: "http://server", sessionGeneration: 7, userId: "user", accountKey: "account", itemId: "track", playSessionId: "play", mediaSourceId: "source" })
         end function
 
         protected override function afterEach()
@@ -48,7 +48,8 @@ namespace tests
 
         sub verifyWaitingReport()
             m.assertEqual(m.dispatchTasks[1].request.status, "stop")
-            m.assertEqual(m.dispatchTasks[1].request.attempt, 0)
+            m.assertEqual(m.node.reporting.active.attempt, 0)
+            m.assertFalse(m.dispatchTasks[1].request.DoesExist("attempt"))
             m.completeDispatch(m.dispatchTasks[1].request.requestId)
             m.assertEqual(m.top.mediaChange.reportState, "saved")
             m.done()
@@ -90,7 +91,6 @@ namespace tests
             retry = m.dispatchTasks[0].request
             m.assertEqual(retry.status, "stop")
             m.assertEqual(retry.position, 20.0)
-            m.assertEqual(retry.attempt, 1)
             m.assertNotEqual(retry.requestId, stoppedId)
             m.assertEqual(m.top.mediaChange.reportState, "pending")
             m.completeDispatch(stoppedId)
@@ -99,17 +99,36 @@ namespace tests
             m.assertEqual(m.top.mediaChange.reportState, "saved")
         end function
 
-        @it("dispatches captured credentials without the account-key authentication shortcut")
+        @it("settles a stale stop and dispatches the next track without retrying")
+        function _()
+            id = m.prepareDispatch()
+            m.top.callFunc("report", id, "start", 0.0, 100.0)
+            m.top.callFunc("report", id, "stop", 20.0, 100.0)
+            nextId = m.top.callFunc("beginSession", { sessionGeneration: 8, itemId: "next" })
+            m.top.callFunc("report", nextId, "start", 0.0, 100.0)
+
+            m.completeDispatch(m.dispatchTasks[0].request.requestId)
+            m.completeDispatch(m.dispatchTasks[1].request.requestId, false, true)
+
+            m.assertEqual(m.top.mediaChange.reportState, "failed")
+            m.assertEqual(m.dispatchTasks[0].request.itemId, "next")
+            m.assertEqual(m.dispatchTasks[0].request.sessionGeneration, 8)
+        end function
+
+        @it("dispatches the issuing generation and retains account identity for media changes")
         function _()
             id = m.prepareDispatch()
             m.top.callFunc("report", id, "start", 0.0, 100.0)
 
             request = m.dispatchTasks[0].request
-            m.assertEqual(request.server, "http://server")
-            m.assertEqual(request.token, "captured-token")
-            m.assertEqual(request.userId, "user")
+            m.assertEqual(request.sessionGeneration, 7)
+            m.assertInvalid(request.server)
+            m.assertInvalid(request.userId)
+            m.assertInvalid(request.token)
             m.assertFalse(request.DoesExist("accountKey"))
-            m.assertEqual(request.timeoutMs, 10000)
+            m.assertFalse(request.DoesExist("reportId"))
+            m.assertFalse(request.DoesExist("duration"))
+            m.assertInvalid(request.timeoutMs)
             m.top.callFunc("report", id, "stop", 20.0, 100.0)
             m.assertEqual(m.top.mediaChange.accountKey, "account")
         end function
@@ -126,11 +145,11 @@ namespace tests
             m.node.reporting = { sequence: 0, sessions: {}, queue: [], active: invalid, waitingForTask: false }
             m.node.reportTaskPool.nodes = m.dispatchTasks
             m.node.reportTaskPool.nextIndex = 0
-            return m.top.callFunc("beginSession", { server: "http://server", token: "captured-token", userId: "user", accountKey: "account", itemId: "track" })
+            return m.top.callFunc("beginSession", { server: "http://server", sessionGeneration: 7, userId: "user", accountKey: "account", itemId: "track" })
         end function
 
-        sub completeDispatch(requestId as integer, ok = true as boolean)
-            event = { response: { ok: ok, requestId: requestId }, getData: function()
+        sub completeDispatch(requestId as integer, ok = true as boolean, staleSession = false as boolean)
+            event = { response: { ok: ok, requestId: requestId, staleSession: staleSession }, getData: function()
                 return m.response
             end function }
             'bs:disable-next-line 1140
@@ -147,7 +166,7 @@ namespace tests
             m.assertEqual(request.position, 12.0)
             m.assertEqual(request.playSessionId, "play")
             m.assertEqual(request.mediaSourceId, "source")
-            m.assertEqual(request.timeoutMs, 10000)
+            m.assertInvalid(request.timeoutMs)
         end function
 
         @it("preserves audiobook identity in pending and saved outcomes")
@@ -209,15 +228,15 @@ namespace tests
         function _()
             m.reporter.callFunc("report", m.id, "start", 0.0, 100.0)
             m.reporter.callFunc("report", m.id, "stop", 30.0, 100.0)
-            second = m.reporter.callFunc("beginSession", { server: "http://server", token: "next", userId: "other", accountKey: "other", itemId: "second" })
+            second = m.reporter.callFunc("beginSession", { server: "http://server", sessionGeneration: 8, userId: "other", accountKey: "other", itemId: "second" })
             m.reporter.callFunc("report", second, "start", 0.0, 50.0)
 
             m.reporter.callFunc("respond", true)
             m.assertEqual(m.reporter.sent[1].status, "stop")
             m.reporter.callFunc("respond", true)
             m.assertEqual(m.reporter.sent[2].itemId, "second")
-            m.assertEqual(m.reporter.sent[1].token, "token")
-            m.assertEqual(m.reporter.sent[2].token, "next")
+            m.assertEqual(m.reporter.sent[1].sessionGeneration, 7)
+            m.assertEqual(m.reporter.sent[2].sessionGeneration, 8)
         end function
 
         @describe("failures and correlation")

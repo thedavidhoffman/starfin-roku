@@ -11,6 +11,7 @@ namespace tests
 
         protected override function afterEach()
             getGlobalAa().Delete("dismissalActivityUrl")
+            getGlobalAa().Delete("dismissalActivityTimeoutMs")
             getGlobalAa().Delete("dismissalActivityRequests")
             getGlobalAa().Delete("dismissalActivityTask")
             getGlobalAa().Delete("publishedBeforeNextLookup")
@@ -20,13 +21,14 @@ namespace tests
 
         @it("reads the latest episode date for one series without requiring it to be watched")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { series: "Series" } }
+            m.top.request = { sessionGeneration: 7, targets: { series: "Series" } }
             m.stubCall(HttpClient.Request, m.captureActivityRequest)
 
             'bs:disable-next-line 1140
             executeRequest()
 
             activityUrl = LCase(getGlobalAa().dismissalActivityUrl)
+            m.assertEqual(getGlobalAa().dismissalActivityTimeoutMs, HttpClient.DefaultTimeoutMs)
             m.assertTrue(Instr(1, activityUrl, "/items?") > 0)
             m.assertTrue(Instr(1, activityUrl, "parentid=series") > 0)
             m.assertTrue(Instr(1, activityUrl, "includeitemtypes=episode") > 0)
@@ -39,7 +41,7 @@ namespace tests
 
         @it("abandons remaining targets when the issuing session changes")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user", sessionGeneration: 6, targets: { movie: "Movie", series: "Series" } }
+            m.top.request = { sessionGeneration: 6, targets: { movie: "Movie", series: "Series" } }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -50,7 +52,7 @@ namespace tests
 
         @it("reads the hide cutoff directly from the movie")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { movie: "Movie" } }
+            m.top.request = { sessionGeneration: 7, targets: { movie: "Movie" } }
             m.stubCall(HttpClient.Request, m.captureActivityRequest)
 
             'bs:disable-next-line 1140
@@ -62,7 +64,7 @@ namespace tests
 
         @it("reports an empty series result as no recorded playback")
         function _()
-            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { series: "Series" } }
+            m.top.request = { sessionGeneration: 7, targets: { series: "Series" } }
             m.stubCall(HttpClient.Request, { ok: true, data: { Items: [] } })
 
             'bs:disable-next-line 1140
@@ -74,7 +76,7 @@ namespace tests
         @it("continues checking other series after a timeout")
         function _()
             getGlobalAa().dismissalActivityRequests = []
-            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { first: "Series", second: "Series" } }
+            m.top.request = { sessionGeneration: 7, targets: { first: "Series", second: "Series" } }
             m.stubCall(HttpClient.Request, m.respondAfterActivityTimeout)
 
             'bs:disable-next-line 1140
@@ -88,7 +90,7 @@ namespace tests
         function _()
             getGlobalAa().dismissalActivityTask = m.top
             getGlobalAa().dismissalActivityRequests = []
-            m.top.request = { server: "http://server", token: "token", userId: "user", targets: { first: "Series", second: "Series" } }
+            m.top.request = { sessionGeneration: 7, targets: { first: "Series", second: "Series" } }
             m.stubCall(HttpClient.Request, m.confirmBeforeNextLookup)
 
             'bs:disable-next-line 1140
@@ -101,6 +103,7 @@ namespace tests
 
         function captureActivityRequest(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
             getGlobalAa().dismissalActivityUrl = requestUrl
+            getGlobalAa().dismissalActivityTimeoutMs = timeoutMs
             userData = { Played: false, LastPlayedDate: "2026-08-19T12:01:00Z" }
             if Instr(1, requestUrl, "/Items/movie?") > 0 then return { ok: true, data: { Id: "movie", UserData: userData } }
             return { ok: true, data: { Items: [{ SeriesId: "series", UserData: userData }] } }

@@ -33,7 +33,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub executeRequest()
     request = m.top.request
-    validationError = TaskRequest.ValidateRequest(request, "videoLibrary", ["userId", "libraryId"])
+    validationError = TaskRequest.ValidateFields(request, "videoLibrary", ["sessionGeneration", "libraryId"])
     if validationError <> invalid then
         if request <> invalid then validationError.AddReplace("libraryId", Strings.ToString(request.libraryId))
         m.top.response = validationError
@@ -41,7 +41,6 @@ sub executeRequest()
     end if
 
     params = {
-        userId: Strings.ToString(request.userId)
         parentId: Strings.ToString(request.libraryId)
         recursive: LCase(Strings.ToString(request.collectionType)) <> JellyfinLibrary.CollectionType.Playlists
         includeItemTypes: Strings.ToString(request.includeItemTypes)
@@ -74,10 +73,9 @@ sub executeRequest()
     if requestMode = "nonAlphabetic" then
         response = loadNonAlphabeticPage(request, params, startIndex, pageSize)
     else
-        options = { sessionGeneration: request.sessionGeneration, timeoutMs: getVideoLibraryTimeoutMs(request) }
+        options = { sessionGeneration: request.sessionGeneration }
         if requestMode = "playlist" or requestMode = LibraryBrowse.Mode.Recordings then
             pageParams = {
-                userId: Strings.ToString(request.userId)
                 fields: getVideoLibraryFields(request)
                 enableImageTypes: Strings.Join([JellyfinImage.Type.Primary, JellyfinImage.Type.Backdrop, JellyfinImage.Type.Thumb, JellyfinImage.Type.Logo])
                 imageTypeLimit: 1
@@ -128,16 +126,6 @@ function getVideoLibraryRequestMode(request as object, startsWith as string) as 
 end function
 
 '-------------------------------------------------------------------------------
-' getVideoLibraryTimeoutMs
-'-------------------------------------------------------------------------------
-function getVideoLibraryTimeoutMs(request as dynamic) as integer
-    collectionType = LCase(Strings.ToString(request.collectionType))
-    if collectionType = JellyfinLibrary.CollectionType.Movies or collectionType = JellyfinLibrary.CollectionType.TvShows then return 120000
-
-    return 60000
-end function
-
-'-------------------------------------------------------------------------------
 ' getVideoLibraryFields
 '-------------------------------------------------------------------------------
 function getVideoLibraryFields(request as dynamic) as string
@@ -168,7 +156,7 @@ function loadNonAlphabeticPage(request as object, params as object, startIndex a
             lowerParams[key] = baseParams[key]
         end for
         lowerParams.AddReplace("nameLessThan", "A")
-        options = { sessionGeneration: request.sessionGeneration, timeoutMs: getVideoLibraryTimeoutMs(request) }
+        options = { sessionGeneration: request.sessionGeneration }
         lowerResponse = JellyfinApi.Users.GetItems(lowerParams, options)
         if lowerResponse.ok <> true then return lowerResponse
 

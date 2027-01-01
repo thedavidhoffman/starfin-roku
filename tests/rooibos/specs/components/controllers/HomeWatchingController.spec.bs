@@ -4,6 +4,44 @@ namespace tests
     @suite("Home watching shelf data")
     class HomeWatchingControllerTests extends rooibos.BaseTestSuite
 
+        @describe("watching task requests")
+
+        @it("sends only the generation and revision to Continue Watching")
+        function _()
+            request = m.captureWatchingRequest(HomeLayout.Section.Watching)
+            m.assertEqual(request, { sessionGeneration: 7, homeRevision: 3 })
+        end function
+
+        @it("sends only the generation and revision to Recently Played Episodes")
+        function _()
+            request = m.captureWatchingRequest(HomeRefresh.Section.History)
+            m.assertEqual(request, { sessionGeneration: 7, homeRevision: 3 })
+        end function
+
+        @it("forwards the configured Next Up options")
+        function _()
+            request = m.captureWatchingRequest(HomeLayout.Section.NextUp)
+            m.assertEqual(request, { sessionGeneration: 7, homeRevision: 3, enableRewatching: false, limit: 12, nextUpDateCutoff: "2026-12-01" })
+        end function
+
+        @it("leaves omitted Next Up options to the worker defaults")
+        function _()
+            request = m.captureWatchingRequest(HomeLayout.Section.NextUp, false)
+            m.assertEqual(request, { sessionGeneration: 7, homeRevision: 3 })
+        end function
+
+        private function captureWatchingRequest(section as string, includeOptions = true as boolean) as object
+            context = { sessionGeneration: 7, server: "http://server", token: "token", userId: "user" }
+            if includeOptions then context.Append({ enableRewatching: false, limit: 12, nextUpDateCutoff: "2026-12-01" })
+            m.top.callFunc("resetSession", context)
+            m.node.state.sync.revision = 3
+
+            'bs:disable-next-line 1140
+            runWatchingTask(section, "PoolTaskStub")
+
+            return m.node.state.tasks[section].request
+        end function
+
         @describe("Watching shelf data and hide actions")
 
         @it("updates the retained series image used by Next Up")

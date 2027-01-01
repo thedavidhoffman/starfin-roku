@@ -3,11 +3,28 @@ namespace tests
     @suite("Task request helpers")
     class TaskRequestTests extends rooibos.BaseTestSuite
 
-        @describe("session validation")
+        @describe("task-specific fields")
+
+        @it("accepts a generation and item ID for a Jellyfin worker")
+        function _()
+            result = TaskRequest.ValidateFields({ sessionGeneration: 7, itemId: "item" }, "load", ["sessionGeneration", "itemId"])
+
+            m.assertInvalid(result)
+        end function
+
+        @it("rejects a worker request without its issuing generation")
+        function _()
+            result = TaskRequest.ValidateFields({ itemId: "item" }, "load", ["sessionGeneration", "itemId"])
+
+            m.assertEqual(result.failureKind, "invalidRequest")
+            m.assertEqual(result.errorMessage, "Invalid request sessionGeneration.")
+        end function
+
+        @describe("required field validation")
 
         @it("rejects a missing request")
         function _()
-            result = TaskRequest.ValidateRequest(invalid, "load")
+            result = TaskRequest.ValidateFields(invalid, "load", ["itemId"])
 
             m.assertEqual(result.failureKind, "invalidRequest")
             m.assertFalse(result.ok)
@@ -17,7 +34,7 @@ namespace tests
 
         @it("rejects a missing server")
         function _()
-            result = TaskRequest.ValidateRequest({ token: "token" }, "load")
+            result = TaskRequest.ValidateFields({ token: "token" }, "load", ["server", "token"])
 
             m.assertEqual(result.failureKind, "invalidRequest")
             m.assertFalse(result.ok)
@@ -26,7 +43,7 @@ namespace tests
 
         @it("rejects a missing token")
         function _()
-            result = TaskRequest.ValidateRequest({ server: "server" }, "load")
+            result = TaskRequest.ValidateFields({ server: "server" }, "load", ["server", "token"])
 
             m.assertEqual(result.failureKind, "invalidRequest")
             m.assertFalse(result.ok)
@@ -35,14 +52,14 @@ namespace tests
 
         @it("accepts a complete session")
         function _()
-            result = TaskRequest.ValidateRequest({ server: "server", token: "token" }, "load")
+            result = TaskRequest.ValidateFields({ server: "server", token: "token" }, "load", ["server", "token"])
 
             m.assertInvalid(result)
         end function
 
         @it("rejects a missing additional property")
         function _()
-            result = TaskRequest.ValidateRequest({ server: "server", token: "token" }, "load", ["userId"])
+            result = TaskRequest.ValidateFields({ server: "server", token: "token" }, "load", ["userId"])
 
             m.assertEqual(result.failureKind, "invalidRequest")
             m.assertFalse(result.ok)
@@ -54,7 +71,7 @@ namespace tests
         function _()
             request = { server: "server", token: "token", itemId: "" }
 
-            result = TaskRequest.ValidateRequest(request, "load", ["userId", "itemId"])
+            result = TaskRequest.ValidateFields(request, "load", ["userId", "itemId"])
 
             m.assertEqual(result.errorMessage, "Invalid request userId.")
         end function
@@ -63,7 +80,7 @@ namespace tests
         function _()
             request = { server: "server", token: "token", userId: "" }
 
-            result = TaskRequest.ValidateRequest(request, "load", ["userId"])
+            result = TaskRequest.ValidateFields(request, "load", ["userId"])
 
             m.assertEqual(result.errorMessage, "Invalid request userId.")
         end function
@@ -72,7 +89,7 @@ namespace tests
         function _()
             request = { server: " ", token: " ", userId: " " }
 
-            result = TaskRequest.ValidateRequest(request, "load", ["userId"])
+            result = TaskRequest.ValidateFields(request, "load", ["userId"])
 
             m.assertInvalid(result)
         end function
@@ -81,26 +98,9 @@ namespace tests
         function _()
             request = { server: "server", token: "token", userId: "user-1", itemId: "item-1" }
 
-            result = TaskRequest.ValidateRequest(request, "load", ["userId", "itemId"])
+            result = TaskRequest.ValidateFields(request, "load", ["userId", "itemId"])
 
             m.assertInvalid(result)
-        end function
-
-        @describe("user identity")
-
-        @it("returns the request user ID")
-        function _()
-            m.assertEqual(TaskRequest.GetUserId({ userId: "user-1" }), "user-1")
-        end function
-
-        @it("returns an empty user ID for a missing request")
-        function _()
-            m.assertEqual(TaskRequest.GetUserId(invalid), "")
-        end function
-
-        @it("returns an empty user ID when the field is unavailable")
-        function _()
-            m.assertEqual(TaskRequest.GetUserId({}), "")
         end function
 
     end class

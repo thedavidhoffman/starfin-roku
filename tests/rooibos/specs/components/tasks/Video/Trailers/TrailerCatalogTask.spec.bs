@@ -5,11 +5,27 @@ namespace tests
     class TrailercatalogtaskTests extends rooibos.BaseTestSuite
 
         protected override function beforeEach()
-            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "https://server", token: "token", userId: "user", sessionGeneration: 7 })
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, server: "https://server/jellyfin/", token: "token", userId: "user", sessionGeneration: 7 })
             m.stubCall(AuthToken.PublishRejection, "fingerprint")
         end function
 
         @describe("request and response behavior")
+
+        @it("uses the shared HTTP deadline for local trailers")
+        function _()
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().catalogTimeoutMs = timeoutMs
+                return { ok: true, data: [] }
+            end function)
+            m.top.request = { sessionGeneration: 7, itemId: "movie", item: {} }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertTrue(m.top.response.ok)
+            m.assertEqual(getGlobalAa().catalogTimeoutMs, 30000)
+            getGlobalAa().Delete("catalogTimeoutMs")
+        end function
 
         @it("rejects a missing request without starting HTTP")
         function _()
@@ -21,20 +37,41 @@ namespace tests
 
         @it("combines local and remote candidates and echoes correlation")
         function _()
-            m.stubCall(HttpClient.Request, { ok: true, data: [{ Id: "local", Name: "Local" }] })
-            m.top.request = { requestId: 7, server: "https://server", token: "token", userId: "user", itemId: "parent", item: { RemoteTrailers: [{ Url: "https://youtu.be/abcdefghijk" }] } }
+            m.stubCall(HttpClient.Request, { ok: true, data: [{ Id: "local", Name: "Local", ImageTags: { Primary: "tag" } }] })
+            m.top.request = { sessionGeneration: 7, requestId: 7, itemId: "parent", item: { RemoteTrailers: [{ Url: "https://youtu.be/abcdefghijk" }] } }
             'bs:disable-next-line 1140
             executeRequest()
             m.assertTrue(m.top.response.ok)
             m.assertEqual(m.top.response.requestId, 7)
-            m.assertEqual(m.top.response.items[0].source, "local")
-            m.assertEqual(m.top.response.items[1].source, "youtube")
+            m.assertEqual(m.top.response.items[0], {
+                source: "local", title: "Local", itemId: "local"
+                url: "https://server/jellyfin/Videos/local/stream"
+                thumbnailUrl: "https://server/jellyfin/Items/local/Images/Primary?tag=tag&maxWidth=320&maxHeight=180&quality=90"
+            })
+            m.assertEqual(m.top.response.items[1], {
+                source: "youtube", title: "YouTube trailer"
+                url: "https://www.youtube.com/watch?v=abcdefghijk"
+                thumbnailUrl: "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
+            })
+            m.assertFalse(m.top.response.DoesExist("data"))
+        end function
+
+        @it("provides a local source URL and an empty thumbnail when artwork is absent")
+        function _()
+            m.stubCall(HttpClient.Request, { ok: true, data: [{ Id: "local/one" }] })
+            m.top.request = { sessionGeneration: 7, requestId: 1, itemId: "movie", item: {} }
+
+            'bs:disable-next-line 1140
+            executeRequest()
+
+            m.assertEqual(m.top.response.items[0].url, "https://server/jellyfin/Videos/local%2Fone/stream")
+            m.assertEqual(m.top.response.items[0].thumbnailUrl, "")
         end function
 
         @it("retains YouTube candidates after a local endpoint failure")
         function _()
             m.stubCall(HttpClient.Request, { ok: false })
-            m.top.request = { requestId: 8, server: "https://server", token: "token", itemId: "parent", item: { RemoteTrailers: [{ Url: "https://youtu.be/abcdefghijk" }] } }
+            m.top.request = { sessionGeneration: 7, requestId: 8, itemId: "parent", item: { RemoteTrailers: [{ Url: "https://youtu.be/abcdefghijk" }] } }
             'bs:disable-next-line 1140
             executeRequest()
             m.assertFalse(m.top.response.ok)
@@ -44,7 +81,7 @@ namespace tests
         @it("preserves authentication failure details and catalog correlation")
         function _()
             m.stubCall(HttpClient.Request, { ok: false, authExpired: true, status: 401, failureKind: "authenticationRequired", errorMessage: "Expired" })
-            m.top.request = { requestId: 9, server: "https://server", token: "token", userId: "user", itemId: "parent", item: {} }
+            m.top.request = { sessionGeneration: 7, requestId: 9, itemId: "parent", item: {} }
 
             'bs:disable-next-line 1140
             executeRequest()

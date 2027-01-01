@@ -31,6 +31,9 @@ Production code references Roku `Video.state` strings through
 `VideoPlayerState.Value`. `VideoPlayerState.Normalize()` lowercases values at
 the SceneGraph boundary and maps absent or unknown states to `None`.
 
+Movie and episode playback negotiation uses the shared 30-second HTTP timeout per request.
+Start, progress, and stop reports each have a ten-second timeout.
+
 An episode stop report waits for the current playback's in-flight start or
 progress report and any earlier stop for the same server, account, and episode.
 PlaybackController keeps this queue across player replacements so a quick

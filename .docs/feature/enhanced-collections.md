@@ -9,7 +9,8 @@ The Collections picker receives its availability from
 when capabilities change. Only `modules.enhancedCollections.hasContent` enables a template lookup.
 The flag can arrive after the picker opens. Each picker load or refresh gets
 one index from `/Starbase/EnhancedCollections/Templates`. Returning from a
-detail screen keeps the existing index. The picker still renders only the
+detail screen keeps the existing index. Template and collection member requests
+use the shared 30-second HTTP timeout. The picker still renders only the
 active viewer's Jellyfin results, including the existing top-tag filter.
 
 Starfin treats collections tagged `TOP` (case-insensitive) as parents.

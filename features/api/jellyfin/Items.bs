@@ -1,4 +1,5 @@
 import "pkg:/source/api/JellyfinApi.bs"
+import "pkg:/source/api/JellyfinImage.bs"
 import "pkg:/source/Encode.bs"
 import "pkg:/source/task-lifecycle/RequestFailure.bs"
 
@@ -80,7 +81,34 @@ namespace JellyfinApi
         '-----------------------------------------------------------------------
         function GetLocalTrailers(itemId as string, params as object, options = {} as object) as object
             params.userId = "{userId}"
-            return JellyfinApi.Get("/Items/" + Encode.Url(itemId) + "/LocalTrailers", params, options)
+            session = AuthSession.Current()
+            path = "/Items/" + Encode.Url(itemId) + "/LocalTrailers"
+            requestOptions = { sessionGeneration: session.sessionGeneration }
+            requestOptions.Append(options)
+            result = JellyfinApi.Get(path, params, requestOptions)
+
+            if result.ok and GetInterface(result.data, "ifArray") <> invalid then
+
+                ' Iterate the response data and inflate a url and thumbnailUrl property
+                ' for direct use by the consumer. This keeps the need of passing information
+                ' to the consumer if it had the responsibility of building these urls
+                for each trailer in result.data
+                    
+                    encodedId = Encode.Url(trailer.Id)
+
+                    ' trailer url
+                    trailer.url = Url.Resolve(session.server, "/Videos/" + encodedId + "/stream")
+                    
+                    ' trailer thumbnail
+                    tag = Strings.ToString(trailer.ImageTags?.Primary)
+                    trailer.thumbnailUrl = ""
+                    if tag <> "" then trailer.thumbnailUrl = Url.BuildImageUrl(session.server, encodedId, JellyfinImage.Type.Primary, Encode.Url(tag), 320, 180)
+
+                end for
+                
+            end if
+
+            return result
         end function
 
         '-----------------------------------------------------------------------

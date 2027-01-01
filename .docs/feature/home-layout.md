@@ -45,7 +45,7 @@ Playback-only refresh reuses the resolved layout. Changes in Jellyfin apply on
 the next full Home refresh or session/app reload. Session replacement clears the
 remembered layout. There is no polling or cross-account registry cache.
 
-The preference request times out after five seconds. Non-authentication failure
+Home preference requests use the shared 30-second HTTP timeout. Non-authentication failure
 or malformed payload logs a fallback and uses the previous valid session layout,
 or defaults if absent. Authentication failure follows existing expiration routing.
 Task identity, query generation and session correlation reject stale responses.

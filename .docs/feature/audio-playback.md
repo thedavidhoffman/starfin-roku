@@ -76,11 +76,11 @@ Waiting for capacity does not consume the retry for a terminal write.
 Closing returns immediately without cancelling terminal reporting. Home receives
 local progress immediately and waits for terminal settlement before refreshing
 Continue Listening. A settlement event cannot replay an older track snapshot over a
-newer change. Each audio report has a 10-second timeout; terminal failures retry once,
+newer change. Each audio report has a 10-second timeout; terminal failures within the current session retry once,
 periodic failures do not retry. Final failure presents the existing application message
 for the current account, retains the local view, and defers another server snapshot
 until activation. It never claims that the bookmark was saved. Old-account reports
-retain their captured session and cannot update the new account's Home.
+carry their original generation. A stale stop settles as failed without retrying, and the reporter continues with the next queued entry.
 
 The RTA audio lifecycle cases require a seekable AudioBook item at least thirty minutes long.
 Set `STARFIN_AUTOMATION_AUDIO_ITEM_ID` to select one explicitly; otherwise the tests

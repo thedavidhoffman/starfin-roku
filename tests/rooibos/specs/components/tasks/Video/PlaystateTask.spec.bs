@@ -4,12 +4,16 @@ namespace tests
     @suite("PlaystateTask component")
     class PlaystateTaskTests extends rooibos.BaseTestSuite
 
-        @describe("HTTP timeout forwarding")
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, sessionGeneration: 7, server: "http://server", token: "token", userId: "viewer", accountKey: "account" })
+        end function
 
-        @it("forwards the audio reporting timeout to the HTTP client")
+        @describe("playback report timeout")
+
+        @it("sends start reports with a ten-second timeout")
         function _()
             m.captureTimeout()
-            m.top.request = { server: "http://server", token: "token", itemId: "track", status: "start", timeoutMs: 10000 }
+            m.top.request = { sessionGeneration: 7, itemId: "track", status: "start" }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -18,15 +22,15 @@ namespace tests
             getGlobalAa().Delete("playstateTimeout")
         end function
 
-        @it("preserves the default timeout for existing video callers")
+        @it("sends progress reports with a ten-second timeout")
         function _()
             m.captureTimeout()
-            m.top.request = { server: "http://server", token: "token", itemId: "movie", status: "update" }
+            m.top.request = { sessionGeneration: 7, itemId: "movie", status: "update" }
 
             'bs:disable-next-line 1140
             executeRequest()
 
-            m.assertEqual(getGlobalAa().playstateTimeout, 60000)
+            m.assertEqual(getGlobalAa().playstateTimeout, 10000)
             getGlobalAa().Delete("playstateTimeout")
         end function
 
@@ -44,10 +48,10 @@ namespace tests
         function _()
             getGlobalAa().episodeStopRequest = invalid
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction = "")
-                getGlobalAa().episodeStopRequest = { url: requestUrl, method: method, body: ParseJson(body) }
+                getGlobalAa().episodeStopRequest = { url: requestUrl, method: method, body: ParseJson(body), timeoutMs: timeoutMs }
                 return { ok: true }
             end function)
-            m.top.request = { server: "http://server", token: "token", itemId: "episode", status: "stop", position: 90 }
+            m.top.request = { sessionGeneration: 7, itemId: "episode", status: "stop", position: 90 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -56,6 +60,7 @@ namespace tests
             getGlobalAa().Delete("episodeStopRequest")
             m.assertEqual(sent.url, "http://server/Sessions/Playing/Stopped")
             m.assertEqual(sent.method, "POST")
+            m.assertEqual(sent.timeoutMs, 10000)
             m.assertEqual(sent.body.ItemId, "episode")
             m.assertEqual(sent.body.PositionTicks, 900000000)
             m.assertTrue(m.top.response.ok)
@@ -98,7 +103,7 @@ namespace tests
 
         @it("rejects a missing item ID")
         function _()
-            m.node.top.request = { server: "server", token: "token" }
+            m.node.top.request = { sessionGeneration: 7 }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -111,7 +116,7 @@ namespace tests
 
         @it("rejects an invalid status")
         function _()
-            m.node.top.request = { server: "server", token: "token", itemId: "item", status: "invalid" }
+            m.node.top.request = { sessionGeneration: 7, itemId: "item", status: "invalid" }
 
             'bs:disable-next-line 1140
             executeRequest()
@@ -137,7 +142,7 @@ namespace tests
         function _()
             m.stubCall(HttpClient.Request, { ok: false, authExpired: true, status: 401 })
             m.stubCall(AuthToken.PublishRejection, "fingerprint")
-            m.top.request = { server: "https://server", token: "token", itemId: "movie", status: "stop", requestId: 9 }
+            m.top.request = { sessionGeneration: 7, itemId: "movie", status: "stop", requestId: 9 }
 
             'bs:disable-next-line 1140
             executeRequest()

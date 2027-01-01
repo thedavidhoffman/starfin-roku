@@ -5,16 +5,19 @@ namespace tests
     @suite("Jellyfin Playback endpoints")
     class JellyfinPlaybackTests extends rooibos.BaseTestSuite
 
+        protected override function beforeEach()
+            m.stubCall(AuthSession.Current, { isAuthenticated: true, sessionGeneration: 7, server: "https://old/base/", token: "old", userId: "viewer", accountKey: "account" })
+        end function
+
         @describe("Playback requests")
 
-        @it("sends a queued stop with the original credentials after an account switch")
+        @it("sends a queued stop with the issuing session credentials")
         function _()
-            m.stubCall(AuthSession.Current, { server: "https://new", token: "new" })
             m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
                 return { url: requestUrl, authorization: headers.Authorization, displayRequest: displayRequest, body: body }
             end function)
 
-            result = JellyfinApi.Playback.Report({ status: "stop", server: "https://old/base/", token: "old" }, "{}")
+            result = JellyfinApi.Playback.Report({ status: "stop", sessionGeneration: 7 }, "{}")
 
             m.assertEqual(result.url, "https://old/base/Sessions/Playing/Stopped")
             m.assertEqual(result.authorization, JellyfinAuth.BuildAuthorizationHeader("old"))
@@ -22,29 +25,28 @@ namespace tests
             m.assertEqual(result.body, "{}")
         end function
 
-        @it("attributes a rejected report to its captured token")
+        @it("attributes a rejected report to the active token")
         function _()
             m.stubCall(HttpClient.Request, { ok: false, authExpired: true })
             m.expectCalled(AuthToken.PublishRejection("old"), "fingerprint")
 
-            result = JellyfinApi.Playback.Report({ status: "update", server: "https://old", token: "old" }, "{}")
+            result = JellyfinApi.Playback.Report({ status: "update", sessionGeneration: 7 }, "{}")
 
             m.assertTrue(result.authRejectionPublished)
         end function
 
-        @it("stops the original trailer encoding after the active account changes")
+        @it("stops the trailer encoding for the issuing session")
         function _()
-            m.stubCall(AuthSession.Current, { server: "https://new", token: "new" })
             m.stubCall(HttpClient.Request, function(url, method, token, body, headers, displayRequest, timeoutMs, jsonFlags = "", logAction = "")
                 return { url: url, method: method, authorization: headers.Authorization, timeoutMs: timeoutMs }
             end function)
 
-            result = JellyfinApi.Playback.StopEncoding({ server: "https://old", token: "old", playSessionId: "session/1" }, "device")
+            result = JellyfinApi.Playback.StopEncoding({ sessionGeneration: 7, playSessionId: "session/1" }, "device")
 
             m.assertEqual(result.method, "DELETE")
-            m.assertEqual(LCase(result.url), "https://old/videos/activeencodings?deviceid=device&playsessionid=session%2f1")
+            m.assertEqual(LCase(result.url), "https://old/base/videos/activeencodings?deviceid=device&playsessionid=session%2f1")
             m.assertEqual(result.authorization, JellyfinAuth.BuildAuthorizationHeader("old"))
-            m.assertEqual(result.timeoutMs, 5000)
+            m.assertEqual(result.timeoutMs, HttpClient.DefaultTimeoutMs)
         end function
 
         @it("closes the original live stream with an encoded ID and bounded timeout")
@@ -53,12 +55,43 @@ namespace tests
                 return { url: requestUrl, method: method, authorization: headers.Authorization, timeoutMs: timeoutMs }
             end function)
 
-            result = JellyfinApi.Playback.CloseLiveStream({ server: "https://old", token: "old" }, "a/b")
+            result = JellyfinApi.Playback.CloseLiveStream({ sessionGeneration: 7 }, "a/b")
 
-            m.assertEqual(LCase(result.url), "https://old/livestreams/close?livestreamid=a%2fb")
+            m.assertEqual(LCase(result.url), "https://old/base/livestreams/close?livestreamid=a%2fb")
             m.assertEqual(result.method, "POST")
             m.assertEqual(result.authorization, JellyfinAuth.BuildAuthorizationHeader("old"))
             m.assertEqual(result.timeoutMs, 5000)
+        end function
+
+        @it("skips live stream cleanup from an earlier session")
+        function _()
+            m.stubCall(HttpClient.Request, { ok: true })
+            result = JellyfinApi.Playback.CloseLiveStream({ sessionGeneration: 6 }, "opened-stream")
+
+            m.assertTrue(result.staleSession)
+        end function
+
+        @it("skips trailer encoding cleanup from an earlier session")
+        function _()
+            m.stubCall(HttpClient.Request, { ok: true })
+            result = JellyfinApi.Playback.StopEncoding({ sessionGeneration: 6, playSessionId: "encoding" }, "device")
+
+            m.assertTrue(result.staleSession)
+        end function
+
+        @it("skips a queued stop after its issuing session changes")
+        function _()
+            getGlobalAa().stopDispatched = false
+            m.stubCall(HttpClient.Request, function(requestUrl, method, token, body, headers, displayRequest, timeoutMs, jsonFlags, logAction)
+                getGlobalAa().stopDispatched = true
+                return { ok: true }
+            end function)
+
+            result = JellyfinApi.Playback.Report({ status: "stop", sessionGeneration: 6 }, "{}")
+
+            m.assertTrue(result.staleSession)
+            m.assertFalse(getGlobalAa().stopDispatched)
+            getGlobalAa().Delete("stopDispatched")
         end function
 
     end class

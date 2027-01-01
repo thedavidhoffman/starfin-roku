@@ -6,14 +6,13 @@ import "pkg:/source/task-lifecycle/RequestFailure.bs"
 ' loadFilterOptions
 '-------------------------------------------------------------------------------
 sub loadFilterOptions()
-    filterRequest = {}
-    for each key in m.state.context
-        filterRequest[key] = m.state.context[key]
-    end for
-    filterRequest.queryId = m.state.filters.load.queryId
     m.state.filters.load.requestInFlight = true
     m.musicFilterOptionsTask.control = TaskControl.Command.Stop
-    m.musicFilterOptionsTask.request = filterRequest
+    m.musicFilterOptionsTask.request = {
+        sessionGeneration: m.state.context.sessionGeneration
+        libraryId: m.state.context.libraryId
+        queryId: m.state.filters.load.queryId
+    }
     m.musicFilterOptionsTask.control = TaskControl.Command.Run
 end sub
 
@@ -309,24 +308,9 @@ end sub
 ' loadAlbumPage
 '-------------------------------------------------------------------------------
 sub loadAlbumPage(startIndex as integer)
-    request = {}
-    for each key in m.state.context
-        request[key] = m.state.context[key]
-    end for
-    request.pageStartIndex = startIndex
-    request.queryId = m.state.content.albums.load.queryId
-    request.favoriteOnly = isFavoriteBrowseActive()
-    request.genre = ""
-    request.years = []
-    request.albumSortBy = LibraryBrowse.ApiSortBy.Title
-    request.albumSortOrder = LibraryBrowse.NormalizeSortOrder(m.state.browse.selection.sortOrder)
-    request.startsWith = getRequestedMusicLetter()
-    if LibraryBrowse.IsGenreActive(m.state.browse.filterType) then request.genre = m.state.browse.genre
-    if LibraryBrowse.IsDecadeActive(m.state.browse.filterType) then request.years = getSelectedDecadeYears()
-
     m.state.content.albums.load.requestInFlight = true
     m.musicLibraryTask.control = TaskControl.Command.Stop
-    m.musicLibraryTask.request = request
+    m.musicLibraryTask.request = buildRequest(startIndex)
     m.musicLibraryTask.control = TaskControl.Command.Run
     if m.state.loadingUi.foreground.kind = "albums" and LibraryBrowseRefresh.IsActive(m.state.filterRefresh) <> true then
         m.foregroundAlbumLoadTimer.control = TimerControl.Command.Stop
@@ -334,6 +318,28 @@ sub loadAlbumPage(startIndex as integer)
         m.foregroundAlbumLoadTimer.control = TimerControl.Command.Start
     end if
 end sub
+
+'-------------------------------------------------------------------------------
+' buildRequest
+'-------------------------------------------------------------------------------
+function buildRequest(startIndex as integer) as object
+    request = {
+        sessionGeneration: m.state.context.sessionGeneration
+        libraryId: m.state.context.libraryId
+        artistIds: m.state.context.artistIds
+        pageStartIndex: startIndex
+        queryId: m.state.content.albums.load.queryId
+        favoriteOnly: isFavoriteBrowseActive()
+        genre: ""
+        years: []
+        albumSortBy: LibraryBrowse.ApiSortBy.Title
+        albumSortOrder: LibraryBrowse.NormalizeSortOrder(m.state.browse.selection.sortOrder)
+        startsWith: getRequestedMusicLetter()
+    }
+    if LibraryBrowse.IsGenreActive(m.state.browse.filterType) then request.genre = m.state.browse.genre
+    if LibraryBrowse.IsDecadeActive(m.state.browse.filterType) then request.years = getSelectedDecadeYears()
+    return request
+end function
 
 '-------------------------------------------------------------------------------
 ' requestNextAlbumPageIfNeeded

@@ -23,7 +23,7 @@ namespace tests
         end function
 
         private function request(token = "fresh" as string) as object
-            return { server: "https://server", token: token, userId: "user", sourceItemId: "series-1", title: "Theme Song" }
+            return { sessionGeneration: 7, server: "https://server", token: token, userId: "user", sourceItemId: "series-1", title: "Theme Song" }
         end function
 
         private function response(requestId as integer, streamUrl = "https://server/stream?ApiKey=server-token&x=1#part" as string, streamFormat = "mp3" as string) as object
@@ -298,22 +298,17 @@ namespace tests
             m.assertEqual(m.node.audio.control, "stop")
         end function
 
-        @it("looks up the series with captured session data before resolving a song")
+        @it("looks up the series with its issuing generation before resolving a song")
         function _()
             'bs:disable-next-line 1140
             playTheme(m.request())
 
-            lookup = m.lookupTasks[0].request
-            m.assertEqual(lookup.itemId, "series-1")
-            m.assertEqual(lookup.server, "https://server")
-            m.assertEqual(lookup.token, "fresh")
-            m.assertEqual(lookup.userId, "user")
+            m.assertEqual(m.lookupTasks[0].request, { sessionGeneration: 7, itemId: "series-1", requestId: 1 })
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
 
             m.top.findNode("ThemeSongsTask1").response = { requestId: 1, action: "themeSongs", ok: true, payload: { Id: "song", Name: "Found theme" } }
 
-            m.assertEqual(m.playbackTasks[0].request.itemId, "song")
-            m.assertEqual(m.playbackTasks[0].request.title, "Found theme")
+            m.assertEqual(m.playbackTasks[0].request, { sessionGeneration: 7, server: "https://server", itemId: "song", title: "Found theme", requestId: 1 })
         end function
 
         @it("ignores missing theme")
@@ -411,7 +406,7 @@ namespace tests
 
             m.assertInvalid(m.node.themeAudioState.lifecycle.active)
             m.completeLookup()
-            m.assertEqual(m.playbackTasks[0].request.token, "replacement")
+            m.assertFalse(m.playbackTasks[0].request.DoesExist("token"))
         end function
 
         @it("a new source clears playing audio while retaining the next lookup")

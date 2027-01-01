@@ -1,0 +1,170 @@
+import "pkg:/source/task-lifecycle/TaskRunner.bs"
+
+namespace tests
+
+    @SGNode("Group")
+    @suite("TaskRunner")
+    class TaskRunnerTests extends rooibos.BaseTestSuite
+
+        protected override function beforeEach()
+            m.runner = new TaskRunner("PoolTaskStub", "tests_OnRunnerResponse")
+            m.group = m.top.getChild(m.top.getChildCount() - 1)
+            m.responses = []
+            getGlobalAA().taskRunnerSuite = m
+        end function
+
+        protected override function afterEach()
+            if m.timer <> invalid then
+                m.timer.control = "stop"
+                m.timer.unobserveFieldScoped("fire")
+            end if
+            if m.secondRunner <> invalid then m.secondRunner.StopAll()
+            m.runner.StopAll()
+            m.top.removeChildrenIndex(m.top.getChildCount(), 0)
+            getGlobalAA().Delete("taskRunnerSuite")
+            m.timer = invalid
+            m.secondRunner = invalid
+        end function
+
+        @describe("request ownership")
+
+        @it("allocates no task before the first request")
+        function _()
+            m.assertEqual(m.group.getChildCount(), 0)
+        end function
+
+        @it("starts three overlapping requests on distinct nodes")
+        function _()
+            for requestId = 1 to 3
+                m.runner.Run({ requestId: requestId })
+                m.group.getChild(requestId - 1).state = "run"
+            end for
+
+            m.assertEqual(m.group.getChildCount(), 3)
+            for requestId = 1 to 3
+                task = m.group.getChild(requestId - 1)
+                m.assertEqual(task.request.requestId, requestId)
+                m.assertEqual(task.control, "run")
+            end for
+        end function
+
+        @it("starts a retry from the response callback while the first task is running")
+        function _()
+            m.runner.Run({ requestId: 1 })
+            first = m.group.getChild(0)
+            first.state = "run"
+
+            first.response = { requestId: 1, retry: true }
+
+            m.assertEqual(m.responses, [1])
+            m.assertEqual(first.request.requestId, 1)
+            m.assertEqual(first.state, "run")
+            m.assertEqual(m.group.getChild(1).request.requestId, 2)
+            m.assertEqual(m.group.getChild(1).control, "run")
+        end function
+
+        @it("releases only the task that finishes when requests complete out of order")
+        function _()
+            m.runner.Run({ requestId: 1 })
+            m.runner.Run({ requestId: 2 })
+            first = m.group.getChild(0)
+            second = m.group.getChild(1)
+
+            second.state = "done"
+
+            m.assertInvalid(second.getParent())
+            m.assertEqual(m.group.getChildCount(), 1)
+            m.assertTrue(first.isSameNode(m.group.getChild(0)))
+
+            first.state = "stop"
+            m.assertEqual(m.group.getChildCount(), 0)
+        end function
+
+        @describe("cancellation")
+
+        @it("stops outstanding tasks and detaches their response handlers")
+        function _()
+            m.runner.Run({ requestId: 1 })
+            m.runner.Run({ requestId: 2 })
+            tasks = m.group.getChildren(-1, 0)
+
+            m.runner.StopAll()
+
+            for each task in tasks
+                m.assertEqual(task.control, "stop")
+                m.assertInvalid(task.getParent())
+                task.response = { requestId: task.request.requestId }
+            end for
+            m.assertEqual(m.responses, [])
+        end function
+
+        @it("accepts a new request immediately after repeated stops")
+        function _()
+            m.runner.Run({ requestId: 1 })
+            m.runner.StopAll()
+            m.runner.StopAll()
+
+            m.runner.Run({ requestId: 2 })
+            replacement = m.group.getChild(0)
+            replacement.response = { requestId: 2 }
+
+            m.assertEqual(replacement.control, "run")
+            m.assertEqual(m.responses, [2])
+        end function
+
+        @it("isolates runners of the same task type on one owner")
+        function _()
+            m.secondRunner = new TaskRunner("PoolTaskStub", "tests_OnRunnerResponse")
+            secondGroup = m.top.getChild(m.top.getChildCount() - 1)
+            m.runner.Run({ requestId: 1 })
+            m.secondRunner.Run({ requestId: 2 })
+
+            m.runner.StopAll()
+            second = secondGroup.getChild(0)
+            second.response = { requestId: 2 }
+
+            m.assertEqual(second.control, "run")
+            m.assertEqual(m.responses, [2])
+        end function
+
+        @describe("SceneGraph task delivery")
+
+        @async(6000)
+        @it("delivers both stages from a real task and releases the finished node")
+        function _()
+            m.secondRunner = new TaskRunner("TaskRunnerFixtureTask", "tests_OnRunnerFixtureResponse")
+            m.fixtureGroup = m.top.getChild(m.top.getChildCount() - 1)
+            m.timer = m.top.createChild("Timer")
+            m.timer.duration = 0.05
+            m.timer.repeat = true
+            m.timer.observeFieldScoped("fire", "tests_OnRunnerFixtureTick")
+            m.secondRunner.Run({ requestId: 7 })
+            m.timer.control = "start"
+        end function
+
+    end class
+
+    sub OnRunnerResponse(event as object)
+        suite = getGlobalAA().taskRunnerSuite
+        response = event.getData()
+        suite.responses.Push(response.requestId)
+        if response.retry = true then suite.runner.Run({ requestId: 2 })
+    end sub
+
+    sub OnRunnerFixtureResponse(event as object)
+        suite = getGlobalAA().taskRunnerSuite
+        response = event.getData()
+        task = event.getRoSGNode()
+        suite.responses.Push({ stage: response.stage, requestId: task.request.requestId })
+        if response.stage = "primary" then task.acknowledged = true
+    end sub
+
+    sub OnRunnerFixtureTick(event as object)
+        suite = getGlobalAA().taskRunnerSuite
+        if suite.fixtureGroup.getChildCount() > 0 then return
+        suite.timer.control = "stop"
+        suite.assertEqual(suite.responses, [{ stage: "primary", requestId: 7 }, { stage: "complete", requestId: 7 }])
+        suite.done()
+    end sub
+
+end namespace

@@ -28,6 +28,13 @@ identity keys, preserving distinct YouTube IDs that differ only by letter case. 
 performed, and other remote website links are not treated as playable media.
 
 Catalog discovery shows the shared Spinner with the dialog frame hidden.
+The catalog returns `ok`, `requestId` and `items`. Each entry has a source, title,
+source URL and thumbnail URL. Local entries also carry the Jellyfin item ID for
+playback negotiation. The API resolves local URLs against the issuing server,
+including its base path. YouTube entries carry a canonical watch URL, which
+also identifies the row for title updates. Playback resolves the selected source
+when the viewer presses Play or when a single trailer starts automatically.
+
 One candidate starts immediately without showing a picker or fetching row metadata.
 Multiple candidates open a centered themed
 dialog with a scrolling, three-row viewport. Each row shows a 320x180 (16:9)
@@ -113,8 +120,7 @@ continues to use a fresh child per fallback. Old Video/timer events remain tied
 to stopped instances instead of affecting replay.
 
 Release clears active player, identity, and local-stream ownership before stopping
-or detaching nodes. Local encoding cleanup is dispatched once using the captured
-session; repeated teardown and late completions are harmless. Dialog teardown
+or detaching nodes. Local encoding cleanup is dispatched once with the original playback session ID and authentication generation; repeated teardown and late completions are harmless. Dialog teardown
 also stops pending tasks and detaches observers exactly once.
 
 AsyncLifecycle accepts one result for the current attempt; consuming a response
@@ -133,7 +139,7 @@ when it is active, otherwise to the picker.
 Local playback uses JellyfinAuth's same-origin media authentication and the
 existing device-profile negotiation. Cleanup issues a session-scoped
 `DELETE /Videos/ActiveEncodings` after stopping the Video node. The cleanup Task
-runs independently of picker teardown and has a five-second HTTP timeout.
+runs independently of picker teardown and uses the shared 30-second HTTP timeout.
 Trailers do not issue playstate reports, modify the parent item's watched/resume
 state, enter a queue, or trigger Up Next.
 

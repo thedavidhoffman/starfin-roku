@@ -9,7 +9,7 @@ import "pkg:/source/starbase/Starbase.bs"
 '-------------------------------------------------------------------------------
 sub init()
     m.log = new Logger("StarbaseController", m.global.logService)
-    m.discovery = { task: invalid, generation: 0, session: invalid, requestTimer: m.top.findNode("requestTimer"), requestClock: invalid }
+    m.discovery = { task: invalid, generation: 0, sessionGeneration: invalid, requestTimer: m.top.findNode("requestTimer"), requestClock: invalid }
     m.top.capabilities = Starbase.EmptyCapabilities()
     m.discovery.requestTimer.observeField("fire", "onRequestTimeout")
 end sub
@@ -19,7 +19,7 @@ end sub
 '-------------------------------------------------------------------------------
 sub reset()
     m.discovery.generation++
-    m.discovery.session = invalid
+    m.discovery.sessionGeneration = invalid
     releaseTask()
     m.top.capabilities = Starbase.EmptyCapabilities()
 end sub
@@ -41,10 +41,9 @@ end sub
 '-------------------------------------------------------------------------------
 ' discover
 '-------------------------------------------------------------------------------
-sub discover(session as object, sessionGeneration as integer)
+sub discover(sessionGeneration as integer)
     reset()
-    if type(session) <> "roAssociativeArray" then return
-    m.discovery.session = { server: session.server, token: session.token, userId: session.userId, sessionGeneration: sessionGeneration }
+    m.discovery.sessionGeneration = sessionGeneration
     startDiscovery()
 end sub
 
@@ -52,12 +51,11 @@ end sub
 ' startDiscovery
 '-------------------------------------------------------------------------------
 sub startDiscovery()
-    if m.discovery.session = invalid or m.discovery.task <> invalid then return
+    if m.discovery.sessionGeneration = invalid or m.discovery.task <> invalid then return
     failed = false
     try
         m.discovery.generation++
-        session = m.discovery.session
-        request = { sessionGeneration: session.sessionGeneration, server: session.server, token: session.token, userId: session.userId, requestId: m.discovery.generation }
+        request = { sessionGeneration: m.discovery.sessionGeneration, requestId: m.discovery.generation }
         task = m.top.createChild("StarbaseDiscoveryTask")
         if task = invalid then throw "Unable to create discovery task."
         m.discovery.task = task
@@ -95,7 +93,7 @@ sub onResponse(event as object)
     if response = invalid then
         finishDiscoveryFailure("invalid task response")
     else if response.authExpired = true then
-        sessionGeneration = m.discovery.session.sessionGeneration
+        sessionGeneration = m.discovery.sessionGeneration
         releaseTask()
         m.top.capabilities = Starbase.EmptyCapabilities()
         if response.authRejectionPublished <> true then m.top.authenticationRequired = { sessionGeneration: sessionGeneration, response: response }
@@ -124,7 +122,7 @@ end function
 '-------------------------------------------------------------------------------
 sub finishDiscoveryFailure(reason as string)
     releaseTask()
-    if m.discovery.session = invalid then return
+    if m.discovery.sessionGeneration = invalid then return
     m.top.capabilities = Starbase.EmptyCapabilities()
     m.log.write("Optional Starbase discovery unavailable (" + reason + ").")
 end sub

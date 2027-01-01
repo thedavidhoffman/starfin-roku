@@ -113,12 +113,9 @@ Movie detail pages opened from collection contents use the same behavior,
 skipping Series entries in mixed collections. TV Show detail navigation is not
 changed.
 
-Top-level Movie and TV library requests allow up to 120 seconds because Jellyfin
-collection-query performance can degrade sharply when grouped collections are
-enabled in large libraries. Starfin keeps the normal request payload, including
-user data for progress and watched rendering. The shared HTTP default remains 60
-seconds for collection contents, playlists, music videos, filters, detail pages,
-and unrelated API requests.
+Movie and TV library browsing uses the shared 30-second HTTP timeout, including
+grouped collections. The earlier workaround extended these queries to 120 seconds
+until the collection-query performance issue was resolved.
 
 Behavioral tests are the executable specification for this matrix. Update them
 with this document whenever a library surface or browsing capability changes.

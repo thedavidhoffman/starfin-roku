@@ -57,7 +57,7 @@ original and pending account snapshots, language catalog, and correlated task
 lifecycle. SettingsDialog creates it with explicit server, token, and user ID,
 forwards editor actions, and coordinates save-on-close, local persistence,
 blocking UI, and failure decisions. AccountSubtitleTask performs each request
-with a 15-second timeout.
+with the shared 30-second HTTP timeout.
 
 SettingsSubtitlesPanel owns both editor pages, their controls, and the language
 picker. SettingsContent supplies account state and retains the local burn-in

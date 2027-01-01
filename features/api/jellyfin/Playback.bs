@@ -1,6 +1,5 @@
 import "pkg:/source/api/JellyfinApi.bs"
 import "pkg:/source/playback/Playstate.bs"
-import "pkg:/source/Number.bs"
 import "pkg:/source/String.bs"
 
 namespace JellyfinApi
@@ -21,26 +20,16 @@ namespace JellyfinApi
             else
                 return { ok: false, errorMessage: "Invalid playstate status." }
             end if
-            return __Send(request, JellyfinApi.Method.Post, path, body, false, Number.ToInteger(request.timeoutMs, 60000))
+            options = { sessionGeneration: request.sessionGeneration, displayRequest: false, timeoutMs: 10000, logAction: "playback " + status + " report" }
+            return JellyfinApi.Post(path, body, {}, options)
         end function
 
         '-----------------------------------------------------------------------
         ' JellyfinApi.Playback.CloseLiveStream
         '-----------------------------------------------------------------------
         function CloseLiveStream(request as object, liveStreamId as string) as object
-            path = "/LiveStreams/Close" + Url.BuildQueryString({ LiveStreamId: liveStreamId })
-            return __Send(request, JellyfinApi.Method.Post, path, "", true, 5000)
-        end function
-
-        '-----------------------------------------------------------------------
-        ' JellyfinApi.Playback.__Send
-        '-----------------------------------------------------------------------
-        function __Send(request as object, method as string, path as string, body as dynamic, displayRequest as boolean, timeoutMs as integer) as object
-            ' Reports and cleanup belong to the original playback even after sign-out.
-            headers = JellyfinAuth.BuildTokenHeaders(request.token)
-            response = HttpClient.Request(Url.Resolve(request.server, path), method, invalid, body, headers, displayRequest, timeoutMs)
-            if response.authExpired = true then response.authRejectionPublished = AuthToken.PublishRejection(request.token) <> ""
-            return response
+            options = { sessionGeneration: request.sessionGeneration, timeoutMs: 5000, logAction: "live stream close" }
+            return JellyfinApi.Post("/LiveStreams/Close", "", { LiveStreamId: liveStreamId }, options)
         end function
 
         '-----------------------------------------------------------------------
@@ -48,8 +37,8 @@ namespace JellyfinApi
         '-----------------------------------------------------------------------
         function StopEncoding(request as object, deviceId as string) as object
             params = { DeviceId: deviceId, PlaySessionId: request.playSessionId }
-            path = "/Videos/ActiveEncodings" + Url.BuildQueryString(params)
-            return __Send(request, JellyfinApi.Method.Delete, path, invalid, false, 5000)
+            options = { sessionGeneration: request.sessionGeneration, displayRequest: false, logAction: "encoding cleanup" }
+            return JellyfinApi.Delete("/Videos/ActiveEncodings", params, options)
         end function
 
     end namespace

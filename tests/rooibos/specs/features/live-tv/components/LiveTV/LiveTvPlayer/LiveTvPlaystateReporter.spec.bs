@@ -30,6 +30,7 @@ namespace tests
                 return "done"
             end function })
 
+            m.assertInvalid(m.secondTask.request.timeoutMs)
             m.assertEqual(m.secondTask.request.playSessionId, "old")
             m.assertEqual(m.secondTask.request.status, "stop")
             m.assertEqual(m.node.reporting.queue.Count(), 1)
@@ -74,31 +75,6 @@ namespace tests
             m.assertEqual(m.secondTask.control, "run")
         end function
 
-        @it("reports the rejected playstate token while dispatching the next queued session")
-        function _()
-            m.top.callFunc("enqueueReport", { status: "stop", token: "old-token" })
-            m.top.callFunc("enqueueReport", { status: "start", token: "new-token" })
-            listener = CreateObject("roSGNode", "EventBusTestListener")
-            listener.callFunc("startListening", "authTokenRejected")
-            event = {
-                task: m.firstTask
-                getData: function()
-                    return { ok: false, authExpired: true, requestId: m.task.request.requestId }
-                end function
-                getRoSGNode: function()
-                    return m.task
-                end function
-            }
-
-            'bs:disable-next-line 1140
-            onReportResponse(event)
-            listener.callFunc("stopListening", "authTokenRejected")
-
-            m.assertEqual(listener.deliveries, 1)
-            m.assertEqual(listener.lastPayload, { tokenFingerprint: AuthToken.Fingerprint("old-token") })
-            m.assertEqual(m.secondTask.request.token, "new-token")
-        end function
-
         private sub finishReport(request as object, ok = true as boolean)
             event = { response: { requestId: request.requestId, ok: ok }, getData: function()
                 return m.response
@@ -107,19 +83,18 @@ namespace tests
             onReportResponse(event)
         end sub
 
-        @it("advances without republishing a rejection already handled by the API")
+        @it("dispatches the next queued report after the API rejects the previous report")
         function _()
-            m.top.callFunc("enqueueReport", { status: "stop", token: "old" })
-            m.top.callFunc("enqueueReport", { status: "start", token: "new" })
+            m.top.callFunc("enqueueReport", { status: "stop", sessionGeneration: 7 })
+            m.top.callFunc("enqueueReport", { status: "start", sessionGeneration: 8 })
             event = { requestId: m.firstTask.request.requestId, getData: function()
                 return { requestId: m.requestId, authExpired: true, authRejectionPublished: true }
             end function }
-            m.expectNotCalled(AuthToken.PublishRejection("old"))
 
             'bs:disable-next-line 1140
             onReportResponse(event)
 
-            m.assertEqual(m.secondTask.request.token, "new")
+            m.assertEqual(m.secondTask.request.sessionGeneration, 8)
         end function
 
     end class
