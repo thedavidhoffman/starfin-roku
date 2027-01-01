@@ -18,10 +18,6 @@ async function preferences(env, music, shortcut) {
   await selectRadioOption(env, 'skipSingleSeasonSeriesOptions', shortcut === 'on' ? 1 : 0);
   await set(env, '#userCategoryList.itemSelected', categories.mediaShell.index);
   await waitFor(async () => await read(env, '#mediaShellPanel.visible') === true, 'media preferences');
-  await env.odc.focusNode({ base: 'scene', keyPath: '#episodeShellLayoutOptions' });
-  await set(env, '#episodeShellLayoutOptions.jumpToItem', 2);
-  await env.ecp.sendKeypress(env.ecp.Key.Down, { wait: 400 });
-  await waitFor(async () => await read(env, '#mediaShellPageNumber.text') === '2 / 2', 'theme preferences');
   await selectRadioOption(env, 'themeMusicOptions', music === 'on' ? 1 : 0);
   await closeAndSaveSettings(env);
 }

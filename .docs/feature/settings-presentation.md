@@ -116,10 +116,8 @@ across accounts on the device. Media Options can override it for the current pla
 
 Theme offers Blue, Black and Grey. Theme and watched-indicator changes preview
 through the existing dialog events; local persistence still occurs on close.
-Media shell uses two pages with standard option fonts and original card padding.
-The first contains Movie Layout and Music Layout above TV Series Layout and TV
-Episode Layout; the second contains Theme music. Additional settings, page
-numbers, chevrons, and a short fade follow the subtitle paging presentation.
+Media shell displays Movie Layout and Music Layout above TV Series Layout and TV
+Episode Layout. Theme music spans the full width below both TV cards.
 Each radio list contains only supported choices;
 saved choices and deferred rendering fallbacks are described in
 [Media Shell Layout Preferences](media-shell-layout.md). The Playback interval

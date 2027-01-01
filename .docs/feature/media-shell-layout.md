@@ -1,14 +1,12 @@
 # Media Shell Layout Preferences
 
-Settings > Media shell presents two fixed pages. Page 1 contains Movie Layout
+Settings > Media shell shows all five cards on one panel, with Movie Layout
 and Music Layout across the top in matching 572-by-292-pixel cards. TV Series
 Layout and TV Episode Layout sit below in matching 572-by-240-pixel cards, with
 16-pixel gaps. Headings start at 24 pixels; options start at 68 pixels with
 52-pixel rows. Lists use the standard settings font and original card padding.
-Page 2 contains a full-width 1160-by-188-pixel Theme music card.
+A full-width 1160-by-188-pixel Theme music card sits 16 pixels below the TV cards.
 
-Both pages show Additional settings, a page number, and a directional chevron,
-following the subtitle settings presentation. Changing pages uses a short fade.
 Each layout card lists only its supported options. Choices remain independent
 and save through the existing Settings close lifecycle.
 
@@ -91,32 +89,25 @@ component or matrix event interface remains.
 Up/down navigates options within each card. Down from the last Movie option
 enters TV Series; Down from the last Music option enters TV Episode. Up from the
 first option in either TV card returns to the card above at its last option.
-Down from either TV card opens page 2 and focuses the first Theme music option.
-Up from that option opens page 1 and returns to the TV card that entered it,
+Down from the last option in either TV card focuses the first Theme music option.
+Up from that option returns to the TV card that entered it,
 focusing its last option; the initial return target is TV Episode.
 
 Left/right traverses paired cards and preserves the option index, clamping when
 needed. Left from a leftmost card or Theme music returns to categories. Right
-from a rightmost card or Theme music and vertical movement beyond the outer
-pages do not wrap. Entering the category starts on page 1. Focus restoration and
-focusLastField show the destination's page. Paging and focus movement preserve
-edited selections. SettingsContent owns media paging independently of subtitle
-paging; no new public component interface is introduced. Card destinations and
-page selection use the named `SettingsNavigation.MediaShellControl` constants
-for Movie, Series, Episode, Music, and ThemeMusic; their existing control-array
-order remains unchanged.
+from a rightmost card or Theme music stays on that card. Focus restoration and
+focusLastField can focus Theme music directly.
 
 ## Verification coverage
 
 SettingsContent unit tests cover supported choices, independent edits, checkmarks,
-card geometry, page visibility and indicators, focus boundaries, return targets,
-category reentry, retained edits, and focus restoration. SettingsDialog tests
+card geometry, focus boundaries, return targets, retained edits, and focus restoration. SettingsDialog tests
 cover the initial category heading, user and device category changes, and the
-heading remaining visible across focus and page changes.
+heading remaining visible as focus moves between cards.
 
 Settings UI automation exercises independent persistence and reopening for every
-layout choice, navigation through both pages, return focus from each TV card,
-retained checkmarks, page reset on category reentry, and Theme music selection
+layout choice, navigation between cards, return focus from each TV card,
+retained checkmarks, and Theme music selection
 with remote keys. Heading automation checks every category while its content
 has focus.
 
