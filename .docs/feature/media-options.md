@@ -112,7 +112,7 @@ change is applied.
 The standalone media-information, playback-information, video-options, and
 MediaStreamOptions wrappers and routes are retired. The generic OptionPicker
 remains available for other features, including media actions. Cast, transport,
-Last 5s, watched actions, and detail-page navigation remain separate.
+watched actions, and detail-page navigation remain separate.
 
 ## Verification
 

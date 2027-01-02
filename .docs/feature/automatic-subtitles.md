@@ -76,6 +76,51 @@ manual. Pauses, seeks, video-mode changes, and recovery preserve the accepted
 track; each new title resolves independently through either queue advancement or
 MainScene's normal launch/Up Next/deep-link route.
 
+## Subtitle timing during playback
+
+Once Roku selects an externally delivered subtitle track, Starfin requests the selected
+stream's timed text from Jellyfin. The compact clock button labeled **Subtitle Offset**
+appears when captions are on and usable cues have arrived. This includes direct play
+and transcoding with separate subtitles. Off, burned-in tracks, unavailable cues,
+and failed requests leave the button hidden. The button aligns with the timeline's
+right edge and follows the transport controls in remote focus order. Media Info and
+Cast share the left side of the toolbar. A late response from a previous track
+or playback session cannot enable it.
+
+Selecting **Subtitle Offset** hides the toolbar and opens a 520 px wide panel
+50 px from the top and right edges. It uses the active theme's dialog artwork and
+leaves the video at full brightness. A nonzero adjustment appears beside the title
+as **−100 ms** or **+100 ms**. If the measured value needs more room, it moves to
+a second line above the actions. At zero, the readout disappears and the panel
+returns to its compact height. The three actions share a rounded segmented control styled
+like the Schedule/Series switch in Live TV recordings. Its highlight follows focus.
+Left and Right select a button. OK applies **−100 ms** (earlier), **+100 ms** (later),
+or **Reset**. The HUD stays open between cues and consumes directional input without
+seeking. Play/Pause toggles playback while the HUD stays open. Back returns to
+video. Down restores the toolbar with focus on the clock.
+Automatic intro and credit skips remain active during playback with the HUD open.
+A seek within the title keeps the offset and focused button. Credit skips that
+start item completion dismiss the HUD. Manual skip prompts stay hidden in the HUD.
+
+At zero offset Roku renders the original track. At a nonzero offset Starfin draws
+plain text against the current video position, including overlapping cues. On the
+first nudge from zero, Starfin reads Roku's caption text size, color, opacity,
+edge effect, and background color and opacity. Adjusted captions use a built-in
+Roku system font, so the typeface can differ from the native track. The default
+size uses the large system font and the default text color is gray (#AAAAAA).
+The bottom edge of the text sits at y=907 on the 1080p canvas. Adjusted
+captions preserve explicit line breaks and wrap lines wider than 1,520 px. The cue
+background follows the text and disappears between cues. Closing the
+HUD keeps the adjustment. Reset, disabling captions, changing tracks, and replacing
+the playback session return to native timing.
+
+While a nonzero offset is active, the player requests position updates every
+100 ms for caption timing. During normal playback the visible toolbar refreshes
+the timeline on quarter-second playback boundaries as position updates arrive.
+Elapsed and remaining time labels update when their displayed second changes.
+The hidden timeline catches up immediately when shown, and seek previews update
+with every scrub input.
+
 ## Verification
 
 External subtitle startup decides whether to disable captions from the resolved

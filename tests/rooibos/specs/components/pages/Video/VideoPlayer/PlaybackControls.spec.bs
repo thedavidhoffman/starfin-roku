@@ -12,6 +12,61 @@ namespace tests
             getGlobalAa().Delete("finishTimeTestNow")
         end function
 
+        @describe("subtitle timing action")
+
+        @it("keeps the full media summary width when Subtitle Offset appears")
+        function _()
+            m.top.hasCastOptions = true
+            m.top.canAdjustSubtitleOffset = false
+            m.top.mediaInfoText = "4K HEVC Dolby Vision with TrueHD surround sound and additional source information"
+            options = m.top.findNode("mediaOptionsButton")
+            availableWidth = options.maxWidth
+
+            m.top.canAdjustSubtitleOffset = true
+
+            m.assertEqual(options.maxWidth, availableWidth)
+        end function
+
+        @it("aligns Subtitle Offset with the right edge of the timeline")
+        function _()
+            m.top.canAdjustSubtitleOffset = true
+            timing = m.top.findNode("subtitleOffsetButton")
+            rightEdge = m.top.findNode("progressBarGroup").translation[0] + m.top.findNode("progressBarBackground").width
+
+            m.assertEqual(timing.text, "Subtitle Offset")
+            m.assertEqual(timing.translation[0] + timing.preferredWidth, rightEdge)
+        end function
+
+        @it("moves right from Play to Subtitle Offset when forward skip is disabled")
+        function _()
+            m.top.canAdjustSubtitleOffset = true
+            m.top.skipForwardEnabled = false
+            m.top.callFunc("resetFocus")
+            m.top.callFunc("activate")
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+
+            m.assertTrue(m.top.findNode("subtitleOffsetButton").hasFocus())
+            m.top.skipForwardEnabled = true
+        end function
+
+        @it("shows and activates the timing button for an eligible track")
+        function _()
+            m.top.canAdjustSubtitleOffset = true
+            m.top.callFunc("activate")
+            m.top.callFunc("focusSubtitleOffset")
+            button = m.top.findNode("subtitleOffsetButton")
+
+            m.assertTrue(button.visible)
+            m.assertTrue(button.hasFocus())
+            button.buttonSelected = true
+            m.assertTrue(m.top.subtitleOffsetPressed)
+            m.top.canAdjustSubtitleOffset = false
+            m.assertFalse(button.visible)
+            m.assertFalse(button.hasFocus())
+        end function
+
         @describe("estimated finish time")
 
         @it("calculates completion from the remaining duration")
@@ -245,11 +300,6 @@ namespace tests
             m.assertNotInvalid(m.top.findNode("skipForwardButton"))
         end function
 
-        @it("declares the last5Button node")
-        function _()
-            m.assertNotInvalid(m.top.findNode("last5Button"))
-        end function
-
         @it("declares the trickplayPreview node")
         function _()
             m.assertNotInvalid(m.top.findNode("trickplayPreview"))
@@ -364,6 +414,63 @@ namespace tests
         end function
 
         @describe("progress rendering")
+
+        @it("catches up on the first visible frame after hidden position updates")
+        function _()
+            m.top.visible = true
+            m.top.isSeeking = false
+            m.top.duration = 100
+            m.top.position = 10
+            bar = m.top.findNode("progressBar")
+            elapsedLabel = m.top.findNode("positionLabel")
+            previousWidth = bar.width
+
+            m.top.visible = false
+            m.top.position = 42
+            m.assertEqual(bar.width, previousWidth)
+            m.assertEqual(elapsedLabel.text, "0:10")
+
+            m.top.visible = true
+            m.assertTrue(bar.width > previousWidth)
+            m.assertEqual(elapsedLabel.text, "0:42")
+            m.assertEqual(m.top.findNode("remainingLabel").text, "-0:58")
+        end function
+
+        @it("refreshes normal playback on quarter-second boundaries")
+        function _()
+            m.top.visible = true
+            m.top.isSeeking = false
+            m.top.isPlaying = true
+            m.top.duration = 100
+            m.top.position = 10
+            bar = m.top.findNode("progressBar")
+            previousWidth = bar.width
+
+            m.top.position = 10.1
+            m.top.position = 10.2
+            m.assertEqual(bar.width, previousWidth)
+
+            m.top.position = 10.3
+            m.assertTrue(bar.width > previousWidth)
+            m.assertEqual(m.top.findNode("positionLabel").text, "0:10")
+            m.assertEqual(m.top.findNode("remainingLabel").text, "-1:29")
+        end function
+
+        @it("moves the seek preview immediately within a quarter second")
+        function _()
+            m.top.visible = true
+            m.top.duration = 100
+            m.top.isPlaying = true
+            m.top.previewPosition = 20
+            m.top.isSeeking = true
+            bar = m.top.findNode("previewBar")
+            previousWidth = bar.width
+
+            m.top.previewPosition = 20.1
+
+            m.assertTrue(bar.width > previousWidth)
+            m.top.isSeeking = false
+        end function
 
         @it("renders playback progress")
         function _()
@@ -617,17 +724,6 @@ namespace tests
             m.top.findNode("skipForwardButton").buttonSelected = true
 
             m.assertTrue(m.top.skipForwardPressed)
-        end function
-
-        @it("emits last five seconds selection")
-        function _()
-            m.top.last5Pressed = false
-            m.top.skipBackEnabled = true
-            m.top.skipForwardEnabled = true
-
-            m.top.findNode("last5Button").buttonSelected = true
-
-            m.assertTrue(m.top.last5Pressed)
         end function
 
         @describe("Cast focus restoration")

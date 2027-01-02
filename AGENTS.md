@@ -24,6 +24,7 @@
 
 - Assign color fields with integer hex literals, such as `m.title.color = &h0F1A2AFF`, not string values like `"0x0F1A2AFF"`.
 - Do not use `FormatJson()` for outbound API request bodies. Roku lowercases JSON object keys during serialization, which breaks case-sensitive API fields.
+- Call Jellyfin endpoints through named helpers in the appropriate `JellyfinApi` namespace module under `features/api/jellyfin/`, such as `JellyfinApi.Playback.GetSubtitleCues(request)`. Reuse an existing helper or add one for a new endpoint. The helper owns the endpoint path, path-parameter encoding, and call to `JellyfinApi.Get`, `Post`, or `Delete`. Tasks and components call the helper.
 - API response fields are PascalCase; access API data with PascalCase field names such as `item.CollectionType`, not mixed fallback expressions like `FirstNonEmpty([item.CollectionType, item.collectionType], "")`.
 - For date or time formatting/parsing helpers, use the existing functions in `source/DateTime.bs`; add new shared date helpers there instead of creating component-local date formatting functions.
 - For numeric conversion, always use `Number.ToInteger(value, fallback)` and `Number.ToFloat(value, fallback)` from `source/Number.bs`. Do not use raw `int()`, `Val()`, or direct float casts in component or task code unless there is a specific documented reason.

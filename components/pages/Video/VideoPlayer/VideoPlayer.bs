@@ -1,4 +1,5 @@
 import "pkg:/components/subtitles/controllers/SubtitlePlaybackController.bs"
+import "pkg:/components/pages/Video/VideoPlayer/Helpers/SubtitleOffsetHud.bs"
 import "pkg:/source/ui/Remote.bs"
 import "pkg:/source/task-lifecycle/TaskControl.bs"
 import "pkg:/source/task-lifecycle/TaskPool.bs"
@@ -52,6 +53,7 @@ import "pkg:/components/pages/Video/VideoPlayer/Helpers/PlaybackDiagnostics.bs"
 '-------------------------------------------------------------------------------
 sub init()
     initReferences()
+    initSubtitleOffsetHud()
     initStartupArtwork()
     m.playbackInfoTaskPool = new TaskPool("VideoPlaybackInfoTask", "onPlaybackInfoResponse")
     initHandlers()
@@ -169,10 +171,11 @@ sub initHandlers()
     m.videoPlayer.observeField("duration", "onVideoDurationChanged")
     m.videoPlayer.observeField("availableSubtitleTracks", "onAvailableSubtitleTracksChanged")
     m.playbackControls.observeField("visible", "onPlaybackControlsVisibilityChanged")
+    m.playbackControls.observeField("subtitleOffsetPressed", "openSubtitleOffsetHud")
+    m.videoPlayer.observeField("globalCaptionMode", "syncSubtitleOffsetAvailability")
     m.playbackControls.observeField("playPausePressed", "onPlayPausePressed")
     m.playbackControls.observeField("skipBackPressed", "onSkipBackPressed")
     m.playbackControls.observeField("skipForwardPressed", "onSkipForwardPressed")
-    m.playbackControls.observeField("last5Pressed", "onLast5Pressed")
     m.playbackControls.observeField("progressLeftPressed", "onProgressLeftPressed")
     m.playbackControls.observeField("progressRightPressed", "onProgressRightPressed")
     m.playbackControls.observeField("progressLeftReleased", "onProgressLeftReleased")
@@ -302,6 +305,7 @@ sub onVideoPositionChanged()
     m.playback.waitingForStartPosition = false
     diagnosePlaybackPosition(position)
     m.playback.position = position
+    if m.subtitleOffset.offsetMs <> 0 then renderAdjustedCaption()
     recordPlaybackRecoveryPosition(position)
     confirmAutomaticSkipPosition(position)
     updatePlaybackActions(position)
@@ -326,6 +330,7 @@ end sub
 ' onControlsHideTimerFire
 '-------------------------------------------------------------------------------
 sub onControlsHideTimerFire()
+    if m.subtitleOffset.hud.visible then return
     if m.mediaOptions.session <> invalid or m.mediaOptions.pendingCommit <> invalid then return
     if m.playback.isSeeking = true then return
     if m.overlay.area = "cast" then
@@ -357,6 +362,7 @@ sub stopPlayback(preserveRecovery = false as boolean)
     cancelPlaybackActionCompletion()
     reportPlaystateStop()
     m.trickplay.release()
+    clearSubtitleCues()
     m.subtitlePlayback.release()
     m.videoPlayer.control = MediaControl.Command.Stop
     if preserveRecovery <> true then resetMediaSegments()
@@ -404,6 +410,7 @@ end sub
 ' showControls
 '-------------------------------------------------------------------------------
 sub showControls(restartTimer as boolean)
+    dismissSubtitleOffsetHud()
     hidePlaybackActionButton()
     hideMusicVideoIntroMetadata()
     hideCast()
@@ -455,7 +462,7 @@ end sub
 '-------------------------------------------------------------------------------
 ' hideControls
 '-------------------------------------------------------------------------------
-sub hideControls()
+sub hideControls(immediate = false as boolean)
     m.controlsHideTimer.control = TimerControl.Command.Stop
     stopSeekTimers()
     m.playback.isSeeking = false
@@ -466,6 +473,12 @@ sub hideControls()
     m.top.setFocus(true)
     updatePlaybackActions(m.playback.position)
 
+    if immediate then
+        m.controlsAnimation.hiding = false
+        m.controlsAnimation.node.control = AnimationControl.Command.Stop
+        finishControlsHide()
+        return
+    end if
     if m.controlsAnimation.hiding = true then return
 
     if m.playbackControls.visible <> true then
@@ -504,6 +517,7 @@ end sub
 ' onKeyEvent
 '-------------------------------------------------------------------------------
 function onKeyEvent(key as string, press as boolean) as boolean
+    if m.subtitleOffset.hud.visible then return handleSubtitleOffsetKey(key, press)
     restartControlsHideTimerIfVisible()
     if press = true then restartCastHideTimerIfVisible()
 

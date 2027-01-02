@@ -1,0 +1,58 @@
+import "pkg:/source/subtitles/SubtitleTiming.bs"
+
+namespace tests
+
+    @suite("Subtitle timing cues")
+    class SubtitleTimingTests extends rooibos.BaseTestSuite
+
+        @describe("cue lookup")
+
+        @it("advances a line with a negative offset")
+        function _()
+            cues = m.singleLine()
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 0.95, -100), "Hello")
+        end function
+
+        @it("delays a line with a positive offset")
+        function _()
+            cues = m.singleLine()
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 1.05, 100), "")
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 1.15, 100), "Hello")
+        end function
+
+        @it("retains a longer overlapping cue when seeking past a shorter one")
+        function _()
+            cues = SubtitleTiming.BuildCues([
+                { StartPositionTicks: 20000000, EndPositionTicks: 30000000, Text: "Short" }
+                { StartPositionTicks: 10000000, EndPositionTicks: 80000000, Text: "Long" }
+            ])
+
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 3, 0), "Long")
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 2, 0), "Long" + Chr(10) + "Short")
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 8, 0), "")
+        end function
+
+        @it("decodes subtitle entities once and preserves line breaks")
+        function _()
+            cues = SubtitleTiming.BuildCues([{
+                StartPositionTicks: 0
+                EndPositionTicks: 10000000
+                Text: "&quot;A&nbsp;B&quot;<br>C&#39;s &amp;lt;"
+            }])
+
+            expected = Chr(34) + "A" + Chr(160) + "B" + Chr(34) + Chr(10) + "C's &lt;"
+            m.assertEqual(SubtitleTiming.CaptionAt(cues, 0, 0), expected)
+        end function
+
+        @it("ignores an unreadable cue response")
+        function _()
+            m.assertEqual(SubtitleTiming.BuildCues(invalid).Count(), 0)
+        end function
+
+        private function singleLine() as object
+            return SubtitleTiming.BuildCues([{ StartPositionTicks: 10000000, EndPositionTicks: 20000000, Text: "<i>Hello</i>" }])
+        end function
+
+    end class
+
+end namespace

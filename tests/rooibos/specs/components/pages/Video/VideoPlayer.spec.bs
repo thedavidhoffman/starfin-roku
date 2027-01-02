@@ -1,5 +1,6 @@
 import "pkg:/source/tests/source/MediaAuthentication.bs"
 import "pkg:/source/Char.bs"
+import "pkg:/source/ui/TextMeasurement.bs"
 import "pkg:/source/tests/source/MovieVersionFixture.bs"
 
 namespace tests
@@ -51,6 +52,333 @@ namespace tests
             m.top.findNode("playbackActionButton").visible = false
             m.top.findNode("musicVideoIntroMetadata").visible = false
         end function
+
+        @describe("subtitle timing HUD")
+
+        @it("moves the segment highlight without applying a timing change")
+        function _()
+            m.openOffsetHud()
+            earlier = m.top.findNode("earlierCaption")
+            later = m.top.findNode("laterCaption")
+            highlight = m.top.findNode("subtitleOffsetHighlight")
+            m.assertEqual(highlight.translation[0], earlier.translation[0])
+
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+
+            m.assertEqual(highlight.translation[0], later.translation[0])
+            m.assertEqual(highlight.width, later.width)
+            m.assertEqual(earlier.translation[0] + earlier.width, later.translation[0])
+            m.assertEqual(m.node.subtitleOffset.offsetMs, 0)
+            m.closeOffsetHud()
+        end function
+
+        @it("opens the themed panel with a 50 pixel top and right inset")
+        function _()
+            m.openOffsetHud()
+            panel = m.top.findNode("subtitleOffsetPanel")
+            origin = m.node.subtitleOffset.hud.translation
+
+            m.assertEqual(panel.uri, Theme.DialogPanelUri(m.node.global.theme))
+            m.assertEqual(panel.width, 520)
+            m.assertEqual(1920 - origin[0] - panel.width, 50)
+            m.assertEqual(origin[1], 50)
+            titleLabel = m.top.findNode("subtitleOffsetTitle")
+            m.assertEqual(titleLabel.text, "Subtitle Offset")
+            measuredTitle = TextMeasurement.GetWidth(CreateObject("roSGNode", "Label"), titleLabel.font, titleLabel.text)
+            m.assertTrue(titleLabel.width >= measuredTitle)
+            m.assertEqual(m.node.subtitleOffset.offsetLabel.translation[0] - titleLabel.translation[0] - titleLabel.width, 24)
+            m.assertFalse(m.node.subtitleOffset.offsetLabel.visible)
+            m.closeOffsetHud()
+        end function
+
+        @it("keeps the video visible while the HUD is open")
+        function _()
+            m.openOffsetHud()
+
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackControls.visible)
+            m.assertEqual(m.node.subtitleOffset.offsetMs, 0)
+            m.assertFalse(m.node.videoPlayer.suppressCaptions)
+            m.closeOffsetHud()
+        end function
+
+        @it("consumes horizontal keys and applies the focused nudge")
+        function _()
+            m.openOffsetHud()
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.assertEqual(m.node.subtitleOffset.offsetMs, -100)
+            m.assertTrue(m.node.subtitleOffset.offsetLabel.visible)
+            m.assertEqual(m.node.subtitleOffset.offsetLabel.text, "−100 ms")
+            m.assertEqual(m.node.subtitleOffset.offsetLabel.translation[1], 16)
+            m.assertOffsetFits()
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.assertFalse(m.node.subtitleOffset.offsetLabel.visible)
+            m.assertEqual(m.node.subtitleOffset.highlight.translation[0], m.top.findNode("laterCaption").translation[0])
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertEqual(m.node.subtitleOffset.offsetMs, 100)
+            m.assertTrue(m.node.subtitleOffset.offsetLabel.visible)
+            m.assertEqual(m.node.subtitleOffset.offsetLabel.text, "+100 ms")
+            m.assertOffsetFits()
+            m.assertTrue(m.node.videoPlayer.suppressCaptions)
+            m.assertFalse(m.node.playback.isSeeking)
+            m.assertFalse(m.node.playbackControls.visible)
+            m.closeOffsetHud()
+        end function
+
+        @it("uses the larger gray default caption at the raised position")
+        function _()
+            m.openOffsetHud()
+            deviceInfo = m.node.subtitleOffset.deviceInfo
+            m.node.subtitleOffset.deviceInfo = {
+                getCaptionsOption: function(optionKey as string) as string
+                    return "Default"
+                end function
+            }
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.node.subtitleOffset.deviceInfo = deviceInfo
+
+            caption = m.node.subtitleOffset.text
+            expectedLabel = CreateObject("roSGNode", "Label")
+            expectedLabel.font = "font:LargeSystemFont"
+            m.assertEqual(caption.font.size, expectedLabel.font.size)
+            m.assertEqual(caption.color, &hAAAAAAFF)
+            m.assertEqual(m.node.subtitleOffset.captions.translation[1] + caption.boundingRect().height, 907)
+            m.closeOffsetHud()
+        end function
+
+        @it("applies the viewer's large backed caption style on the first nudge")
+        function _()
+            m.openOffsetHud()
+            deviceInfo = m.node.subtitleOffset.deviceInfo
+            m.node.subtitleOffset.deviceInfo = {
+                getCaptionsOption: function(optionKey as string) as string
+                    settings = {
+                        "Text/Size": "Large", "Text/Color": "Yellow", "Text/Opacity": "75%"
+                        "Background/Color": "Blue", "Background/Opacity": "100%", "Text/Effect": "Uniform"
+                    }
+                    return settings[optionKey]
+                end function
+            }
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.node.subtitleOffset.deviceInfo = deviceInfo
+
+            expectedLabel = CreateObject("roSGNode", "Label")
+            expectedLabel.font = "font:LargeSystemFont"
+            caption = m.node.subtitleOffset.text
+            backdrop = m.node.subtitleOffset.backdrop
+            m.assertEqual(caption.font.size, expectedLabel.font.size)
+            m.assertEqual(caption.text, "Dialogue")
+            m.assertEqual(caption.opacity, 0.75)
+            m.assertEqual(caption.color, &hFFFF00FF)
+            m.assertTrue(backdrop.visible)
+            m.assertTrue(backdrop.width > caption.boundingRect().width)
+            m.assertEqual(backdrop.color, &h0000FFFF)
+            m.assertEqual(backdrop.opacity, 1.0)
+            m.assertEqual(m.node.subtitleOffset.edges.getChildCount(), 4)
+            m.closeOffsetHud()
+        end function
+
+        @it("renders a short two-speaker caption on two lines after a nudge")
+        function _()
+            m.openOffsetHud()
+            m.node.subtitleOffset.cues = [{ startMs: 0, endMs: 10000, latestEnd: 10000, caption: "Who's there?" + Chr(10) + "It's me." }]
+
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            caption = m.node.subtitleOffset.text
+            m.assertTrue(m.node.subtitleOffset.captions.visible)
+            m.assertEqual(caption.wrappedLines, 2)
+            for each edgeLabel in m.node.subtitleOffset.edges.getChildren(-1, 0)
+                m.assertEqual(edgeLabel.width, caption.width)
+                m.assertEqual(edgeLabel.wrappedLines, 2)
+            end for
+            m.closeOffsetHud()
+        end function
+
+        @it("Play resumes a paused video with the offset HUD open")
+        function _()
+            m.openOffsetHud()
+            m.node.playback.isPlaying = false
+
+            'bs:disable-next-line 1140
+            onKeyEvent("play", true)
+
+            m.assertTrue(m.node.playbackControls.isPlaying)
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackControls.visible)
+            m.closeOffsetHud()
+        end function
+
+        @it("Play pauses a playing video with the offset HUD open")
+        function _()
+            m.openOffsetHud()
+            m.node.playback.isPlaying = true
+
+            'bs:disable-next-line 1140
+            onKeyEvent("play", true)
+
+            m.assertFalse(m.node.playbackControls.isPlaying)
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackControls.visible)
+            m.closeOffsetHud()
+        end function
+
+        @it("reset restores native subtitle rendering while the HUD stays open")
+        function _()
+            m.openOffsetHud()
+            panelWidth = m.node.subtitleOffset.panel.width
+            resetPosition = m.top.findNode("resetCaption").translation
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.assertEqual(m.node.subtitleOffset.offsetMs, 0)
+            m.assertFalse(m.node.videoPlayer.suppressCaptions)
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.subtitleOffset.offsetLabel.visible)
+            m.assertEqual(m.node.subtitleOffset.highlight.translation[0], resetPosition[0])
+            m.assertEqual(m.top.findNode("resetCaption").translation, resetPosition)
+            m.assertEqual(m.node.subtitleOffset.panel.width, panelWidth)
+            m.assertEqual(m.node.subtitleOffset.hud.translation[0] + panelWidth, 1870)
+            m.closeOffsetHud()
+        end function
+
+        @it("moves a long offset to a second line and collapses the panel on reset")
+        function _()
+            m.openOffsetHud()
+            'bs:disable-next-line 1140
+            setSubtitleOffset(-2000000000)
+
+            m.assertEqual(m.node.subtitleOffset.offsetLabel.text, "−2000000000 ms")
+            m.assertEqual(m.node.subtitleOffset.panel.width, 520)
+            m.assertEqual(m.node.subtitleOffset.offsetLabel.translation[1], 61)
+            m.assertEqual(m.node.subtitleOffset.actions.translation[1], 115)
+            m.assertOffsetFits()
+            'bs:disable-next-line 1140
+            setSubtitleOffset(0)
+            m.assertFalse(m.node.subtitleOffset.offsetLabel.visible)
+            m.assertEqual(m.node.subtitleOffset.panel.height, 150)
+            m.assertEqual(m.node.subtitleOffset.actions.translation[1], 70)
+            m.closeOffsetHud()
+        end function
+
+        private sub assertOffsetFits()
+            label = m.node.subtitleOffset.offsetLabel
+            measuredWidth = TextMeasurement.GetWidth(CreateObject("roSGNode", "Label"), label.font, label.text)
+            m.assertTrue(label.width >= measuredWidth)
+            m.assertEqual(m.node.subtitleOffset.panel.width - label.translation[0] - label.width, 24)
+        end sub
+
+        @it("Back dismisses only the HUD")
+        function _()
+            m.openOffsetHud()
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("back", true)
+
+            m.assertFalse(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackControls.visible)
+            m.assertFalse(m.top.closeRequested)
+            m.assertEqual(m.node.subtitleOffset.offsetMs, -100)
+            m.closeOffsetHud()
+        end function
+
+        @it("Down returns to the focused timing button")
+        function _()
+            m.openOffsetHud()
+            'bs:disable-next-line 1140
+            onKeyEvent("down", true)
+
+            m.assertFalse(m.node.subtitleOffset.hud.visible)
+            m.assertTrue(m.node.playbackControls.visible)
+            m.assertTrue(m.node.playbackControls.findNode("subtitleOffsetButton").hasFocus())
+            m.closeOffsetHud()
+        end function
+
+        @it("requests the active external stream on its selected version")
+        function _()
+            originalNodes = m.node.subtitleOffset.tasks.nodes
+            cueTask = { state: "init", control: "", request: invalid }
+            m.node.subtitleOffset.tasks.nodes = [cueTask]
+            m.node.subtitleOffset.tasks.nextIndex = 0
+            m.node.activePlayback.request.movieVersions = MovieVersions.Select(TestMovieVersions.Create(), "version-2")
+            m.node.activePlayback.mediaSourceId = "version-2"
+            m.node.activePlayback.subtitleStreamIndex = 3
+            m.node.subtitlePlayback.deliveryMethod = "external"
+
+            'bs:disable-next-line 1140
+            loadSubtitleCues()
+
+            m.node.subtitleOffset.tasks.nodes = originalNodes
+            m.assertEqual(cueTask.request.itemId, "version-2")
+            m.assertEqual(cueTask.request.mediaSourceId, "version-2")
+            m.assertEqual(cueTask.request.streamIndex, 3)
+            m.assertFalse(m.node.playbackControls.canAdjustSubtitleOffset)
+        end function
+
+        @it("removes the active HUD and offset when delivery changes to burned in")
+        function _()
+            m.openOffsetHud()
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+            m.node.subtitlePlayback.deliveryMethod = "encode"
+
+            'bs:disable-next-line 1140
+            loadSubtitleCues()
+
+            m.assertFalse(m.node.playbackControls.canAdjustSubtitleOffset)
+            m.assertFalse(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.videoPlayer.suppressCaptions)
+            m.closeOffsetHud()
+        end function
+
+        @it("ignores a response from the previous track")
+        function _()
+            event = { getData: function()
+                return { generation: -1, cues: [{ caption: "obsolete" }] }
+            end function }
+            'bs:disable-next-line 1140
+            clearSubtitleCues()
+            'bs:disable-next-line 1140
+            onSubtitleCues(event)
+
+            m.assertFalse(m.node.playbackControls.canAdjustSubtitleOffset)
+        end function
+
+        private sub openOffsetHud()
+            m.originalTimingCaptionMode = m.node.videoPlayer.globalCaptionMode
+            m.node.videoPlayer.globalCaptionMode = "On"
+            m.node.subtitleOffset.cues = [{ startMs: 0, endMs: 10000, latestEnd: 10000, caption: "Dialogue" }]
+            'bs:disable-next-line 1140
+            syncSubtitleOffsetAvailability()
+            'bs:disable-next-line 1140
+            showControls(true)
+            m.node.playbackControls.subtitleOffsetPressed = true
+        end sub
+
+        private sub closeOffsetHud()
+            'bs:disable-next-line 1140
+            clearSubtitleCues()
+            m.node.videoPlayer.globalCaptionMode = m.originalTimingCaptionMode
+        end sub
 
         @describe("Seek adjustment diagnostics")
 
@@ -2751,6 +3079,84 @@ namespace tests
             request = m.node.pendingPlaybackRequest
             m.top.findNode("VideoPlaybackInfoTask1").response = { ok: true, requestId: request.requestId, item: request.item, playSessionId: "recovered-skip", startPositionTicks: request.startPositionTicks, streamUrl: "http://server/video.m3u8", streamFormat: "hls", audioStreamIndex: 1, subtitleStreamIndex: -1, subtitleDeliveryMethod: "none" }
         end sub
+
+        @it("keeps the offset and focused action across an automatic intro seek")
+        function _()
+            m.prepareAutomaticSkipPlayback()
+            m.node.playback.position = 520
+            m.node.videoPlayer.position = 520
+            m.openOffsetHud()
+            'bs:disable-next-line 1140
+            onKeyEvent("right", true)
+            'bs:disable-next-line 1140
+            onKeyEvent("OK", true)
+
+            m.node.videoPlayer.position = 540
+            'bs:disable-next-line 1140
+            onVideoPositionChanged()
+            m.assertEqual(m.node.videoPlayer.seek, 560.0)
+            ' Clear the test double's command to detect a second seek on the stale position.
+            m.node.videoPlayer.seek = invalid
+            'bs:disable-next-line 1140
+            onVideoPositionChanged()
+
+            m.assertInvalid(m.node.videoPlayer.seek)
+            m.assertEqual(m.node.subtitleOffset.offsetMs, 100)
+            m.assertEqual(m.node.subtitleOffset.focusedIndex, 1)
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackActionButton.visible)
+            m.closeOffsetHud()
+        end function
+
+        @it("dismisses the offset HUD when opening it triggers end-credit completion")
+        function _()
+            m.prepareAutomaticSkipPlayback()
+            m.node.mediaSegments.intros = []
+            m.node.mediaSegments.outros = [{ startSeconds: 530, endSeconds: 600 }]
+            m.node.activePlayback.queue.items = [{ itemId: "movie-1" }, { itemId: "next" }]
+            m.node.activePlayback.queue.index = 0
+            completionTask = m.node.playbackCompletionTask
+            m.node.playbackCompletionTask = { request: invalid, control: "" }
+
+            m.openOffsetHud()
+
+            m.assertEqual(m.node.playbackCompletionTask.control, "run")
+            m.assertEqual(m.node.playbackAction.pendingCompletion.itemId, "movie-1")
+            m.assertFalse(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackActionButton.visible)
+            m.node.playbackCompletionTask = completionTask
+            m.closeOffsetHud()
+        end function
+
+        @it("keeps a manual intro prompt hidden while adjusting subtitles")
+        function _()
+            m.prepareAutomaticSkipPlayback()
+            m.node.activePlayback.request.autoSkipIntros = false
+            m.openOffsetHud()
+
+            'bs:disable-next-line 1140
+            onVideoPositionChanged()
+
+            m.assertEqual(m.node.videoPlayer.seek, 0)
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackActionButton.visible)
+            m.closeOffsetHud()
+        end function
+
+        @it("preserves a paused intro while the offset HUD is open")
+        function _()
+            m.prepareAutomaticSkipPlayback()
+            m.node.videoPlayer.state = "paused"
+            m.openOffsetHud()
+
+            'bs:disable-next-line 1140
+            onVideoPositionChanged()
+
+            m.assertEqual(m.node.videoPlayer.seek, 0)
+            m.assertTrue(m.node.subtitleOffset.hud.visible)
+            m.assertFalse(m.node.playbackActionButton.visible)
+            m.closeOffsetHud()
+        end function
 
         @it("restores a paused stream restart before skipping Intro")
         function _()

@@ -1,0 +1,301 @@
+import "pkg:/source/subtitles/SubtitleTiming.bs"
+import "pkg:/source/ui/TextMeasurement.bs"
+import "pkg:/source/appearance/Theme.bs"
+import "pkg:/source/subtitles/SubtitlePlayback.bs"
+
+'-------------------------------------------------------------------------------
+' initSubtitleOffsetHud
+'-------------------------------------------------------------------------------
+sub initSubtitleOffsetHud()
+    m.subtitleOffset = {
+        generation: 0
+        tasks: new TaskPool("SubtitleCueTask", "onSubtitleCues")
+        cues: []
+        offsetMs: 0
+        defaultInterval: m.videoPlayer.notificationInterval
+        hud: m.top.findNode("subtitleOffsetHud")
+        panel: m.top.findNode("subtitleOffsetPanel")
+        offsetLabel: m.top.findNode("subtitleOffsetValue")
+        measure: CreateObject("roSGNode", "Label")
+        actions: m.top.findNode("subtitleOffsetActions")
+        track: m.top.findNode("subtitleOffsetTrack")
+        highlight: m.top.findNode("subtitleOffsetHighlight")
+        buttons: [m.top.findNode("earlierCaption"), m.top.findNode("laterCaption"), m.top.findNode("resetCaption")]
+        focusedIndex: 0
+        captions: m.top.findNode("adjustedCaptions")
+        deviceInfo: CreateObject("roDeviceInfo")
+        text: m.top.findNode("captionText")
+        edges: m.top.findNode("captionEdges")
+        backdrop: m.top.findNode("captionBackdrop")
+    }
+    layoutSubtitleOffsetHud()
+    m.global.observeField("theme", "updateSubtitleOffsetTheme")
+    updateSubtitleOffsetTheme()
+end sub
+
+'-------------------------------------------------------------------------------
+' layoutSubtitleOffsetHud
+'-------------------------------------------------------------------------------
+sub layoutSubtitleOffsetHud()
+    titleLabel = m.top.findNode("subtitleOffsetTitle")
+    padding = 24
+    titleLabel.width = TextMeasurement.GetWidth(m.subtitleOffset.measure, titleLabel.font, titleLabel.text)
+    m.subtitleOffset.track.width = m.subtitleOffset.panel.width - 2 * padding
+    m.subtitleOffset.inlineOffsetWidth = m.subtitleOffset.track.width - titleLabel.width - padding
+    renderSubtitleOffset()
+    buttonWidth = (m.subtitleOffset.track.width - 8) / m.subtitleOffset.buttons.Count()
+    m.subtitleOffset.highlight.width = buttonWidth
+    for i = 0 to m.subtitleOffset.buttons.Count() - 1
+        button = m.subtitleOffset.buttons[i]
+        button.width = buttonWidth
+        button.translation = [4 + i * buttonWidth, 5]
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' updateSubtitleOffsetTheme
+'-------------------------------------------------------------------------------
+sub updateSubtitleOffsetTheme()
+    m.subtitleOffset.panel.uri = Theme.DialogPanelUri(m.global.theme)
+end sub
+
+'-------------------------------------------------------------------------------
+' clearSubtitleCues
+'-------------------------------------------------------------------------------
+sub clearSubtitleCues()
+    m.subtitleOffset.generation++
+    m.subtitleOffset.tasks.Stop()
+    m.subtitleOffset.cues = []
+    syncSubtitleOffsetAvailability()
+end sub
+
+'-------------------------------------------------------------------------------
+' loadSubtitleCues
+'-------------------------------------------------------------------------------
+sub loadSubtitleCues()
+    clearSubtitleCues()
+    if m.activePlayback = invalid or m.subtitlePlayback.deliveryMethod <> SubtitlePlayback.Delivery.External then return
+    if m.activePlayback.mediaSourceId = "" or m.activePlayback.subtitleStreamIndex < 0 then return
+    m.subtitleOffset.tasks.Run({
+        itemId: MovieVersions.MetadataItemId(m.activePlayback.request)
+        mediaSourceId: m.activePlayback.mediaSourceId
+        streamIndex: m.activePlayback.subtitleStreamIndex
+        generation: m.subtitleOffset.generation
+        sessionGeneration: m.activePlayback.request.sessionGeneration
+    })
+end sub
+
+'-------------------------------------------------------------------------------
+' onSubtitleCues
+'-------------------------------------------------------------------------------
+sub onSubtitleCues(event as object)
+    response = event.getData()
+    if response = invalid or response.generation <> m.subtitleOffset.generation then return
+    m.subtitleOffset.cues = response.cues
+    syncSubtitleOffsetAvailability()
+end sub
+
+'-------------------------------------------------------------------------------
+' syncSubtitleOffsetAvailability
+'-------------------------------------------------------------------------------
+sub syncSubtitleOffsetAvailability()
+    available = m.subtitleOffset.cues.Count() > 0 and LCase(Strings.ToString(m.videoPlayer.globalCaptionMode)) = "on"
+    m.playbackControls.canAdjustSubtitleOffset = available
+    if not available then
+        if m.subtitleOffset.offsetMs <> 0 then setSubtitleOffset(0)
+        dismissSubtitleOffsetHud()
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' setSubtitleOffset
+'-------------------------------------------------------------------------------
+sub setSubtitleOffset(offsetMs as integer)
+    if offsetMs <> 0 and m.subtitleOffset.offsetMs = 0 then
+        applyAdjustedCaptionStyle(m.subtitleOffset.deviceInfo)
+    end if
+    m.subtitleOffset.offsetMs = offsetMs
+    renderSubtitleOffset()
+    adjusted = offsetMs <> 0
+    m.videoPlayer.suppressCaptions = adjusted
+    if adjusted then
+        m.videoPlayer.notificationInterval = 0.1
+        renderAdjustedCaption()
+    else
+        m.subtitleOffset.captions.visible = false
+        m.videoPlayer.notificationInterval = m.subtitleOffset.defaultInterval
+        m.subtitleOffset.text.text = ""
+        m.subtitleOffset.backdrop.visible = false
+    end if
+end sub
+
+'-------------------------------------------------------------------------------
+' applyAdjustedCaptionStyle
+'-------------------------------------------------------------------------------
+sub applyAdjustedCaptionStyle(deviceInfo as object)
+    sizeFonts = {
+        "extra small": "font:SmallerSystemFont"
+        small: "font:SmallSystemFont"
+        medium: "font:MediumSystemFont"
+        large: "font:LargeSystemFont"
+        "extra large": "font:ExtraLargeSystemFont"
+    }
+    captionColors = {
+        white: &hFFFFFFFF, "bright white": &hFFFFFFFF, black: &h000000FF
+        red: &hFF0000FF, green: &h00FF00FF, blue: &h0000FFFF
+        yellow: &hFFFF00FF, magenta: &hFF00FFFF, cyan: &h00FFFFFF
+    }
+    opacities = { off: 0.0, "25%": 0.25, "50%": 0.5, "75%": 0.75, "100%": 1.0 }
+    label = m.subtitleOffset.text
+    label.font = sizeFonts[LCase(deviceInfo.GetCaptionsOption("Text/Size"))] ?? "font:LargeSystemFont"
+    label.color = captionColors[LCase(deviceInfo.GetCaptionsOption("Text/Color"))] ?? &hAAAAAAFF
+    label.opacity = opacities[LCase(deviceInfo.GetCaptionsOption("Text/Opacity"))] ?? 1.0
+    backdrop = m.subtitleOffset.backdrop
+    backdrop.color = captionColors[LCase(deviceInfo.GetCaptionsOption("Background/Color"))] ?? &h000000FF
+    backdrop.opacity = opacities[LCase(deviceInfo.GetCaptionsOption("Background/Opacity"))] ?? 1.0
+
+    edgeOffsets = {
+        none: [], raised: [[-2,-2],[2,2]], depressed: [[2,2],[-2,-2]]
+        uniform: [[-2,0],[2,0],[0,-2],[0,2]]
+        "drop shadow (left)": [[-2,2]], "drop shadow (right)": [[2,2]]
+    }
+    effect = LCase(deviceInfo.GetCaptionsOption("Text/Effect"))
+    offsets = edgeOffsets[effect] ?? [[2,2]]
+    edges = m.subtitleOffset.edges
+    edges.removeChildrenIndex(edges.getChildCount(), 0)
+    for i = 0 to offsets.Count() - 1
+        edgeLabel = edges.createChild("Label")
+        edgeLabel.translation = offsets[i]
+        edgeLabel.wrap = true
+        edgeLabel.horizAlign = "center"
+        edgeLabel.font = label.font
+        edgeLabel.opacity = label.opacity
+        edgeLabel.color = &h000000FF
+        if i = 0 and (effect = "raised" or effect = "depressed") then edgeLabel.color = &hFFFFFFFF
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' renderSubtitleOffset
+'-------------------------------------------------------------------------------
+sub renderSubtitleOffset()
+    label = m.subtitleOffset.offsetLabel
+    offsetMs = m.subtitleOffset.offsetMs
+    label.visible = offsetMs <> 0
+    label.width = m.subtitleOffset.inlineOffsetWidth
+    extraHeight = 0
+    if label.visible then
+        signedOffset = offsetMs.ToStr().Replace("-", "−")
+        if offsetMs > 0 then signedOffset = "+" + signedOffset
+        label.text = signedOffset + " ms"
+        if TextMeasurement.GetWidth(m.subtitleOffset.measure, label.font, label.text) > label.width then
+            extraHeight = label.height
+            label.width = m.subtitleOffset.track.width
+        end if
+    else
+        label.text = ""
+    end if
+    label.translation = [m.subtitleOffset.panel.width - 24 - label.width, 16 + extraHeight]
+    m.subtitleOffset.actions.translation = [24, 70 + extraHeight]
+    m.subtitleOffset.panel.height = 150 + extraHeight
+end sub
+
+'-------------------------------------------------------------------------------
+' renderAdjustedCaption
+'-------------------------------------------------------------------------------
+sub renderAdjustedCaption()
+    caption = SubtitleTiming.CaptionAt(m.subtitleOffset.cues, Number.ToDouble(m.videoPlayer.position), m.subtitleOffset.offsetMs)
+    if m.subtitleOffset.text.text = caption then return
+    m.subtitleOffset.text.text = caption
+    m.subtitleOffset.captions.visible = caption <> ""
+    m.subtitleOffset.backdrop.visible = caption <> ""
+    if caption = "" then return
+
+    label = m.subtitleOffset.text
+    ' A positive width lets Roku preserve explicit line breaks and wrap longer lines.
+    captionWidth = 1
+    for each captionLine in caption.Split(Chr(10))
+        lineWidth = TextMeasurement.GetWidth(m.subtitleOffset.measure, label.font, captionLine)
+        if lineWidth >= 1520 then
+            captionWidth = 1520
+            exit for
+        end if
+        if lineWidth > captionWidth then captionWidth = lineWidth
+    end for
+    label.width = captionWidth
+    bounds = label.boundingRect()
+    m.subtitleOffset.backdrop.width = bounds.width + 16
+    m.subtitleOffset.backdrop.height = bounds.height + 8
+    m.subtitleOffset.captions.translation = [(1920 - bounds.width) / 2, 907 - bounds.height]
+    for each edgeLabel in m.subtitleOffset.edges.getChildren(-1, 0)
+        edgeLabel.width = label.width
+        edgeLabel.text = caption
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' openSubtitleOffsetHud
+'-------------------------------------------------------------------------------
+sub openSubtitleOffsetHud()
+    if not m.playbackControls.canAdjustSubtitleOffset or not m.playbackControls.visible then return
+    m.overlay.area = "subtitleOffset"
+    m.subtitleOffset.hud.visible = true
+    focusSubtitleOffsetAction(0)
+    ' Hiding the toolbar evaluates automatic skips and can start item completion.
+    hideControls(true)
+end sub
+
+'-------------------------------------------------------------------------------
+' dismissSubtitleOffsetHud
+'-------------------------------------------------------------------------------
+sub dismissSubtitleOffsetHud()
+    if not m.subtitleOffset.hud.visible then return
+    m.subtitleOffset.hud.visible = false
+    m.overlay.area = "none"
+end sub
+
+'-------------------------------------------------------------------------------
+' focusSubtitleOffsetAction
+'-------------------------------------------------------------------------------
+sub focusSubtitleOffsetAction(index as integer)
+    if index < 0 or index >= m.subtitleOffset.buttons.Count() then return
+    m.subtitleOffset.focusedIndex = index
+    m.subtitleOffset.highlight.translation = [m.subtitleOffset.buttons[index].translation[0], 3]
+    for i = 0 to m.subtitleOffset.buttons.Count() - 1
+        focused = i = index
+        m.subtitleOffset.buttons[i].color = focused ? &h0F1A2AFF : &hF3F7FBFF
+        m.subtitleOffset.buttons[i].font = focused ? "font:SmallerBoldSystemFont" : "font:SmallerSystemFont"
+    end for
+end sub
+
+'-------------------------------------------------------------------------------
+' handleSubtitleOffsetKey
+'-------------------------------------------------------------------------------
+function handleSubtitleOffsetKey(key as string, press as boolean) as boolean
+    if not press then return true
+    index = m.subtitleOffset.focusedIndex
+    if key = Remote.Key.Back or key = Remote.Key.Down then
+        dismissSubtitleOffsetHud()
+        if key = Remote.Key.Down then
+            showControls(true)
+            m.playbackControls.callFunc("focusSubtitleOffset")
+        else
+            updatePlaybackActions(m.playback.position)
+        end if
+    else if key = Remote.Key.Play then
+        togglePlayback(false)
+    else if key = Remote.Key.Left then
+        focusSubtitleOffsetAction(index - 1)
+    else if key = Remote.Key.Right then
+        focusSubtitleOffsetAction(index + 1)
+    else if key = Remote.Key.OK or key = Remote.Key.Select then
+        if index = 0 then
+            setSubtitleOffset(m.subtitleOffset.offsetMs - 100)
+        else if index = 1 then
+            setSubtitleOffset(m.subtitleOffset.offsetMs + 100)
+        else
+            setSubtitleOffset(0)
+        end if
+    end if
+    return true
+end function

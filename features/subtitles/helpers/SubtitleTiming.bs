@@ -1,0 +1,64 @@
+import "pkg:/source/Number.bs"
+import "pkg:/source/String.bs"
+
+namespace SubtitleTiming
+
+    '---------------------------------------------------------------------------
+    ' SubtitleTiming.BuildCues
+    '---------------------------------------------------------------------------
+    function BuildCues(subtitleTrackEvents as dynamic) as object
+        cues = []
+        if type(subtitleTrackEvents) <> "roArray" then return cues
+        tags = CreateObject("roRegex", "</?(i|b|u|font)( [^>]*)?>", "i")
+        breaks = CreateObject("roRegex", "<br */?>", "i")
+        for each cue in subtitleTrackEvents
+            if type(cue) <> "roAssociativeArray" then continue for
+            startMs = Number.ToDouble(cue.StartPositionTicks, -10000) / 10000#
+            endMs = Number.ToDouble(cue.EndPositionTicks, -10000) / 10000#
+            caption = tags.ReplaceAll(breaks.ReplaceAll(Strings.ToString(cue.Text), Chr(10)), "")
+            caption = caption.Replace("&nbsp;", Chr(160)).Replace("&lrm;", Chr(8206)).Replace("&rlm;", Chr(8207))
+            caption = caption.Replace("&quot;", Chr(34)).Replace("&apos;", "'").Replace("&#39;", "'")
+            ' Decode ampersands last so escaped literal entities stay literal.
+            caption = caption.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&amp;", "&")
+            if startMs >= 0 and endMs > startMs and caption <> "" then
+                cues.Push({ startMs: startMs, endMs: endMs, caption: caption })
+            end if
+        end for
+        cues.SortBy("startMs")
+        latestEnd = 0#
+        for each cue in cues
+            if cue.endMs > latestEnd then latestEnd = cue.endMs
+            cue.latestEnd = latestEnd
+        end for
+        return cues
+    end function
+
+    '---------------------------------------------------------------------------
+    ' SubtitleTiming.CaptionAt
+    '---------------------------------------------------------------------------
+    function CaptionAt(cues as object, positionSeconds as double, offsetMs as integer) as string
+        targetMs = positionSeconds * 1000# - offsetMs
+        low = 0
+        high = cues.Count()
+        while low < high
+            middle = (low + high) \ 2
+            if cues[middle].startMs <= targetMs then
+                low = middle + 1
+            else
+                high = middle
+            end if
+        end while
+        caption = ""
+        ' An earlier overlapping line can still be active after a shorter cue ends.
+        for i = low - 1 to 0 step -1
+            cue = cues[i]
+            if cue.latestEnd <= targetMs then exit for
+            if cue.endMs > targetMs then
+                if caption <> "" then caption = Chr(10) + caption
+                caption = cue.caption + caption
+            end if
+        end for
+        return caption
+    end function
+
+end namespace
